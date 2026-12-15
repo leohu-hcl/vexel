@@ -1,0 +1,809 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+use artvault_core::agent_review::{
+    detect_agent_tools as core_detect_agents, fetch_agent_models as core_fetch_models,
+    test_agent_connection as core_test_agent,
+};
+use artvault_core::config::{
+    default_suggested_vault_root, load_global_config, save_global_config,
+};
+use artvault_core::models::{
+    AgentModelOption, AgentProfileConfig, AgentReviewConfig, AgentReviewRecord, AgentTestResult,
+    AgentToolKind, AgentToolStatus, AssetHistoryPoint, AuditLogEntry, DiffResult, ExportResult,
+    GlobalConfig, PixelDiffSummary, Project, ProjectConfig, ReviewStateRecord, ReviewStatus,
+    ReviewUpdateRequest, Revision, RevisionEntry, ScanPreviewResult, SourceCheckResult,
+    StorageStats,
+};
+use artvault_core::storage::{check_source_accessible, normalize_source_path};
+use artvault_core::VaultEngine;
+
+pub struct AppState {
+    pub vault_root: RwLock<Option<PathBuf>>,
+    pub agent_batch_cancel: Arc<AtomicBool>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let initial = load_global_config()
+            .ok()
+            .and_then(|c| c.vault_root)
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        Self {
+            vault_root: RwLock::new(initial),
+            agent_batch_cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn current_root(&self) -> Result<PathBuf, String> {
+        self.vault_root
+            .read()
+            .map_err(|e| e.to_string())?
+            .clone()
+            .ok_or_else(|| "本地仓库尚未配置，请先选择存储目录".to_string())
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct CliInfo {
+    pub cli_path: String,
+    pub cli_exists: bool,
+    pub vault_root: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_global_config() -> Result<GlobalConfig, String> {
+    tokio::task::spawn_blocking(|| load_global_config().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_suggested_vault_root() -> Result<String, String> {
+    Ok(default_suggested_vault_root().to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn save_global_settings(
+    state: State<'_, AppState>,
+    config: GlobalConfig,
+) -> Result<GlobalConfig, String> {
+    if let Some(root) = &config.vault_root {
+        if !root.trim().is_empty() {
+            let p = PathBuf::from(root);
+            tokio::task::spawn_blocking(move || VaultEngine::open(&p).map(|_| ()).map_err(|e| e.to_string()))
+                .await
+                .map_err(|e| e.to_string())??;
+            let mut guard = state.vault_root.write().map_err(|e| e.to_string())?;
+            *guard = Some(PathBuf::from(root));
+        }
+    }
+    let cfg_clone = config.clone();
+    tokio::task::spawn_blocking(move || save_global_config(&cfg_clone).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn get_cli_info(state: State<'_, AppState>) -> Result<CliInfo, String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let mut candidate = exe_dir
+        .as_ref()
+        .map(|d| d.join("artvault-cli.exe"))
+        .unwrap_or_else(|| PathBuf::from("artvault-cli.exe"));
+    if !candidate.exists() {
+        // Fallback during dev mode: workspace target/debug or target/release
+        if let Some(d) = &exe_dir {
+            let alt = d.join("artvault-cli.exe");
+            if alt.exists() {
+                candidate = alt;
+            }
+        }
+    }
+    let vault_root = state
+        .vault_root
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|p| p.to_string_lossy().to_string());
+    Ok(CliInfo {
+        cli_exists: candidate.exists(),
+        cli_path: candidate.to_string_lossy().to_string(),
+        vault_root,
+    })
+}
+
+#[tauri::command]
+pub async fn check_source_path(source_path: String) -> Result<SourceCheckResult, String> {
+    tokio::task::spawn_blocking(move || check_source_accessible(&source_path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine.list_projects().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn create_project(
+    state: State<'_, AppState>,
+    name: String,
+    source_path: String,
+    config: Option<ProjectConfig>,
+) -> Result<Project, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .create_project(&name, &source_path, config)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn update_project(
+    state: State<'_, AppState>,
+    project_id: String,
+    name: String,
+    source_path: String,
+    config: ProjectConfig,
+) -> Result<Project, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .update_project(&project_id, &name, &source_path, config)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn delete_project(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<(), String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine.delete_project(&project_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn set_baseline(
+    state: State<'_, AppState>,
+    project_id: String,
+    revision_selector: String,
+) -> Result<Project, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .set_baseline(&project_id, &revision_selector)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_revisions(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<Revision>, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine.list_revisions(&project_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn update_revision_meta(
+    state: State<'_, AppState>,
+    revision_id: String,
+    note: String,
+    tags: Vec<String>,
+) -> Result<(), String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .update_revision_meta(&revision_id, &note, &tags)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_revision_entries(
+    state: State<'_, AppState>,
+    project_id: String,
+    revision_selector: String,
+) -> Result<Vec<RevisionEntry>, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .get_revision_entries(&project_id, &revision_selector)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_asset_history(
+    state: State<'_, AppState>,
+    project_id: String,
+    rel_path: String,
+) -> Result<Vec<AssetHistoryPoint>, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .get_asset_history(&project_id, &rel_path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn scan_preview(
+    state: State<'_, AppState>,
+    project_id: String,
+    force_strict: bool,
+) -> Result<ScanPreviewResult, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .scan_preview(&project_id, force_strict)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn ingest_snapshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    note: String,
+    tags: Vec<String>,
+    force_strict: bool,
+    allow_empty: bool,
+) -> Result<Option<Revision>, String> {
+    let root = state.current_root()?;
+    let rev = tokio::task::spawn_blocking(move || {
+        let mut engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .ingest(&project_id, "manual", &note, &tags, force_strict, allow_empty)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("vault:data-updated", ());
+    Ok(rev)
+}
+
+#[tauri::command]
+pub async fn pull_metadata_blob(
+    state: State<'_, AppState>,
+    project_id: String,
+    revision_selector: String,
+    rel_path: String,
+) -> Result<String, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let mut engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .pull_metadata_blob(&project_id, &revision_selector, &rel_path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Debug, Serialize)]
+pub struct PsdRefreshResult {
+    pub total: usize,
+    pub upgraded: usize,
+    pub failed: usize,
+}
+
+#[tauri::command]
+pub async fn refresh_psd_previews(
+    state: State<'_, AppState>,
+    project_id: String,
+    revision_selector: String,
+    force_regenerate: bool,
+) -> Result<PsdRefreshResult, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let (total, upgraded, failed) = engine
+            .refresh_psd_previews(&project_id, &revision_selector, force_regenerate)
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(PsdRefreshResult {
+            total,
+            upgraded,
+            failed,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn compute_diff(
+    state: State<'_, AppState>,
+    project_id: String,
+    from_selector: Option<String>,
+    to_selector: String,
+    status_filter: Option<ReviewStatus>,
+) -> Result<DiffResult, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .diff(&project_id, from_selector.as_deref(), &to_selector, status_filter)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn compute_pixel_diff(
+    state: State<'_, AppState>,
+    old_rel_path: String,
+    old_sha256: String,
+    new_rel_path: String,
+    new_sha256: String,
+    threshold: u8,
+) -> Result<PixelDiffSummary, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .compute_pixel_diff_by_sha(&old_rel_path, &old_sha256, &new_rel_path, &new_sha256, threshold)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn update_review(
+    state: State<'_, AppState>,
+    req: ReviewUpdateRequest,
+) -> Result<ReviewStateRecord, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine.update_review(&req).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn batch_update_review(
+    state: State<'_, AppState>,
+    requests: Vec<ReviewUpdateRequest>,
+) -> Result<Vec<ReviewStateRecord>, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let mut results = Vec::with_capacity(requests.len());
+        for r in &requests {
+            results.push(engine.update_review(r).map_err(|e| e.to_string())?);
+        }
+        Ok::<_, String>(results)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_audit_logs(
+    state: State<'_, AppState>,
+    project_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<AuditLogEntry>, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .list_audit_logs(&project_id, limit.unwrap_or(200))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_files(
+    state: State<'_, AppState>,
+    project_id: String,
+    revision_selector: String,
+    rel_paths: Option<Vec<String>>,
+    output_dir: String,
+    flat: bool,
+) -> Result<ExportResult, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let out = PathBuf::from(&output_dir);
+        engine
+            .export_files(&project_id, &revision_selector, rel_paths.as_deref(), &out, flat)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn generate_report(
+    state: State<'_, AppState>,
+    project_id: String,
+    from_selector: Option<String>,
+    to_selector: String,
+    format: String,
+    output_path: Option<String>,
+) -> Result<String, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let dest = match output_path {
+            Some(p) if !p.trim().is_empty() => PathBuf::from(p),
+            _ => {
+                let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+                let ext = if format.eq_ignore_ascii_case("md") {
+                    "md"
+                } else {
+                    "html"
+                };
+                root.join("reports")
+                    .join(format!("report_{}.{}", ts, ext))
+            }
+        };
+        engine
+            .generate_report(&project_id, from_selector.as_deref(), &to_selector, &format, &dest)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_storage_stats(state: State<'_, AppState>) -> Result<StorageStats, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine.storage_stats().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentBatchProgressEvent {
+    pub current: usize,
+    pub total: usize,
+    pub chunk_index: usize,
+    pub chunk_total: usize,
+    pub rel_path: String,
+    pub ok: bool,
+    pub record: Option<AgentReviewRecord>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentBatchSummary {
+    pub total: usize,
+    pub completed: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+    pub batch_summaries: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn get_default_agent_base_prompt() -> Result<String, String> {
+    Ok(artvault_core::models::DEFAULT_BASE_REVIEW_PROMPT.to_string())
+}
+
+#[tauri::command]
+pub async fn detect_agent_tools() -> Result<Vec<AgentToolStatus>, String> {
+    tokio::task::spawn_blocking(|| {
+        let cfg = load_global_config().unwrap_or_default();
+        Ok::<_, String>(core_detect_agents(&cfg.agent_review))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn fetch_agent_models(
+    tool: AgentToolKind,
+    custom_path: Option<String>,
+) -> Result<Vec<AgentModelOption>, String> {
+    tokio::task::spawn_blocking(move || {
+        core_fetch_models(tool, custom_path.as_deref()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn test_agent_connection(
+    tool: AgentToolKind,
+    profile: AgentProfileConfig,
+    timeout_secs: Option<u64>,
+) -> Result<AgentTestResult, String> {
+    tokio::task::spawn_blocking(move || {
+        Ok::<_, String>(core_test_agent(tool, &profile, timeout_secs.unwrap_or(45)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn run_agent_review_item(
+    state: State<'_, AppState>,
+    project_id: String,
+    from_selector: Option<String>,
+    to_selector: String,
+    rel_path: String,
+    override_tool: Option<AgentToolKind>,
+    override_model: Option<String>,
+) -> Result<AgentReviewRecord, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let cfg = load_global_config().unwrap_or_default();
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .run_agent_review_single(
+                &project_id,
+                from_selector.as_deref(),
+                &to_selector,
+                &rel_path,
+                &cfg.agent_review,
+                override_tool,
+                override_model.as_deref(),
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn run_agent_review_batch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    from_selector: Option<String>,
+    to_selector: String,
+    rel_paths: Vec<String>,
+    override_tool: Option<AgentToolKind>,
+    override_model: Option<String>,
+    override_config: Option<AgentReviewConfig>,
+) -> Result<AgentBatchSummary, String> {
+    let root = state.current_root()?;
+    let cancel_flag = state.agent_batch_cancel.clone();
+    cancel_flag.store(false, Ordering::SeqCst);
+
+    tokio::task::spawn_blocking(move || {
+        let cfg = override_config.unwrap_or_else(|| load_global_config().unwrap_or_default().agent_review);
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let diff = engine
+            .diff(&project_id, from_selector.as_deref(), &to_selector, None)
+            .map_err(|e| e.to_string())?;
+        let to_entries = engine
+            .get_revision_entries(&diff.project_id, &diff.to_revision.id)
+            .unwrap_or_default();
+
+        let total = rel_paths.len();
+        let chunks =
+            artvault_core::agent_review::group_paths_into_chunks(&rel_paths, cfg.batch_chunk_size);
+        let chunk_total = chunks.len();
+
+        let mut completed = 0usize;
+        let mut succeeded = 0usize;
+        let mut failed = 0usize;
+        let mut cancelled = false;
+        let mut batch_summaries: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+
+        for (c_idx, chunk_paths) in chunks.into_iter().enumerate() {
+            if cancel_flag.load(Ordering::SeqCst) {
+                cancelled = true;
+                break;
+            }
+            let chunk_items: Vec<&artvault_core::models::DiffItem> = chunk_paths
+                .iter()
+                .filter_map(|p| diff.items.iter().find(|i| &i.rel_path == p))
+                .collect();
+            if chunk_items.is_empty() {
+                continue;
+            }
+
+            let _ = app.emit(
+                "vault:agent-batch-progress",
+                AgentBatchProgressEvent {
+                    current: completed,
+                    total,
+                    chunk_index: c_idx + 1,
+                    chunk_total,
+                    rel_path: if chunk_items.len() > 1 {
+                        format!(
+                            "整包联合审核第 {}/{} 批（共 {} 项）",
+                            c_idx + 1,
+                            chunk_total,
+                            chunk_items.len()
+                        )
+                    } else {
+                        chunk_items[0].rel_path.clone()
+                    },
+                    ok: true,
+                    record: None,
+                    error: None,
+                },
+            );
+
+            match artvault_core::agent_review::run_agent_review_for_chunk(
+                &engine,
+                &diff.project_id,
+                &diff.project_name,
+                &chunk_items,
+                &to_entries,
+                &cfg,
+                override_tool,
+                override_model.as_deref(),
+            ) {
+                Ok((bsum, results)) => {
+                    if !bsum.is_empty() {
+                        batch_summaries.push(bsum);
+                    }
+                    for (rel_path, item_res) in results {
+                        completed += 1;
+                        match item_res {
+                            Ok(rec) => {
+                                succeeded += 1;
+                                let _ = app.emit(
+                                    "vault:agent-batch-progress",
+                                    AgentBatchProgressEvent {
+                                        current: completed,
+                                        total,
+                                        chunk_index: c_idx + 1,
+                                        chunk_total,
+                                        rel_path,
+                                        ok: true,
+                                        record: Some(rec),
+                                        error: None,
+                                    },
+                                );
+                            }
+                            Err(err_msg) => {
+                                failed += 1;
+                                if errors.len() < 10 {
+                                    errors.push(format!("{}: {}", rel_path, err_msg));
+                                }
+                                let _ = app.emit(
+                                    "vault:agent-batch-progress",
+                                    AgentBatchProgressEvent {
+                                        current: completed,
+                                        total,
+                                        chunk_index: c_idx + 1,
+                                        chunk_total,
+                                        rel_path,
+                                        ok: false,
+                                        record: None,
+                                        error: Some(err_msg),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(chunk_err) => {
+                    let err_str = chunk_err.to_string();
+                    if errors.len() < 10 {
+                        errors.push(err_str.clone());
+                    }
+                    for item in chunk_items {
+                        completed += 1;
+                        failed += 1;
+                        let _ = app.emit(
+                            "vault:agent-batch-progress",
+                            AgentBatchProgressEvent {
+                                current: completed,
+                                total,
+                                chunk_index: c_idx + 1,
+                                chunk_total,
+                                rel_path: item.rel_path.clone(),
+                                ok: false,
+                                record: None,
+                                error: Some(err_str.clone()),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok::<_, String>(AgentBatchSummary {
+            total,
+            completed,
+            succeeded,
+            failed,
+            cancelled,
+            batch_summaries,
+            errors,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn cancel_agent_batch_review(state: State<'_, AppState>) -> Result<(), String> {
+    state.agent_batch_cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reveal_in_explorer(target_path: String, select_file: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let clean = target_path.replace('/', "\\");
+        let norm = normalize_source_path(&clean);
+        let display = artvault_core::storage::display_clean_path(&norm);
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if select_file {
+            cmd.arg(format!("/select,{}", display));
+        } else {
+            cmd.arg(display);
+        }
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target_path, select_file);
+        Ok(())
+    }
+}

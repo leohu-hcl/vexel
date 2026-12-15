@@ -1,0 +1,708 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use serde_json::json;
+
+use artvault_core::agent_review::detect_agent_tools;
+use artvault_core::config::{load_global_config, resolve_vault_root, save_global_config};
+use artvault_core::models::{AgentToolKind, ChangeType, ReviewStatus};
+use artvault_core::VaultEngine;
+
+#[derive(Parser)]
+#[command(
+    name = "artvault-cli",
+    version,
+    about = "ArtVault CLI — 面向人工与 AI Agent Skill 的美术资源快照管理命令行工具"
+)]
+struct Cli {
+    /// 指定本地仓库根目录（覆盖 ARTVAULT_ROOT 与全局配置）
+    #[arg(long, global = true)]
+    vault: Option<PathBuf>,
+
+    /// 以严格 JSON 格式输出结果（供 Agent Skill 解析）
+    #[arg(long, global = true)]
+    json: bool,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// 查看或修改全局配置
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// 管理 NAS 监听项目
+    Project {
+        #[command(subcommand)]
+        action: ProjectAction,
+    },
+    /// 扫描 NAS 变更（Dry-run 预检，不写入快照）
+    Scan {
+        #[arg(long)]
+        project: String,
+        /// 忽略快速缓存，强制全量计算内容哈希
+        #[arg(long)]
+        strict: bool,
+    },
+    /// 扫描并拉取变更入库生成新快照
+    Ingest {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "")]
+        note: String,
+        /// 逗号分隔标签
+        #[arg(long, default_value = "")]
+        tags: String,
+        #[arg(long)]
+        strict: bool,
+        #[arg(long)]
+        allow_empty: bool,
+    },
+    /// 列出项目的快照版本历史
+    Revisions {
+        #[arg(long)]
+        project: String,
+    },
+    /// 列出指定快照中的全部资源条目
+    Entries {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+    },
+    /// 计算跨版本净变更（默认对比 baseline -> latest）
+    Diff {
+        #[arg(long)]
+        project: String,
+        /// 起始版本（baseline / r1 / prev / empty）
+        #[arg(long, default_value = "baseline")]
+        from: String,
+        /// 目标版本（latest / r5）
+        #[arg(long, default_value = "latest")]
+        to: String,
+        /// 按审核门禁状态过滤（pending / approved / synced / ignored）
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// 导出指定版本或符合门禁状态的变更资源到目标目录
+    Export {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+        /// 逗号分隔的相对路径；留空时若指定了 --status 则按 Diff 状态导出，否则导出整版
+        #[arg(long)]
+        paths: Option<String>,
+        /// 结合 --from 与 --rev，仅导出某审核状态（如 approved）的变更文件
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value = "baseline")]
+        from: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// 扁平化导出（不保留子目录层级）
+        #[arg(long)]
+        flat: bool,
+    },
+    /// 更新审核/消费状态并回写备注（供人工或 Agent Skill 回写落盘路径）
+    Review {
+        #[command(subcommand)]
+        action: ReviewAction,
+    },
+    /// 设置当前 UI 基线版本
+    Baseline {
+        #[command(subcommand)]
+        action: BaselineAction,
+    },
+    /// 生成独立 HTML 或 Markdown 变更报告
+    Report {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "baseline")]
+        from: String,
+        #[arg(long, default_value = "latest")]
+        to: String,
+        #[arg(long, default_value = "html")]
+        format: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// 查看本地仓库存储与 CAS 去重统计
+    Stats,
+    /// 检测或调用本机 AI Agent 工具进行资源审核（omp/codex/claude/pi/agy）
+    Agent {
+        #[command(subcommand)]
+        action: AgentAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentAction {
+    /// 检测本机已安装的 Agent CLI 工具
+    Detect,
+    /// 调用指定 Agent 审核单条资源变更
+    Review {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long, default_value = "baseline")]
+        from: String,
+        #[arg(long, default_value = "latest")]
+        to: String,
+        /// 指定工具（omp / codex / claude / pi / agy），留空使用全局配置
+        #[arg(long)]
+        tool: Option<String>,
+        /// 指定模型，留空使用全局配置
+        #[arg(long)]
+        model: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    Show,
+    SetRoot { path: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum ProjectAction {
+    List,
+    Add {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        source: String,
+    },
+    CheckSource {
+        path: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReviewAction {
+    Set {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        human_note: Option<String>,
+        #[arg(long)]
+        consumer_note: Option<String>,
+        #[arg(long, default_value = "agent")]
+        by: String,
+    },
+    History {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum BaselineAction {
+    Set {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        rev: String,
+    },
+}
+
+fn parse_status(s: &str) -> anyhow::Result<ReviewStatus> {
+    ReviewStatus::from_str(&s.to_lowercase()).ok_or_else(|| {
+        anyhow::anyhow!(
+            "无效的状态 '{}', 可选值: pending, approved, synced, ignored",
+            s
+        )
+    })
+}
+
+fn open_engine(vault: Option<&PathBuf>) -> anyhow::Result<VaultEngine> {
+    let root = resolve_vault_root(vault.map(|p| p.as_path()))?;
+    Ok(VaultEngine::open(root)?)
+}
+
+fn run(cli: Cli) -> anyhow::Result<()> {
+    let as_json = cli.json;
+    match cli.command {
+        Commands::Config { action } => match action {
+            ConfigAction::Show => {
+                let cfg = load_global_config()?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&cfg)?);
+                } else {
+                    println!(
+                        "Vault Root: {}",
+                        cfg.vault_root.as_deref().unwrap_or("(未配置)")
+                    );
+                    println!("Theme: {}", cfg.theme);
+                }
+            }
+            ConfigAction::SetRoot { path } => {
+                let mut cfg = load_global_config()?;
+                cfg.vault_root = Some(path.to_string_lossy().to_string());
+                save_global_config(&cfg)?;
+                let _ = VaultEngine::open(&path)?;
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "vault_root": cfg.vault_root
+                        }))?
+                    );
+                } else {
+                    println!("已设置本地仓库根目录: {}", path.display());
+                }
+            }
+        },
+        Commands::Project { action } => match action {
+            ProjectAction::List => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let projects = engine.list_projects()?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&projects)?);
+                } else if projects.is_empty() {
+                    println!("暂无监听项目。");
+                } else {
+                    for p in projects {
+                        println!(
+                            "{} | {} | {} | latest={} | baseline={}",
+                            p.id,
+                            p.name,
+                            p.source_path,
+                            p.latest_seq
+                                .map(|s| format!("r{:03}", s))
+                                .unwrap_or_else(|| "-".into()),
+                            p.baseline_seq
+                                .map(|s| format!("r{:03}", s))
+                                .unwrap_or_else(|| "-".into()),
+                        );
+                    }
+                }
+            }
+            ProjectAction::Add { name, source } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let proj = engine.create_project(&name, &source, None)?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&proj)?);
+                } else {
+                    println!("已创建项目 {} ({})", proj.name, proj.id);
+                }
+            }
+            ProjectAction::CheckSource { path } => {
+                let res = artvault_core::storage::check_source_accessible(&path);
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else if res.accessible {
+                    println!(
+                        "源目录可访问: {}（抽样发现 {} 项）",
+                        res.normalized_path, res.sample_entries
+                    );
+                } else {
+                    println!(
+                        "源目录不可访问: {}",
+                        res.error.unwrap_or_else(|| "未知错误".into())
+                    );
+                }
+            }
+        },
+        Commands::Scan { project, strict } => {
+            let engine = open_engine(cli.vault.as_ref())?;
+            let res = engine.scan_preview(&project, strict)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!(
+                    "扫描完成 ({}ms): 共 {} 个文件，变动={} (+{} ~{} ⇄{} -{})，仅元数据={}",
+                    res.duration_ms,
+                    res.scanned_files,
+                    res.items.len(),
+                    res.added,
+                    res.modified,
+                    res.renamed,
+                    res.deleted,
+                    res.metadata_only
+                );
+            }
+        }
+        Commands::Ingest {
+            project,
+            note,
+            tags,
+            strict,
+            allow_empty,
+        } => {
+            let mut engine = open_engine(cli.vault.as_ref())?;
+            let tag_list: Vec<String> = tags
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let rev = engine.ingest(&project, "cli", &note, &tag_list, strict, allow_empty)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "created": rev.is_some(),
+                        "revision": rev
+                    }))?
+                );
+            } else if let Some(r) = rev {
+                println!(
+                    "已生成快照 r{:03} ({}): +{} ~{} ⇄{} -{}",
+                    r.seq_no, r.id, r.stats.added, r.stats.modified, r.stats.renamed, r.stats.deleted
+                );
+            } else {
+                println!("未检测到任何变更，跳过创建空快照（可加 --allow-empty 强制创建）。");
+            }
+        }
+        Commands::Revisions { project } => {
+            let engine = open_engine(cli.vault.as_ref())?;
+            let revs = engine.list_revisions(&project)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&revs)?);
+            } else {
+                for r in revs {
+                    let pin = if r.is_baseline { " [基线]" } else { "" };
+                    println!(
+                        "r{:03}{} | +{} ~{} ⇄{} -{} | 待审:{} 放行:{} 已同步:{} | {}",
+                        r.seq_no,
+                        pin,
+                        r.stats.added,
+                        r.stats.modified,
+                        r.stats.renamed,
+                        r.stats.deleted,
+                        r.review_progress.pending,
+                        r.review_progress.approved,
+                        r.review_progress.synced,
+                        r.note
+                    );
+                }
+            }
+        }
+        Commands::Entries { project, rev } => {
+            let engine = open_engine(cli.vault.as_ref())?;
+            let entries = engine.get_revision_entries(&project, &rev)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                for e in entries {
+                    println!("{} ({} B, {})", e.rel_path, e.size, e.storage_state.as_str());
+                }
+            }
+        }
+        Commands::Diff {
+            project,
+            from,
+            to,
+            status,
+        } => {
+            let engine = open_engine(cli.vault.as_ref())?;
+            let status_filter = match status {
+                Some(s) => Some(parse_status(&s)?),
+                None => None,
+            };
+            let from_opt = if from.eq_ignore_ascii_case("empty") {
+                None
+            } else {
+                Some(from.as_str())
+            };
+            let diff = engine.diff(&project, from_opt, &to, status_filter)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&diff)?);
+            } else {
+                println!(
+                    "对比 {} -> r{:03}: 共 {} 项 (+{} ~{} ⇄{} -{}, 尺寸变动={})",
+                    diff.from_revision
+                        .as_ref()
+                        .map(|r| format!("r{:03}", r.seq_no))
+                        .unwrap_or_else(|| "empty".into()),
+                    diff.to_revision.seq_no,
+                    diff.items.len(),
+                    diff.stats.added,
+                    diff.stats.modified,
+                    diff.stats.renamed,
+                    diff.stats.deleted,
+                    diff.stats.dimension_changed
+                );
+                for item in diff.items {
+                    let dim_flag = if item.dimension_changed { " [⚠尺寸变化]" } else { "" };
+                    println!(
+                        "  [{}] [{}] {}{}",
+                        item.change_type.as_str(),
+                        item.review_status.as_str(),
+                        item.rel_path,
+                        dim_flag
+                    );
+                }
+            }
+        }
+        Commands::Export {
+            project,
+            rev,
+            paths,
+            status,
+            from,
+            out,
+            flat,
+        } => {
+            let engine = open_engine(cli.vault.as_ref())?;
+            let target_paths: Option<Vec<String>> = if let Some(p_str) = paths {
+                Some(
+                    p_str
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                )
+            } else if let Some(st_str) = status {
+                let st = parse_status(&st_str)?;
+                let from_opt = if from.eq_ignore_ascii_case("empty") {
+                    None
+                } else {
+                    Some(from.as_str())
+                };
+                let diff = engine.diff(&project, from_opt, &rev, Some(st))?;
+                let list: Vec<String> = diff
+                    .items
+                    .into_iter()
+                    .filter(|i| i.change_type != ChangeType::Deleted)
+                    .map(|i| i.rel_path)
+                    .collect();
+                Some(list)
+            } else {
+                None
+            };
+
+            let res = engine.export_files(&project, &rev, target_paths.as_deref(), &out, flat)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!(
+                    "已导出 {} 个文件到 {}（跳过仅元数据: {}，缺失: {}）",
+                    res.exported.len(),
+                    res.output_dir,
+                    res.skipped_metadata_only.len(),
+                    res.missing.len()
+                );
+            }
+        }
+        Commands::Review { action } => match action {
+            ReviewAction::Set {
+                project,
+                path,
+                rev,
+                status,
+                human_note,
+                consumer_note,
+                by,
+            } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let parsed_status = match status {
+                    Some(s) => Some(parse_status(&s)?),
+                    None => None,
+                };
+                let rec = engine.set_review_by_path(
+                    &project,
+                    &rev,
+                    &path,
+                    parsed_status,
+                    human_note,
+                    consumer_note,
+                    &by,
+                )?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                } else {
+                    println!(
+                        "已更新 {} 状态为 {} (by {})",
+                        rec.rel_path,
+                        rec.status.as_str(),
+                        rec.updated_by
+                    );
+                }
+            }
+            ReviewAction::History { project, limit } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let logs = engine.list_audit_logs(&project, limit)?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&logs)?);
+                } else {
+                    for l in logs {
+                        println!(
+                            "#{} [{}] {} : {} -> {} | {}",
+                            l.id,
+                            l.actor,
+                            l.rel_path,
+                            l.from_status.as_deref().unwrap_or("-"),
+                            l.to_status,
+                            l.note
+                        );
+                    }
+                }
+            }
+        },
+        Commands::Baseline { action } => match action {
+            BaselineAction::Set { project, rev } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let proj = engine.set_baseline(&project, &rev)?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&proj)?);
+                } else {
+                    println!(
+                        "已将项目 {} 的当前 UI 基线设置为 r{:03}",
+                        proj.name,
+                        proj.baseline_seq.unwrap_or(0)
+                    );
+                }
+            }
+        },
+        Commands::Report {
+            project,
+            from,
+            to,
+            format,
+            out,
+        } => {
+            let engine = open_engine(cli.vault.as_ref())?;
+            let from_opt = if from.eq_ignore_ascii_case("empty") {
+                None
+            } else {
+                Some(from.as_str())
+            };
+            let saved = engine.generate_report(&project, from_opt, &to, &format, &out)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "output_path": saved,
+                        "format": format
+                    }))?
+                );
+            } else {
+                println!("报告已生成: {}", saved);
+            }
+        }
+        Commands::Stats => {
+            let engine = open_engine(cli.vault.as_ref())?;
+            let stats = engine.storage_stats()?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&stats)?);
+            } else {
+                println!(
+                    "仓库: {} | 项目: {} | 快照: {} | 唯一对象: {} | 磁盘占用: {} B | 去重节省: {} B",
+                    stats.vault_root,
+                    stats.total_projects,
+                    stats.total_revisions,
+                    stats.total_unique_blobs,
+                    stats.actual_disk_bytes,
+                    stats.saved_bytes
+                );
+            }
+        }
+        Commands::Agent { action } => match action {
+            AgentAction::Detect => {
+                let cfg = load_global_config().unwrap_or_default();
+                let list = detect_agent_tools(&cfg.agent_review);
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&list)?);
+                } else {
+                    for s in list {
+                        println!(
+                            "{:18} | {:6} | {}",
+                            s.display_name,
+                            if s.installed { "已安装" } else { "未找到" },
+                            s.resolved_path.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
+            }
+            AgentAction::Review {
+                project,
+                path,
+                from,
+                to,
+                tool,
+                model,
+            } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let cfg = load_global_config().unwrap_or_default();
+                let override_tool = match tool {
+                    Some(t) => Some(match t.to_lowercase().as_str() {
+                        "omp" => AgentToolKind::Omp,
+                        "codex" => AgentToolKind::Codex,
+                        "claude" | "claude-code" => AgentToolKind::Claude,
+                        "pi" => AgentToolKind::Pi,
+                        "agy" | "antigravity" => AgentToolKind::Agy,
+                        other => anyhow::bail!("不支持的 Agent 工具: {}（可选: omp, codex, claude, pi, agy）", other),
+                    }),
+                    None => None,
+                };
+                let from_opt = if from.eq_ignore_ascii_case("empty") {
+                    None
+                } else {
+                    Some(from.as_str())
+                };
+                let rec = engine.run_agent_review_single(
+                    &project,
+                    from_opt,
+                    &to,
+                    &path,
+                    &cfg.agent_review,
+                    override_tool,
+                    model.as_deref(),
+                )?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                } else {
+                    println!(
+                        "[{} / {}] 结论={} 风险={} ({}ms)\n总结: {}",
+                        rec.tool,
+                        rec.model,
+                        rec.verdict.as_str(),
+                        rec.risk.as_str(),
+                        rec.duration_ms,
+                        rec.summary
+                    );
+                }
+            }
+        },
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let as_json = cli.json;
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": false,
+                        "error": err.to_string()
+                    }))
+                    .unwrap_or_else(|_| r#"{"ok":false,"error":"unknown error"}"#.into())
+                );
+            } else {
+                eprintln!("Error: {}", err);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

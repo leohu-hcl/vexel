@@ -1,0 +1,851 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanTriggerMode {
+    Manual,
+    WatchNotify,
+    AutoIngest,
+}
+
+impl Default for ScanTriggerMode {
+    fn default() -> Self {
+        Self::Manual
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectMode {
+    Fast,
+    Strict,
+}
+
+impl Default for DetectMode {
+    fn default() -> Self {
+        Self::Fast
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LargeFilePolicy {
+    MetadataOnly,
+    Ignore,
+    StoreFull,
+}
+
+impl Default for LargeFilePolicy {
+    fn default() -> Self {
+        Self::MetadataOnly
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LintRulesConfig {
+    pub check_dimension_change: bool,
+    pub check_even_dimensions: bool,
+    pub check_multiple_of_4: bool,
+    pub align_exempt_globs: Vec<String>,
+    pub check_max_resolution: bool,
+    pub max_resolution_px: u32,
+    pub check_max_file_size: bool,
+    pub max_file_size_kb: u64,
+    pub check_filename_chars: bool,
+    pub warn_non_ascii_filename: bool,
+    pub check_transparent_margin: bool,
+    pub transparent_margin_threshold_pct: f32,
+}
+
+impl Default for LintRulesConfig {
+    fn default() -> Self {
+        Self {
+            check_dimension_change: true,
+            check_even_dimensions: true,
+            check_multiple_of_4: true,
+            align_exempt_globs: Vec::new(),
+            check_max_resolution: true,
+            max_resolution_px: 2048,
+            check_max_file_size: true,
+            max_file_size_kb: 1024,
+            check_filename_chars: true,
+            warn_non_ascii_filename: false,
+            check_transparent_margin: false,
+            transparent_margin_threshold_pct: 35.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectConfig {
+    pub scan_trigger_mode: ScanTriggerMode,
+    pub poll_interval_minutes: u32,
+    pub detect_mode: DetectMode,
+    pub stability_window_secs: u64,
+    pub include_globs: Vec<String>,
+    pub ignore_globs: Vec<String>,
+    pub large_file_threshold_mb: u64,
+    pub large_file_policy: LargeFilePolicy,
+    pub large_file_extensions: Vec<String>,
+    pub large_ext_policy: LargeFilePolicy,
+    pub lint_rules: LintRulesConfig,
+}
+
+impl Default for ProjectConfig {
+    fn default() -> Self {
+        Self {
+            scan_trigger_mode: ScanTriggerMode::Manual,
+            poll_interval_minutes: 15,
+            detect_mode: DetectMode::Fast,
+            stability_window_secs: 5,
+            include_globs: Vec::new(),
+            ignore_globs: vec![
+                "**/Thumbs.db".to_string(),
+                "**/.DS_Store".to_string(),
+                "**/desktop.ini".to_string(),
+                "**/~$*".to_string(),
+                "**/*.tmp".to_string(),
+                "**/*.bak".to_string(),
+                "**/.git/**".to_string(),
+            ],
+            large_file_threshold_mb: 50,
+            large_file_policy: LargeFilePolicy::MetadataOnly,
+            large_file_extensions: vec![
+                ".psd".to_string(),
+                ".psb".to_string(),
+                ".ai".to_string(),
+                ".mp4".to_string(),
+                ".mov".to_string(),
+                ".zip".to_string(),
+                ".rar".to_string(),
+                ".7z".to_string(),
+            ],
+            large_ext_policy: LargeFilePolicy::MetadataOnly,
+            lint_rules: LintRulesConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentToolKind {
+    Omp,
+    Codex,
+    Claude,
+    Pi,
+    Agy,
+}
+
+impl AgentToolKind {
+    pub fn all() -> &'static [AgentToolKind] {
+        &[
+            AgentToolKind::Omp,
+            AgentToolKind::Codex,
+            AgentToolKind::Claude,
+            AgentToolKind::Pi,
+            AgentToolKind::Agy,
+        ]
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Omp => "omp",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Pi => "pi",
+            Self::Agy => "agy",
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Omp => "OMP",
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::Pi => "Pi",
+            Self::Agy => "Antigravity (agy)",
+        }
+    }
+
+    pub fn default_bin(&self) -> &'static str {
+        match self {
+            Self::Omp => "omp",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Pi => "pi",
+            Self::Agy => "agy",
+        }
+    }
+}
+
+impl Default for AgentToolKind {
+    fn default() -> Self {
+        Self::Agy
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentApplyMode {
+    SuggestOnly,
+    AutoApproveSafe,
+    AutoApplyAll,
+}
+
+impl Default for AgentApplyMode {
+    fn default() -> Self {
+        Self::SuggestOnly
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentProfileConfig {
+    pub executable_path: String,
+    pub model: String,
+    pub extra_args: String,
+}
+
+pub const DEFAULT_BASE_REVIEW_PROMPT: &str = "你是专业游戏 UI 与美术资源审核专家。请审核下面这次从 NAS 美术目录拉取的资源变更，判断它是否适合放行给后续的 Unity 同步流程。\n\n判定准则：\n- approve + low：常规美术迭代/新增切图，无明显裁切破损、无严重意外尺寸变动或致命规范错误，可安全放行。\n- needs_review + medium/high：尺寸改变可能影响 UI 布局、视觉明显异常/模糊/错图、大文件/重要删除需人工二次确认。\n- ignore + low：明显临时文件、废弃备份或无需进入 UI 工程的参考图。";
+
+fn default_base_review_prompt() -> String {
+    DEFAULT_BASE_REVIEW_PROMPT.to_string()
+}
+
+fn default_batch_chunk_size() -> usize {
+    30
+}
+
+fn default_shared_asset_globs() -> Vec<String> {
+    vec![
+        "**/General/**".to_string(),
+        "**/Common/**".to_string(),
+        "**/Shared/**".to_string(),
+        "**/Public/**".to_string(),
+        "**/公共/**".to_string(),
+        "**/通用/**".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentReviewConfig {
+    pub enabled: bool,
+    pub active_tool: AgentToolKind,
+    pub apply_mode: AgentApplyMode,
+    pub attach_images: bool,
+    pub timeout_secs: u64,
+    /// Max items per unified batch review: `0` = never split (entire selection in one batch),
+    /// `1` = strict single-item review, `>1` = unified batch unless exceeding this cap.
+    #[serde(default = "default_batch_chunk_size")]
+    pub batch_chunk_size: usize,
+    #[serde(default = "default_shared_asset_globs")]
+    pub shared_asset_globs: Vec<String>,
+    #[serde(default = "default_base_review_prompt")]
+    pub base_prompt: String,
+    pub custom_prompt: String,
+    pub profiles: std::collections::HashMap<String, AgentProfileConfig>,
+}
+
+impl Default for AgentReviewConfig {
+    fn default() -> Self {
+        let mut profiles = std::collections::HashMap::new();
+        for kind in AgentToolKind::all() {
+            profiles.insert(kind.as_str().to_string(), AgentProfileConfig::default());
+        }
+        Self {
+            enabled: true,
+            active_tool: AgentToolKind::Agy,
+            apply_mode: AgentApplyMode::SuggestOnly,
+            attach_images: true,
+            timeout_secs: 120,
+            batch_chunk_size: default_batch_chunk_size(),
+            shared_asset_globs: default_shared_asset_globs(),
+            base_prompt: default_base_review_prompt(),
+            custom_prompt: String::new(),
+            profiles,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentToolStatus {
+    pub tool: AgentToolKind,
+    pub display_name: String,
+    pub installed: bool,
+    pub resolved_path: Option<String>,
+    pub version_hint: Option<String>,
+    pub supports_model_list: bool,
+    pub suggested_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentModelOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentVerdict {
+    Approve,
+    NeedsReview,
+    Ignore,
+}
+
+impl AgentVerdict {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::NeedsReview => "needs_review",
+            Self::Ignore => "ignore",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "approve" | "approved" | "pass" | "ok" => Self::Approve,
+            "ignore" | "ignored" | "skip" => Self::Ignore,
+            _ => Self::NeedsReview,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRiskLevel {
+    Low,
+    Medium,
+    High,
+}
+
+impl AgentRiskLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "low" => Self::Low,
+            "high" => Self::High,
+            _ => Self::Medium,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentReviewRecord {
+    pub id: i64,
+    pub project_id: String,
+    pub rel_path: String,
+    pub content_fingerprint: String,
+    pub tool: String,
+    pub model: String,
+    pub verdict: AgentVerdict,
+    pub risk: AgentRiskLevel,
+    pub summary: String,
+    pub findings: Vec<String>,
+    pub suggested_note: String,
+    pub raw_output: String,
+    pub applied_status: Option<ReviewStatus>,
+    pub duration_ms: u64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentTestResult {
+    pub ok: bool,
+    pub tool: String,
+    pub model: String,
+    pub duration_ms: u64,
+    pub output: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalConfig {
+    pub vault_root: Option<String>,
+    pub theme: String,
+    pub default_canvas_bg: String,
+    pub default_project_config: ProjectConfig,
+    pub agent_review: AgentReviewConfig,
+}
+
+impl Default for GlobalConfig {
+    fn default() -> Self {
+        Self {
+            vault_root: None,
+            theme: "dark".to_string(),
+            default_canvas_bg: "checker".to_string(),
+            default_project_config: ProjectConfig::default(),
+            agent_review: AgentReviewConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageState {
+    Stored,
+    MetadataOnly,
+}
+
+impl StorageState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Stored => "stored",
+            Self::MetadataOnly => "metadata_only",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "metadata_only" => Self::MetadataOnly,
+            _ => Self::Stored,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKind {
+    Image,
+    Psd,
+    Generic,
+    // Reserved for Phase 2+ handlers:
+    Spine,
+    Sequence,
+    Audio,
+    Font,
+}
+
+impl AssetKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Psd => "psd",
+            Self::Generic => "generic",
+            Self::Spine => "spine",
+            Self::Sequence => "sequence",
+            Self::Audio => "audio",
+            Self::Font => "font",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "image" => Self::Image,
+            "psd" => Self::Psd,
+            "spine" => Self::Spine,
+            "sequence" => Self::Sequence,
+            "audio" => Self::Audio,
+            "font" => Self::Font,
+            _ => Self::Generic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageMeta {
+    pub width: u32,
+    pub height: u32,
+    pub has_alpha: bool,
+    pub color_type: String,
+    pub format: String,
+    pub transparent_margin_pct: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PsdMeta {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u16,
+    pub depth: u16,
+    pub color_mode: String,
+    pub layer_count: usize,
+    #[serde(default)]
+    pub layer_names: Vec<String>,
+    pub preview_source: String,
+    pub has_preview: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AssetMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub psd: Option<PsdMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LintSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LintWarning {
+    pub code: String,
+    pub severity: LintSeverity,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeType {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+impl ChangeType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewStatus {
+    Pending,
+    Approved,
+    Synced,
+    Ignored,
+}
+
+impl ReviewStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Synced => "synced",
+            Self::Ignored => "ignored",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "pending" => Some(Self::Pending),
+            "approved" => Some(Self::Approved),
+            "synced" => Some(Self::Synced),
+            "ignored" => Some(Self::Ignored),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReviewProgress {
+    pub total: usize,
+    pub pending: usize,
+    pub approved: usize,
+    pub synced: usize,
+    pub ignored: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RevisionStats {
+    pub total_files: usize,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
+    pub renamed: usize,
+    pub metadata_only: usize,
+    pub total_bytes: u64,
+    pub ingested_bytes: u64,
+    pub lint_warnings: usize,
+    pub dimension_changed: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub source_path: String,
+    pub baseline_revision_id: Option<String>,
+    pub baseline_seq: Option<i64>,
+    pub latest_revision_id: Option<String>,
+    pub latest_seq: Option<i64>,
+    pub revision_count: usize,
+    pub config: ProjectConfig,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Revision {
+    pub id: String,
+    pub project_id: String,
+    pub seq_no: i64,
+    pub trigger_mode: String,
+    pub note: String,
+    pub tags: Vec<String>,
+    pub stats: RevisionStats,
+    pub created_at: i64,
+    pub is_baseline: bool,
+    pub review_progress: ReviewProgress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevisionRef {
+    pub id: String,
+    pub seq_no: i64,
+    pub note: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevisionEntry {
+    pub revision_id: String,
+    pub rel_path: String,
+    pub sha256: String,
+    pub size: u64,
+    pub source_mtime_ms: i64,
+    pub storage_state: StorageState,
+    pub asset_kind: AssetKind,
+    pub mime_type: String,
+    pub meta: AssetMeta,
+    pub lint_warnings: Vec<LintWarning>,
+    pub thumb_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_status: Option<ReviewStatus>,
+    #[serde(default)]
+    pub human_note: String,
+    #[serde(default)]
+    pub consumer_note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_consumer_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_review: Option<AgentReviewRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetHistoryPoint {
+    pub revision_id: String,
+    pub seq_no: i64,
+    pub revision_note: String,
+    pub revision_created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev_revision_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev_seq_no: Option<i64>,
+    pub change_type: ChangeType,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage_state: Option<StorageState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffItem {
+    pub rel_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub change_type: ChangeType,
+    pub content_fingerprint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_storage_state: Option<StorageState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_storage_state: Option<StorageState>,
+    pub asset_kind: AssetKind,
+    pub mime_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_meta: Option<AssetMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_meta: Option<AssetMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_thumb_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_thumb_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_preview_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_preview_key: Option<String>,
+    pub dimension_changed: bool,
+    pub lint_warnings: Vec<LintWarning>,
+    pub review_status: ReviewStatus,
+    pub human_note: String,
+    pub consumer_note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_consumer_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_review: Option<AgentReviewRecord>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiffStats {
+    pub total: usize,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
+    pub renamed: usize,
+    pub dimension_changed: usize,
+    pub with_lint_warnings: usize,
+    pub metadata_only: usize,
+    pub review_progress: ReviewProgress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffResult {
+    pub project_id: String,
+    pub project_name: String,
+    pub from_revision: Option<RevisionRef>,
+    pub to_revision: RevisionRef,
+    pub stats: DiffStats,
+    pub items: Vec<DiffItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanPreviewItem {
+    pub rel_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub change_type: ChangeType,
+    pub storage_state: StorageState,
+    pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanPreviewResult {
+    pub project_id: String,
+    pub source_path: String,
+    pub scanned_files: usize,
+    pub skipped_unstable: usize,
+    pub skipped_ignored: usize,
+    pub duration_ms: u64,
+    pub has_changes: bool,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
+    pub renamed: usize,
+    pub metadata_only: usize,
+    pub estimated_ingest_bytes: u64,
+    pub items: Vec<ScanPreviewItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PixelDiffSummary {
+    pub width: u32,
+    pub height: u32,
+    pub old_width: u32,
+    pub old_height: u32,
+    pub changed_pixels: u64,
+    pub total_pixels: u64,
+    pub changed_pct: f64,
+    pub png_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageStats {
+    pub vault_root: String,
+    pub total_projects: usize,
+    pub total_revisions: usize,
+    pub total_unique_blobs: usize,
+    pub total_entry_references: usize,
+    pub actual_disk_bytes: u64,
+    pub logical_bytes: u64,
+    pub saved_bytes: u64,
+    pub thumbs_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogEntry {
+    pub id: i64,
+    pub project_id: String,
+    pub rel_path: String,
+    pub content_fingerprint: String,
+    pub from_status: Option<String>,
+    pub to_status: String,
+    pub note: String,
+    pub actor: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedFile {
+    pub rel_path: String,
+    pub output_path: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportResult {
+    pub output_dir: String,
+    pub exported: Vec<ExportedFile>,
+    pub skipped_metadata_only: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceCheckResult {
+    pub accessible: bool,
+    pub is_dir: bool,
+    pub normalized_path: String,
+    pub sample_entries: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewUpdateRequest {
+    pub project_id: String,
+    pub rel_path: String,
+    pub content_fingerprint: String,
+    pub status: Option<ReviewStatus>,
+    pub human_note: Option<String>,
+    pub consumer_note: Option<String>,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewStateRecord {
+    pub project_id: String,
+    pub rel_path: String,
+    pub content_fingerprint: String,
+    pub status: ReviewStatus,
+    pub human_note: String,
+    pub consumer_note: String,
+    pub updated_by: String,
+    pub updated_at: i64,
+}

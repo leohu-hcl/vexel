@@ -1,0 +1,1595 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowDownWideNarrow,
+  CheckCheck,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  Database,
+  Download,
+  DownloadCloud,
+  EyeOff,
+  FileCode2,
+  FileImage,
+  FileQuestion,
+  FolderOpen,
+  LayoutGrid,
+  List,
+  Loader2,
+  PanelLeft,
+  PanelRight,
+  RotateCcw,
+  Search,
+  ShieldAlert,
+  Sparkles,
+  Type,
+  X,
+  XCircle,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import {
+  api,
+  blobUrl,
+  formatBytes,
+  formatDateTime,
+  formatRevSeq,
+  pickDirectory,
+  previewUrl,
+  thumbUrl,
+} from "../api/tauri";
+import { useVaultStore } from "../store/useVaultStore";
+import type { RevisionEntry, ReviewStatus } from "../types";
+import { AssetFolderTree } from "./AssetFolderTree";
+import { AssetPreviewPanel } from "./AssetPreviewPanel";
+import { buildFullNasPath, copyImageUrlToClipboard, openContextMenu } from "./ContextMenu";
+import {
+  type BrowserAssetCategory,
+  type BrowserSortKey,
+  canvasBgClass,
+  type CanvasBgMode,
+  classifyAssetCategory,
+  getDirPath,
+  getExtension,
+  getFileName,
+  isFontAsset,
+  isNoiseAsset,
+  isPsdAsset,
+  isSpineAsset,
+  isTextPreviewable,
+  reviewStatusBadge,
+} from "./assetBrowserUtils";
+
+type ReviewFilterValue = "all" | ReviewStatus | "unreviewed";
+
+const PAGE_BATCH_SIZE = 120;
+const CARD_SIZE_MIN = 100;
+const CARD_SIZE_MAX = 420;
+const CARD_SIZE_DEFAULT = 190;
+const CARD_SIZE_STORAGE_KEY = "artvault_browser_card_size";
+
+function loadInitialCardSize(): number {
+  try {
+    const raw = localStorage.getItem(CARD_SIZE_STORAGE_KEY);
+    const n = raw ? Number(raw) : NaN;
+    if (Number.isFinite(n) && n >= CARD_SIZE_MIN && n <= CARD_SIZE_MAX) {
+      return Math.round(n);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return CARD_SIZE_DEFAULT;
+}
+
+export const AssetBrowserPane: React.FC = () => {
+  const {
+    projects,
+    activeProjectId,
+    revisions,
+    revisionEntries,
+    browserRevSelector,
+    selectedEntryPath,
+    globalConfig,
+    selectBrowserRevision,
+    setSelectedEntryPath,
+    refreshActiveProject,
+    updateEntryReview,
+    jumpToDiffAsset,
+    showToast,
+  } = useVaultStore();
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+
+  // Layout toggles
+  const [treeOpen, setTreeOpen] = useState(true);
+  const [previewOpen, setPreviewOpen] = useState(true);
+  const [previewWidth, setPreviewWidth] = useState(390);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  // Navigation & Filters
+  const [selectedDir, setSelectedDir] = useState(""); // "" = root
+  const [includeSubdirs, setIncludeSubdirs] = useState(true);
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<BrowserAssetCategory>("all");
+  const [hideNoise, setHideNoise] = useState(true);
+  const [onlyLint, setOnlyLint] = useState(false);
+  const [onlyMetadataOnly, setOnlyMetadataOnly] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilterValue>("all");
+  const [sortBy, setSortBy] = useState<BrowserSortKey>("path_asc");
+
+  // View display
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [cardSizePx, setCardSizePx] = useState<number>(loadInitialCardSize);
+  const [zoomHudVisible, setZoomHudVisible] = useState(false);
+  const zoomHudTimerRef = useRef<number | null>(null);
+  const [gridBg, setGridBg] = useState<CanvasBgMode>(
+    (globalConfig?.default_canvas_bg as CanvasBgMode) || "checker",
+  );
+
+  // Multi-select & batch actions
+  const [checkedSet, setCheckedSet] = useState<Set<string>>(() => new Set());
+  const [flatExport, setFlatExport] = useState(false);
+  const [lastClickedPath, setLastClickedPath] = useState<string | null>(null);
+  const [refreshingPsd, setRefreshingPsd] = useState(false);
+  const [batchPulling, setBatchPulling] = useState(false);
+
+  // Incremental rendering for smooth performance on 1,000+ assets
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_BATCH_SIZE);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const sliderWrapRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  const adjustCardSize = useCallback((nextOrUpdater: number | ((prev: number) => number)) => {
+    setCardSizePx((prev) => {
+      const raw = typeof nextOrUpdater === "function" ? nextOrUpdater(prev) : nextOrUpdater;
+      const clamped = Math.max(CARD_SIZE_MIN, Math.min(CARD_SIZE_MAX, Math.round(raw)));
+      try {
+        localStorage.setItem(CARD_SIZE_STORAGE_KEY, String(clamped));
+      } catch {
+        // ignore
+      }
+      return clamped;
+    });
+    setZoomHudVisible(true);
+    if (zoomHudTimerRef.current) window.clearTimeout(zoomHudTimerRef.current);
+    zoomHudTimerRef.current = window.setTimeout(() => setZoomHudVisible(false), 950);
+  }, []);
+
+  // Ctrl + Mouse Wheel over grid smoothly scales card size (non-passive so WebView2 doesn't zoom page)
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey || viewMode !== "grid") return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 18 : -18;
+      adjustCardSize((prev) => prev + delta);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [viewMode, adjustCardSize]);
+
+  // Mouse Wheel directly over the toolbar size slider adjusts card size even without holding Ctrl
+  useEffect(() => {
+    const el = sliderWrapRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 14 : -14;
+      adjustCardSize((prev) => prev + delta);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [viewMode, adjustCardSize]);
+
+  useEffect(() => {
+    return () => {
+      if (zoomHudTimerRef.current) window.clearTimeout(zoomHudTimerRef.current);
+    };
+  }, []);
+
+  // Reset directory & checks when switching project or revision
+  useEffect(() => {
+    setCheckedSet(new Set());
+    setLastClickedPath(null);
+  }, [activeProjectId, browserRevSelector]);
+
+  // Reset pagination whenever filters/dir/sort change
+  useEffect(() => {
+    setVisibleLimit(PAGE_BATCH_SIZE);
+    scrollContainerRef.current?.scrollTo({ top: 0 });
+  }, [
+    selectedDir,
+    includeSubdirs,
+    query,
+    category,
+    hideNoise,
+    onlyLint,
+    onlyMetadataOnly,
+    reviewFilter,
+    sortBy,
+    browserRevSelector,
+  ]);
+
+  // Base counters (before category/status filters)
+  const statsSummary = useMemo(() => {
+    let noise = 0;
+    let lint = 0;
+    let metaOnly = 0;
+    let missingPsd = 0;
+    const catCounts: Record<BrowserAssetCategory, number> = {
+      all: revisionEntries.length,
+      image: 0,
+      psd: 0,
+      font: 0,
+      spine: 0,
+      other: 0,
+    };
+    for (const e of revisionEntries) {
+      if (isNoiseAsset(e.rel_path)) noise++;
+      if (e.lint_warnings.length > 0) lint++;
+      if (e.storage_state === "metadata_only") metaOnly++;
+      if (isPsdAsset(e) && !e.preview_key) missingPsd++;
+      catCounts[classifyAssetCategory(e)]++;
+    }
+    return { noise, lint, metaOnly, missingPsd, catCounts };
+  }, [revisionEntries]);
+
+  const treeEntries = useMemo(
+    () =>
+      hideNoise && category !== "other"
+        ? revisionEntries.filter((e) => !isNoiseAsset(e.rel_path))
+        : revisionEntries,
+    [revisionEntries, hideNoise, category],
+  );
+
+  // Filtered + Sorted list
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = revisionEntries.filter((e) => {
+      if (selectedDir) {
+        const dir = getDirPath(e.rel_path);
+        if (includeSubdirs) {
+          if (dir !== selectedDir && !dir.startsWith(`${selectedDir}/`)) return false;
+        } else {
+          if (dir !== selectedDir) return false;
+        }
+      }
+      if (hideNoise && category !== "other" && isNoiseAsset(e.rel_path)) return false;
+      if (category !== "all" && classifyAssetCategory(e) !== category) return false;
+      if (onlyLint && e.lint_warnings.length === 0) return false;
+      if (onlyMetadataOnly && e.storage_state !== "metadata_only") return false;
+      if (reviewFilter !== "all") {
+        if (reviewFilter === "unreviewed") {
+          if (e.review_status != null) return false;
+        } else if (e.review_status !== reviewFilter) {
+          return false;
+        }
+      }
+      if (q) {
+        const hay = `${e.rel_path} ${e.human_note ?? ""} ${e.consumer_note ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    list.sort((a, b) => {
+      switch (sortBy) {
+        case "name_asc":
+          return getFileName(a.rel_path).localeCompare(getFileName(b.rel_path), "zh-Hans-CN");
+        case "size_desc":
+          return b.size - a.size || a.rel_path.localeCompare(b.rel_path);
+        case "size_asc":
+          return a.size - b.size || a.rel_path.localeCompare(b.rel_path);
+        case "resolution_desc": {
+          const areaA = a.meta.image ? a.meta.image.width * a.meta.image.height : -1;
+          const areaB = b.meta.image ? b.meta.image.width * b.meta.image.height : -1;
+          return areaB - areaA || b.size - a.size;
+        }
+        case "mtime_desc":
+          return b.source_mtime_ms - a.source_mtime_ms || a.rel_path.localeCompare(b.rel_path);
+        case "path_asc":
+        default:
+          return a.rel_path.localeCompare(b.rel_path, "zh-Hans-CN");
+      }
+    });
+
+    return list;
+  }, [
+    revisionEntries,
+    selectedDir,
+    includeSubdirs,
+    query,
+    category,
+    hideNoise,
+    onlyLint,
+    onlyMetadataOnly,
+    reviewFilter,
+    sortBy,
+  ]);
+
+  const filteredBytes = useMemo(
+    () => filtered.reduce((acc, e) => acc + e.size, 0),
+    [filtered],
+  );
+
+  const visibleItems = useMemo(
+    () => filtered.slice(0, visibleLimit),
+    [filtered, visibleLimit],
+  );
+
+  // IntersectionObserver for automatic incremental loading while scrolling
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    const root = scrollContainerRef.current;
+    if (!sentinel || !root || visibleLimit >= filtered.length) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((en) => en.isIntersecting)) {
+          setVisibleLimit((v) => Math.min(filtered.length, v + PAGE_BATCH_SIZE));
+        }
+      },
+      { root, rootMargin: "320px" },
+    );
+    obs.observe(sentinel);
+    return () => obs.disconnect();
+  }, [visibleLimit, filtered.length]);
+
+  const activeEntry = useMemo(
+    () => filtered.find((e) => e.rel_path === selectedEntryPath) ?? filtered[0] ?? null,
+    [filtered, selectedEntryPath],
+  );
+
+  const checkedItems = useMemo(
+    () => filtered.filter((e) => checkedSet.has(e.rel_path)),
+    [filtered, checkedSet],
+  );
+
+  const hasActiveFilters =
+    selectedDir !== "" ||
+    query.trim() !== "" ||
+    category !== "all" ||
+    onlyLint ||
+    onlyMetadataOnly ||
+    reviewFilter !== "all";
+
+  const resetAllFilters = () => {
+    setSelectedDir("");
+    setQuery("");
+    setCategory("all");
+    setHideNoise(false);
+    setOnlyLint(false);
+    setOnlyMetadataOnly(false);
+    setReviewFilter("all");
+  };
+
+  // Step prev/next entry helper (used by keyboard & Lightbox)
+  const stepEntry = useCallback(
+    (delta: number) => {
+      if (filtered.length === 0) return;
+      const curIdx = activeEntry
+        ? filtered.findIndex((e) => e.rel_path === activeEntry.rel_path)
+        : 0;
+      const nextIdx = Math.max(0, Math.min(filtered.length - 1, curIdx + delta));
+      const target = filtered[nextIdx];
+      if (!target) return;
+      if (nextIdx >= visibleLimit) {
+        setVisibleLimit(nextIdx + PAGE_BATCH_SIZE);
+      }
+      setSelectedEntryPath(target.rel_path);
+    },
+    [filtered, activeEntry, visibleLimit, setSelectedEntryPath],
+  );
+
+  // Keyboard navigation in Asset Browser (Arrows + Space QuickLook + Escape)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === "Escape") {
+        if (lightboxOpen) {
+          e.preventDefault();
+          setLightboxOpen(false);
+        } else if (checkedSet.size > 0) {
+          e.preventDefault();
+          setCheckedSet(new Set());
+        }
+        return;
+      }
+
+      if (e.key === " ") {
+        if (activeEntry) {
+          const canLightbox =
+            Boolean(activeEntry.preview_key) ||
+            (activeEntry.asset_kind === "image" && activeEntry.storage_state !== "metadata_only");
+          if (canLightbox) {
+            e.preventDefault();
+            setLightboxOpen((v) => !v);
+          }
+        }
+        return;
+      }
+
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepEntry(1);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepEntry(-1);
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        let cols = 1;
+        if (viewMode === "grid") {
+          const gridEl = gridContainerRef.current;
+          if (gridEl) {
+            const gap = cardSizePx <= 130 ? 8 : 10;
+            cols = Math.max(1, Math.floor((gridEl.clientWidth + gap) / (cardSizePx + gap)));
+          } else {
+            cols = 4;
+          }
+        }
+        stepEntry(e.key === "ArrowDown" ? cols : -cols);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxOpen, checkedSet.size, activeEntry, stepEntry, viewMode, cardSizePx]);
+
+  const handleBackfillPsd = async () => {
+    if (!activeProjectId) return;
+    setRefreshingPsd(true);
+    try {
+      const res = await api.refreshPsdPreviews(activeProjectId, browserRevSelector, false);
+      showToast(
+        "success",
+        `PSD 预览生成完成：成功 ${res.upgraded}/${res.total} 个${
+          res.failed > 0 ? `（${res.failed} 个跳过）` : ""
+        }`,
+      );
+      await refreshActiveProject();
+    } catch (e) {
+      showToast("error", `生成 PSD 预览失败: ${String(e)}`);
+    } finally {
+      setRefreshingPsd(false);
+    }
+  };
+
+  const handleExport = async (paths: string[] | null, flat = flatExport) => {
+    if (!activeProjectId) return;
+    const outDir = await pickDirectory("选择导出目标文件夹");
+    if (!outDir) return;
+    try {
+      const res = await api.exportFiles(activeProjectId, browserRevSelector, paths, outDir, flat);
+      const skipped =
+        res.skipped_metadata_only.length > 0
+          ? `（跳过 ${res.skipped_metadata_only.length} 个仅元数据项）`
+          : "";
+      showToast("success", `已导出 ${res.exported.length} 个文件至 ${res.output_dir}${skipped}`);
+    } catch (e) {
+      showToast("error", `导出失败: ${String(e)}`);
+    }
+  };
+
+  const handleExportDir = async (dirPath: string, recursive: boolean, flat: boolean) => {
+    const dirPaths = revisionEntries
+      .filter((e) => {
+        if (!dirPath) return true;
+        const d = getDirPath(e.rel_path);
+        return recursive ? d === dirPath || d.startsWith(`${dirPath}/`) : d === dirPath;
+      })
+      .map((e) => e.rel_path);
+    if (dirPaths.length === 0) {
+      showToast("info", "该目录下没有可导出的文件");
+      return;
+    }
+    await handleExport(dirPath === "" && recursive ? null : dirPaths, flat);
+  };
+
+  const handlePullSingle = async (relPath: string) => {
+    if (!activeProjectId) return;
+    try {
+      await api.pullMetadataBlob(activeProjectId, browserRevSelector, relPath);
+      showToast("success", "已补拉完整原文件并更新预览");
+      await refreshActiveProject();
+    } catch (err) {
+      showToast("error", `补拉失败: ${String(err)}`);
+    }
+  };
+
+  const handleBatchPullMetadata = async (items: RevisionEntry[]) => {
+    if (!activeProjectId) return;
+    const targets = items.filter((e) => e.storage_state === "metadata_only");
+    if (targets.length === 0) return;
+    setBatchPulling(true);
+    let ok = 0;
+    let fail = 0;
+    try {
+      for (const t of targets) {
+        try {
+          await api.pullMetadataBlob(activeProjectId, browserRevSelector, t.rel_path);
+          ok++;
+        } catch {
+          fail++;
+        }
+      }
+      showToast(
+        fail > 0 ? "info" : "success",
+        `批量补拉完成：成功 ${ok} 项${fail > 0 ? `，失败 ${fail} 项` : ""}`,
+      );
+      await refreshActiveProject();
+    } finally {
+      setBatchPulling(false);
+    }
+  };
+
+  const handleBatchReviewStatus = async (items: RevisionEntry[], status: ReviewStatus) => {
+    if (!activeProjectId || items.length === 0) return;
+    try {
+      await api.batchUpdateReview(
+        items.map((it) => ({
+          project_id: activeProjectId,
+          rel_path: it.rel_path,
+          content_fingerprint: it.sha256,
+          status,
+          human_note: null,
+          consumer_note: null,
+          actor: "human",
+        })),
+      );
+      showToast("success", `已批量更新 ${items.length} 项审核状态`);
+      await refreshActiveProject();
+    } catch (err) {
+      showToast("error", `批量更新失败: ${String(err)}`);
+    }
+  };
+
+  const toggleCheck = (relPath: string, shiftKey = false) => {
+    setCheckedSet((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastClickedPath) {
+        const a = filtered.findIndex((e) => e.rel_path === lastClickedPath);
+        const b = filtered.findIndex((e) => e.rel_path === relPath);
+        if (a >= 0 && b >= 0) {
+          const [start, end] = a < b ? [a, b] : [b, a];
+          for (let i = start; i <= end; i++) {
+            next.add(filtered[i].rel_path);
+          }
+          return next;
+        }
+      }
+      if (next.has(relPath)) next.delete(relPath);
+      else next.add(relPath);
+      return next;
+    });
+    setLastClickedPath(relPath);
+  };
+
+  const handleItemClick = (e: React.MouseEvent, entry: RevisionEntry) => {
+    setSelectedEntryPath(entry.rel_path);
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      toggleCheck(entry.rel_path, e.shiftKey);
+    } else {
+      setLastClickedPath(entry.rel_path);
+    }
+  };
+
+  const allFilteredChecked =
+    filtered.length > 0 && filtered.every((e) => checkedSet.has(e.rel_path));
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredChecked) {
+      setCheckedSet(new Set());
+    } else {
+      setCheckedSet(new Set(filtered.map((e) => e.rel_path)));
+    }
+  };
+
+  const handleEntryContextMenu = (e: React.MouseEvent, entry: RevisionEntry) => {
+    if (!activeProject) return;
+    setSelectedEntryPath(entry.rel_path);
+    const fileName = getFileName(entry.rel_path);
+    const fullNas = buildFullNasPath(activeProject.source_path, entry.rel_path);
+    const imgUrl = entry.preview_key
+      ? previewUrl(entry.preview_key)
+      : entry.asset_kind === "image" && entry.storage_state !== "metadata_only"
+        ? blobUrl(entry.sha256, entry.rel_path)
+        : null;
+    const isPsdMissingPreview = isPsdAsset(entry) && !entry.preview_key;
+    const multiBatch = checkedItems.length > 1 && checkedSet.has(entry.rel_path);
+
+    openContextMenu(e, [
+      {
+        type: "header",
+        label: multiBatch ? `已选中 ${checkedItems.length} 项（含 ${fileName}）` : fileName,
+      },
+      ...(multiBatch
+        ? [
+            {
+              label: `导出已选 ${checkedItems.length} 项（保留目录）...`,
+              icon: <Download className="w-3.5 h-3.5 text-indigo-400" />,
+              onClick: () => handleExport(checkedItems.map((i) => i.rel_path), false),
+            },
+            {
+              label: `平铺导出已选 ${checkedItems.length} 项...`,
+              icon: <Download className="w-3.5 h-3.5" />,
+              onClick: () => handleExport(checkedItems.map((i) => i.rel_path), true),
+            },
+            {
+              label: `复制已选 ${checkedItems.length} 项相对路径`,
+              icon: <Copy className="w-3.5 h-3.5" />,
+              onClick: () => {
+                navigator.clipboard.writeText(checkedItems.map((i) => i.rel_path).join("\n"));
+                showToast("info", `已复制 ${checkedItems.length} 条相对路径`);
+              },
+            },
+            {
+              label: `批量标记审核状态 (${checkedItems.length})`,
+              icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />,
+              children: [
+                {
+                  label: "标为已放行",
+                  icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />,
+                  onClick: () => handleBatchReviewStatus(checkedItems, "approved"),
+                },
+                {
+                  label: "标为已同步",
+                  icon: <CheckCheck className="w-3.5 h-3.5 text-sky-400" />,
+                  onClick: () => handleBatchReviewStatus(checkedItems, "synced"),
+                },
+                {
+                  label: "标为已忽略",
+                  icon: <XCircle className="w-3.5 h-3.5 text-slate-400" />,
+                  onClick: () => handleBatchReviewStatus(checkedItems, "ignored"),
+                },
+              ],
+            },
+            { type: "separator" as const },
+          ]
+        : []),
+      ...(entry.storage_state !== "metadata_only"
+        ? [
+            {
+              label: "导出此历史版本文件...",
+              icon: <Download className="w-3.5 h-3.5" />,
+              onClick: () => handleExport([entry.rel_path], false),
+            },
+          ]
+        : [
+            {
+              label: "从 NAS 补拉完整原文件入库",
+              icon: <DownloadCloud className="w-3.5 h-3.5 text-violet-400" />,
+              onClick: () => handlePullSingle(entry.rel_path),
+            },
+          ]),
+      ...(isPsdMissingPreview
+        ? [
+            {
+              label: "补生成本版 PSD 预览",
+              icon: <Sparkles className="w-3.5 h-3.5 text-sky-400" />,
+              onClick: () => handleBackfillPsd(),
+            },
+          ]
+        : []),
+      ...(imgUrl
+        ? [
+            {
+              label: "全屏看图 (Space)",
+              icon: <FileImage className="w-3.5 h-3.5 text-indigo-400" />,
+              onClick: () => setLightboxOpen(true),
+            },
+            {
+              label: "复制预览图到剪贴板",
+              icon: <Copy className="w-3.5 h-3.5 text-indigo-400" />,
+              onClick: () =>
+                copyImageUrlToClipboard(imgUrl)
+                  .then(() => showToast("success", "已复制图片到剪贴板"))
+                  .catch((err) => showToast("error", `复制失败: ${String(err)}`)),
+            },
+          ]
+        : []),
+      {
+        label: "快速标记审核状态",
+        icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />,
+        children: [
+          {
+            label: "标为已放行",
+            icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />,
+            onClick: () => updateEntryReview(entry, { status: "approved" }),
+          },
+          {
+            label: "标为已同步",
+            icon: <CheckCheck className="w-3.5 h-3.5 text-sky-400" />,
+            onClick: () => updateEntryReview(entry, { status: "synced" }),
+          },
+          {
+            label: "标为已忽略",
+            icon: <XCircle className="w-3.5 h-3.5 text-slate-400" />,
+            onClick: () => updateEntryReview(entry, { status: "ignored" }),
+          },
+          {
+            label: "重置为待审",
+            icon: <RotateCcw className="w-3.5 h-3.5 text-amber-400" />,
+            onClick: () => updateEntryReview(entry, { status: "pending" }),
+          },
+        ],
+      },
+      { type: "separator" },
+      {
+        label: "复制路径",
+        icon: <Copy className="w-3.5 h-3.5" />,
+        children: [
+          {
+            label: "复制相对路径",
+            onClick: () => {
+              navigator.clipboard.writeText(entry.rel_path);
+              showToast("info", "已复制相对路径");
+            },
+          },
+          {
+            label: "复制文件名",
+            onClick: () => {
+              navigator.clipboard.writeText(fileName);
+              showToast("info", `已复制 ${fileName}`);
+            },
+          },
+          {
+            label: "复制完整 NAS 路径",
+            onClick: () => {
+              navigator.clipboard.writeText(fullNas);
+              showToast("info", "已复制完整 NAS 路径");
+            },
+          },
+        ],
+      },
+      {
+        label: "在资源管理器中定位 NAS 源文件",
+        icon: <FolderOpen className="w-3.5 h-3.5" />,
+        onClick: () =>
+          api.revealInExplorer(fullNas, true).catch((err) => showToast("error", String(err))),
+      },
+    ]);
+  };
+
+  if (revisions.length === 0) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-xs text-text-muted">
+        暂无历史快照，请先执行扫描入库。
+      </div>
+    );
+  }
+
+  const breadcrumbs = selectedDir ? selectedDir.split("/") : [];
+
+  const gridGapPx = cardSizePx <= 130 ? 8 : 10;
+  const cardThumbHeightPx = Math.round(cardSizePx * 0.66);
+  const isCompactCard = cardSizePx <= 136;
+  const useHighResGridImg = cardSizePx >= 260;
+
+  const checkedMetaOnlyCount = checkedItems.filter(
+    (i) => i.storage_state === "metadata_only",
+  ).length;
+
+  return (
+    <div className="flex-1 flex min-w-0 min-h-0">
+      {/* 1. Left Collapsible Folder Tree */}
+      {treeOpen && (
+        <AssetFolderTree
+          entries={treeEntries}
+          activeProject={activeProject}
+          selectedDir={selectedDir}
+          includeSubdirs={includeSubdirs}
+          onSelectDir={setSelectedDir}
+          onToggleIncludeSubdirs={setIncludeSubdirs}
+          onExportDir={handleExportDir}
+          showToast={showToast}
+        />
+      )}
+
+      {/* 2. Center Asset Grid / List Workbench */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Toolbar Row 1: Tree toggle, Revision, Search, View/Density, Preview toggle */}
+        <div className="px-3 py-2 border-b border-border-subtle bg-bg-surface/80 flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setTreeOpen((v) => !v)}
+            title={treeOpen ? "收起目录树" : "展开目录树"}
+            className={`p-1.5 rounded-lg border cursor-pointer transition ${
+              treeOpen
+                ? "bg-indigo-600/15 border-indigo-500/40 text-indigo-300"
+                : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+            }`}
+          >
+            <PanelLeft className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Revision Picker with note */}
+          <select
+            value={browserRevSelector}
+            onChange={(e) => selectBrowserRevision(e.target.value)}
+            className="bg-bg-base border border-border-subtle rounded-lg px-2.5 py-1.5 text-xs text-text-primary max-w-[230px] cursor-pointer"
+          >
+            <option value="latest">
+              最新 ({formatRevSeq(revisions[0].seq_no)}
+              {revisions[0].note ? ` · ${revisions[0].note.slice(0, 14)}` : ""})
+            </option>
+            {revisions.map((r) => (
+              <option key={r.id} value={r.id}>
+                {formatRevSeq(r.seq_no)}
+                {r.is_baseline ? " 📌" : ""}
+                {r.note ? ` · ${r.note.slice(0, 14)}` : ""} ({r.stats.total_files})
+              </option>
+            ))}
+          </select>
+
+          {/* Search */}
+          <div className="relative flex-1 min-w-[180px]">
+            <Search className="w-3.5 h-3.5 text-text-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索文件名、路径或备注..."
+              className="w-full bg-bg-base border border-border-subtle rounded-lg pl-8 pr-7 py-1.5 text-xs text-text-primary focus:outline-none focus:border-indigo-500"
+            />
+            {query && (
+              <button
+                onClick={() => setQuery("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* View Mode & Grid Controls */}
+          <div className="flex items-center gap-1 bg-bg-base border border-border-subtle rounded-lg p-0.5">
+            <button
+              onClick={() => setViewMode("grid")}
+              title="网格缩略图视图"
+              className={`p-1 rounded-md cursor-pointer ${
+                viewMode === "grid"
+                  ? "bg-indigo-600 text-white"
+                  : "text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setViewMode("list")}
+              title="详情列表视图"
+              className={`p-1 rounded-md cursor-pointer ${
+                viewMode === "list"
+                  ? "bg-indigo-600 text-white"
+                  : "text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {viewMode === "grid" && (
+            <>
+              <div
+                ref={sliderWrapRef}
+                title="拖动滑块、悬停滚动滚轮，或在网格区按住 Ctrl + 滚轮无级调整卡片大小（双击尺寸复位）"
+                className="hidden sm:flex items-center gap-1.5 bg-bg-base border border-border-subtle rounded-lg px-2 py-1 text-[10.5px]"
+              >
+                <button
+                  onClick={() => adjustCardSize((v) => v - 24)}
+                  title="缩小卡片"
+                  className="text-text-muted hover:text-text-primary cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="range"
+                  min={CARD_SIZE_MIN}
+                  max={CARD_SIZE_MAX}
+                  step={4}
+                  value={cardSizePx}
+                  onChange={(e) => adjustCardSize(Number(e.target.value))}
+                  className="w-20 accent-indigo-500 cursor-pointer"
+                />
+                <button
+                  onClick={() => adjustCardSize((v) => v + 24)}
+                  title="放大卡片"
+                  className="text-text-muted hover:text-text-primary cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onDoubleClick={() => adjustCardSize(CARD_SIZE_DEFAULT)}
+                  onClick={() => adjustCardSize(CARD_SIZE_DEFAULT)}
+                  title="点击复位默认尺寸 (190px)"
+                  className="font-mono text-[10px] text-text-muted hover:text-indigo-300 w-9 text-right cursor-pointer"
+                >
+                  {cardSizePx}px
+                </button>
+              </div>
+
+              <div className="hidden lg:flex items-center gap-1" title="切换缩略图画布底色">
+                {(
+                  [
+                    ["checker", "checkerboard-bg"],
+                    ["dark", "bg-neutral-950"],
+                    ["gray", "bg-neutral-500"],
+                    ["light", "bg-white"],
+                  ] as [CanvasBgMode, string][]
+                ).map(([bg, cls]) => (
+                  <button
+                    key={bg}
+                    onClick={() => setGridBg(bg)}
+                    className={`w-4 h-4 rounded border cursor-pointer ${cls} ${
+                      gridBg === bg
+                        ? "border-indigo-400 ring-1 ring-indigo-400"
+                        : "border-border-strong/70"
+                    }`}
+                  />
+                ))}
+              </div>
+            </>
+          )}
+
+          <button
+            onClick={() => setPreviewOpen((v) => !v)}
+            title={previewOpen ? "收起右侧预览面板" : "展开右侧预览面板"}
+            className={`p-1.5 rounded-lg border cursor-pointer transition ${
+              previewOpen
+                ? "bg-indigo-600/15 border-indigo-500/40 text-indigo-300"
+                : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+            }`}
+          >
+            <PanelRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Toolbar Row 2: Type Chips, Noise Toggle, Status, Sort, Actions */}
+        <div className="px-3 py-1.5 border-b border-border-subtle bg-bg-surface/45 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ["all", "全部"],
+                ["image", "图片"],
+                ["psd", "PSD"],
+                ["font", "字体"],
+                ["spine", "Spine"],
+                ["other", "其他"],
+              ] as [BrowserAssetCategory, string][]
+            ).map(([cat, label]) => {
+              const count = statsSummary.catCounts[cat];
+              if (cat !== "all" && count === 0) return null;
+              const active = category === cat;
+              return (
+                <button
+                  key={cat}
+                  onClick={() => setCategory(cat)}
+                  className={`px-2 py-0.5 rounded-full border cursor-pointer transition ${
+                    active
+                      ? "bg-indigo-600/25 border-indigo-500/50 text-indigo-200 font-medium"
+                      : "bg-bg-base/70 border-border-subtle text-text-secondary hover:text-text-primary"
+                  }`}
+                >
+                  {label} <span className="font-mono text-[10px] opacity-80">{count}</span>
+                </button>
+              );
+            })}
+
+            {statsSummary.noise > 0 && (
+              <button
+                onClick={() => setHideNoise((v) => !v)}
+                title="隐藏 Unity .meta / .mat / .asset / .prefab 等非美术直接看图杂项"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border cursor-pointer transition ${
+                  hideNoise
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                    : "bg-bg-base/70 border-border-subtle text-text-muted hover:text-text-primary"
+                }`}
+              >
+                <EyeOff className="w-3 h-3" />
+                隐藏杂项 ({statsSummary.noise})
+              </button>
+            )}
+
+            <button
+              onClick={() => setOnlyLint((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border cursor-pointer transition ${
+                onlyLint
+                  ? "bg-amber-500/20 border-amber-500/45 text-amber-300"
+                  : "bg-bg-base/70 border-border-subtle text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <ShieldAlert className="w-3 h-3" />
+              告警 ({statsSummary.lint})
+            </button>
+
+            {statsSummary.metaOnly > 0 && (
+              <button
+                onClick={() => setOnlyMetadataOnly((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border cursor-pointer transition ${
+                  onlyMetadataOnly
+                    ? "bg-violet-500/20 border-violet-500/45 text-violet-300"
+                    : "bg-bg-base/70 border-border-subtle text-text-muted hover:text-text-primary"
+                }`}
+              >
+                <Database className="w-3 h-3" />
+                仅元数据 ({statsSummary.metaOnly})
+              </button>
+            )}
+
+            <select
+              value={reviewFilter}
+              onChange={(e) => setReviewFilter(e.target.value as ReviewFilterValue)}
+              className="bg-bg-base border border-border-subtle rounded-md px-2 py-0.5 text-[11px] text-text-secondary cursor-pointer"
+            >
+              <option value="all">全部审核状态</option>
+              <option value="approved">已放行</option>
+              <option value="synced">已同步</option>
+              <option value="pending">待审</option>
+              <option value="ignored">已忽略</option>
+              <option value="unreviewed">未记录审核</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <div className="inline-flex items-center gap-1 bg-bg-base border border-border-subtle rounded-md px-2 py-0.5">
+              <ArrowDownWideNarrow className="w-3 h-3 text-text-muted" />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as BrowserSortKey)}
+                className="bg-transparent text-[11px] text-text-secondary focus:outline-none cursor-pointer"
+              >
+                <option value="path_asc">路径顺序</option>
+                <option value="name_asc">文件名 A→Z</option>
+                <option value="size_desc">体积 从大到小</option>
+                <option value="size_asc">体积 从小到大</option>
+                <option value="resolution_desc">分辨率 从大到小</option>
+                <option value="mtime_desc">修改时间 最新</option>
+              </select>
+            </div>
+
+            {statsSummary.missingPsd > 0 && (
+              <button
+                onClick={handleBackfillPsd}
+                disabled={refreshingPsd}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-[11px] font-medium cursor-pointer"
+              >
+                {refreshingPsd ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3 h-3" />
+                )}
+                补生成 PSD ({statsSummary.missingPsd})
+              </button>
+            )}
+
+            <button
+              onClick={() =>
+                handleExport(
+                  hasActiveFilters || hideNoise ? filtered.map((e) => e.rel_path) : null,
+                  flatExport,
+                )
+              }
+              disabled={filtered.length === 0}
+              title={
+                hasActiveFilters || hideNoise
+                  ? "仅导出当前筛选出的文件"
+                  : "导出当前快照全部文件"
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 disabled:opacity-40 border border-indigo-500/40 text-indigo-300 text-[11px] font-medium cursor-pointer"
+            >
+              <Download className="w-3 h-3" />
+              {hasActiveFilters || hideNoise
+                ? `导出筛选 (${filtered.length})`
+                : `导出整版 (${revisionEntries.length})`}
+            </button>
+          </div>
+        </div>
+
+        {/* Breadcrumb + Live Summary Bar */}
+        <div className="px-3 py-1.5 border-b border-border-subtle/80 bg-bg-base/60 flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
+            <label className="inline-flex items-center gap-1.5 mr-2 shrink-0 cursor-pointer text-text-secondary">
+              <input
+                type="checkbox"
+                checked={allFilteredChecked}
+                onChange={toggleSelectAllFiltered}
+                className="accent-indigo-500 cursor-pointer"
+              />
+              <span>全选</span>
+            </label>
+
+            <button
+              onClick={() => setSelectedDir("")}
+              className={`shrink-0 hover:text-text-primary cursor-pointer ${
+                selectedDir === "" ? "text-indigo-300 font-medium" : "text-text-muted"
+              }`}
+            >
+              全部
+            </button>
+            {breadcrumbs.map((seg, i) => {
+              const target = breadcrumbs.slice(0, i + 1).join("/");
+              const isLast = i === breadcrumbs.length - 1;
+              return (
+                <React.Fragment key={target}>
+                  <ChevronRight className="w-3 h-3 text-text-muted shrink-0" />
+                  <button
+                    onClick={() => setSelectedDir(target)}
+                    className={`shrink-0 truncate max-w-[160px] cursor-pointer ${
+                      isLast
+                        ? "text-indigo-300 font-medium"
+                        : "text-text-muted hover:text-text-primary"
+                    }`}
+                  >
+                    {seg}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+            {selectedDir && (
+              <span className="ml-1.5 px-1.5 py-0.2 rounded bg-bg-elevated text-[10px] text-text-muted shrink-0">
+                {includeSubdirs ? "含子目录" : "仅当前层"}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 text-[10.5px] font-mono text-text-muted">
+            <span>
+              {filtered.length} / {revisionEntries.length} 项 · {formatBytes(filteredBytes)}
+            </span>
+            <label
+              title="勾选后导出时将所有文件平铺到目标目录根下（不保留原目录层级）"
+              className="hidden xl:inline-flex items-center gap-1 font-sans text-text-secondary cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                checked={flatExport}
+                onChange={(e) => setFlatExport(e.target.checked)}
+                className="accent-indigo-500 cursor-pointer"
+              />
+              平铺导出
+            </label>
+          </div>
+        </div>
+
+        {/* Multi-Select Batch Action Bar */}
+        {checkedItems.length > 0 && (
+          <div className="px-3 py-2 border-b border-indigo-500/35 bg-indigo-950/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-indigo-200 font-medium">
+              <span>已选中 {checkedItems.length} 项</span>
+              <span className="text-[11px] font-mono text-indigo-300/80">
+                ({formatBytes(checkedItems.reduce((a, i) => a + i.size, 0))})
+              </span>
+              <span className="text-[10.5px] text-indigo-300/60 hidden md:inline">
+                提示：Ctrl 点选 · Shift 连选 · Esc 清空
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                onClick={() => handleExport(checkedItems.map((i) => i.rel_path), flatExport)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                导出选中 ({checkedItems.length})
+              </button>
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(checkedItems.map((i) => i.rel_path).join("\n"));
+                  showToast("info", `已复制 ${checkedItems.length} 条路径`);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary text-[11px] cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+                复制路径
+              </button>
+              {checkedMetaOnlyCount > 0 && (
+                <button
+                  onClick={() => handleBatchPullMetadata(checkedItems)}
+                  disabled={batchPulling}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-[11px] cursor-pointer"
+                >
+                  {batchPulling ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <DownloadCloud className="w-3 h-3" />
+                  )}
+                  补拉实体 ({checkedMetaOnlyCount})
+                </button>
+              )}
+              <button
+                onClick={() => handleBatchReviewStatus(checkedItems, "approved")}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-[11px] cursor-pointer"
+              >
+                <CheckCircle2 className="w-3 h-3" />
+                批量放行
+              </button>
+              <button
+                onClick={() => setCheckedSet(new Set())}
+                className="px-2 py-1 rounded-lg hover:bg-bg-hover text-text-muted hover:text-text-primary text-[11px] cursor-pointer"
+              >
+                取消选择
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Scroll Area */}
+        <div ref={scrollContainerRef} className="relative flex-1 overflow-y-auto min-h-0">
+          {/* Subtle HUD badge shown briefly while scaling cards */}
+          {viewMode === "grid" && zoomHudVisible && (
+            <div className="sticky top-2.5 z-20 pointer-events-none flex justify-end px-3 h-0 overflow-visible">
+              <div className="h-fit px-2.5 py-1 rounded-full bg-bg-elevated/95 border border-indigo-500/40 shadow-lg text-[11px] font-mono text-indigo-200 backdrop-blur-sm">
+                卡片尺寸 {cardSizePx}px · Ctrl+滚轮缩放
+              </div>
+            </div>
+          )}
+          {filtered.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center p-8 text-center gap-3">
+              <Search className="w-8 h-8 text-text-muted/60" />
+              <div className="text-xs text-text-secondary">当前筛选条件下没有匹配的资产</div>
+              <button
+                onClick={resetAllFilters}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-medium cursor-pointer"
+              >
+                清空全部筛选条件
+              </button>
+            </div>
+          ) : viewMode === "grid" ? (
+            <div className="p-3">
+              <div
+                ref={gridContainerRef}
+                style={{
+                  gridTemplateColumns: `repeat(auto-fill, minmax(${cardSizePx}px, 1fr))`,
+                  gap: `${gridGapPx}px`,
+                }}
+                className="grid content-start"
+              >
+                {visibleItems.map((entry) => {
+                  const selected = activeEntry?.rel_path === entry.rel_path;
+                  const checked = checkedSet.has(entry.rel_path);
+                  const fileName = getFileName(entry.rel_path);
+                  const ext = getExtension(entry.rel_path).toUpperCase();
+                  const statusBadge = reviewStatusBadge(entry.review_status);
+                  const cardImgSrc =
+                    useHighResGridImg && entry.preview_key
+                      ? previewUrl(entry.preview_key)
+                      : useHighResGridImg &&
+                          entry.asset_kind === "image" &&
+                          entry.storage_state !== "metadata_only" &&
+                          entry.size <= 4 * 1024 * 1024
+                        ? blobUrl(entry.sha256, entry.rel_path)
+                        : entry.thumb_key
+                          ? thumbUrl(entry.thumb_key)
+                          : null;
+
+                  return (
+                    <div
+                      key={entry.rel_path}
+                      onClick={(e) => handleItemClick(e, entry)}
+                      onDoubleClick={() => {
+                        setSelectedEntryPath(entry.rel_path);
+                        if (
+                          entry.preview_key ||
+                          (entry.asset_kind === "image" && entry.storage_state !== "metadata_only")
+                        ) {
+                          setLightboxOpen(true);
+                        }
+                      }}
+                      onContextMenu={(e) => handleEntryContextMenu(e, entry)}
+                      className={`group rounded-xl border overflow-hidden cursor-pointer transition ${
+                        selected
+                          ? "bg-bg-elevated border-indigo-500 ring-1 ring-indigo-500/40"
+                          : checked
+                            ? "bg-indigo-950/30 border-indigo-500/60"
+                            : "bg-bg-surface/70 border-border-subtle hover:border-border-strong"
+                      }`}
+                    >
+                      <div
+                        style={{ height: `${cardThumbHeightPx}px` }}
+                        className={`${canvasBgClass(
+                          gridBg,
+                        )} flex items-center justify-center p-2 relative`}
+                      >
+                        {/* Selection checkbox */}
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleCheck(entry.rel_path, e.shiftKey);
+                          }}
+                          className={`absolute top-1.5 left-1.5 z-10 transition ${
+                            checked ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {}}
+                            className="w-3.5 h-3.5 accent-indigo-500 cursor-pointer shadow"
+                          />
+                        </div>
+
+                        {/* Top-right badges: lint + metadata_only + review status dot */}
+                        <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                          {entry.lint_warnings.length > 0 && (
+                            <span
+                              title={`${entry.lint_warnings.length} 项体检告警`}
+                              className="px-1 py-0.5 rounded bg-amber-500/90 text-slate-950 text-[9px] font-bold flex items-center gap-0.5"
+                            >
+                              <ShieldAlert className="w-2.5 h-2.5" />
+                              {entry.lint_warnings.length}
+                            </span>
+                          )}
+                          {entry.storage_state === "metadata_only" && (
+                            <span className="px-1.5 py-0.5 rounded bg-violet-600/85 text-white text-[9px]">
+                              仅元数据
+                            </span>
+                          )}
+                          {statusBadge && (
+                            <span
+                              title={`审核状态：${statusBadge.label}`}
+                              className={`w-2.5 h-2.5 rounded-full ring-2 ring-black/50 ${statusBadge.dotClass}`}
+                            />
+                          )}
+                        </div>
+
+                        {/* Bottom-left format tag */}
+                        {isPsdAsset(entry) ? (
+                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-sky-600/90 text-white text-[9px] font-bold">
+                            PSD
+                          </span>
+                        ) : isFontAsset(entry.rel_path) ? (
+                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-indigo-600/90 text-white text-[9px] font-bold">
+                            {ext || "FONT"}
+                          </span>
+                        ) : isSpineAsset(entry) ? (
+                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-fuchsia-600/90 text-white text-[9px] font-bold">
+                            SPINE
+                          </span>
+                        ) : null}
+
+                        {/* Thumbnail / Type icon */}
+                        {cardImgSrc ? (
+                          <img
+                            src={cardImgSrc}
+                            alt={fileName}
+                            loading="lazy"
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        ) : isFontAsset(entry.rel_path) ? (
+                          <div className="flex flex-col items-center gap-1 text-indigo-300/80">
+                            <Type className="w-7 h-7" />
+                            <span className="text-[10px] font-mono">Aa 字体</span>
+                          </div>
+                        ) : isTextPreviewable(entry) ? (
+                          <div className="flex flex-col items-center gap-1 text-sky-300/80">
+                            <FileCode2 className="w-7 h-7" />
+                            <span className="text-[10px] font-mono">.{ext.toLowerCase()}</span>
+                          </div>
+                        ) : entry.asset_kind === "image" ? (
+                          <FileImage className="w-7 h-7 text-text-muted" />
+                        ) : (
+                          <div className="flex flex-col items-center gap-1 text-text-muted">
+                            <FileQuestion className="w-7 h-7" />
+                            {ext && <span className="text-[9.5px] font-mono">.{ext.toLowerCase()}</span>}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className={isCompactCard ? "px-1.5 py-1" : "px-2 py-1.5"}>
+                        <div
+                          className={`${
+                            isCompactCard ? "text-[10px]" : "text-[11px]"
+                          } font-medium text-text-primary truncate`}
+                          title={entry.rel_path}
+                        >
+                          {fileName}
+                        </div>
+                        {!isCompactCard && (
+                          <div className="mt-0.5 flex items-center justify-between text-[10px] text-text-muted font-mono">
+                            <span className="truncate">
+                              {entry.meta.image
+                                ? `${entry.meta.image.width}×${entry.meta.image.height}`
+                                : ext || entry.asset_kind}
+                            </span>
+                            <span className="shrink-0 ml-1">{formatBytes(entry.size)}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {visibleLimit < filtered.length && (
+                <div ref={loadMoreRef} className="py-5 flex items-center justify-center gap-3 text-xs text-text-muted">
+                  <span>
+                    已加载 {visibleItems.length} / {filtered.length} 项
+                  </span>
+                  <button
+                    onClick={() => setVisibleLimit(filtered.length)}
+                    className="px-2.5 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary cursor-pointer"
+                  >
+                    一次加载全部
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Detail List / Table View */
+            <div className="min-w-full">
+              <div className="sticky top-0 z-10 grid grid-cols-[28px_38px_minmax(180px,1.5fr)_105px_80px_84px_56px_120px] items-center gap-2 px-3 py-1.5 bg-bg-surface border-b border-border-subtle text-[10.5px] font-medium text-text-muted">
+                <span />
+                <span>预览</span>
+                <span>文件名 / 目录</span>
+                <span>分辨率 / 类型</span>
+                <span className="text-right">体积</span>
+                <span className="text-center">审核状态</span>
+                <span className="text-center">体检</span>
+                <span className="text-right">修改时间</span>
+              </div>
+
+              <div className="divide-y divide-border-subtle/50">
+                {visibleItems.map((entry) => {
+                  const selected = activeEntry?.rel_path === entry.rel_path;
+                  const checked = checkedSet.has(entry.rel_path);
+                  const fileName = getFileName(entry.rel_path);
+                  const dirPath = getDirPath(entry.rel_path);
+                  const ext = getExtension(entry.rel_path).toUpperCase();
+                  const statusBadge = reviewStatusBadge(entry.review_status);
+
+                  return (
+                    <div
+                      key={entry.rel_path}
+                      onClick={(e) => handleItemClick(e, entry)}
+                      onDoubleClick={() => {
+                        setSelectedEntryPath(entry.rel_path);
+                        if (
+                          entry.preview_key ||
+                          (entry.asset_kind === "image" && entry.storage_state !== "metadata_only")
+                        ) {
+                          setLightboxOpen(true);
+                        }
+                      }}
+                      onContextMenu={(e) => handleEntryContextMenu(e, entry)}
+                      className={`grid grid-cols-[28px_38px_minmax(180px,1.5fr)_105px_80px_84px_56px_120px] items-center gap-2 px-3 py-1.5 text-xs cursor-pointer transition ${
+                        selected
+                          ? "bg-indigo-600/18"
+                          : checked
+                            ? "bg-indigo-950/30"
+                            : "hover:bg-bg-hover/60"
+                      }`}
+                    >
+                      <div
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleCheck(entry.rel_path, e.shiftKey);
+                        }}
+                        className="flex items-center justify-center"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {}}
+                          className="accent-indigo-500 cursor-pointer"
+                        />
+                      </div>
+
+                      <div
+                        className={`w-8 h-8 rounded border border-border-subtle ${canvasBgClass(
+                          gridBg,
+                        )} flex items-center justify-center overflow-hidden shrink-0`}
+                      >
+                        {entry.thumb_key ? (
+                          <img
+                            src={thumbUrl(entry.thumb_key)}
+                            alt={fileName}
+                            loading="lazy"
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        ) : isFontAsset(entry.rel_path) ? (
+                          <Type className="w-4 h-4 text-indigo-300" />
+                        ) : isTextPreviewable(entry) ? (
+                          <FileCode2 className="w-4 h-4 text-sky-300" />
+                        ) : (
+                          <FileQuestion className="w-4 h-4 text-text-muted" />
+                        )}
+                      </div>
+
+                      <div className="min-w-0">
+                        <div className="text-[11.5px] font-medium text-text-primary truncate flex items-center gap-1.5">
+                          <span className="truncate">{fileName}</span>
+                          {entry.storage_state === "metadata_only" && (
+                            <span className="shrink-0 px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 text-[9px]">
+                              仅元数据
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] font-mono text-text-muted truncate">
+                          {dirPath || "/"}
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] font-mono text-text-secondary truncate">
+                        {entry.meta.image
+                          ? `${entry.meta.image.width}×${entry.meta.image.height}`
+                          : ext || entry.asset_kind}
+                      </div>
+
+                      <div className="text-[11px] font-mono text-text-secondary text-right">
+                        {formatBytes(entry.size)}
+                      </div>
+
+                      <div className="flex items-center justify-center">
+                        {statusBadge ? (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full border text-[10px] ${statusBadge.className}`}
+                          >
+                            {statusBadge.label}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-text-muted">—</span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-center">
+                        {entry.lint_warnings.length > 0 ? (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono">
+                            <ShieldAlert className="w-2.5 h-2.5" />
+                            {entry.lint_warnings.length}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-emerald-400/70">OK</span>
+                        )}
+                      </div>
+
+                      <div className="text-[10.5px] font-mono text-text-muted text-right">
+                        {formatDateTime(entry.source_mtime_ms)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {visibleLimit < filtered.length && (
+                <div ref={loadMoreRef} className="py-5 flex items-center justify-center gap-3 text-xs text-text-muted">
+                  <span>
+                    已加载 {visibleItems.length} / {filtered.length} 项
+                  </span>
+                  <button
+                    onClick={() => setVisibleLimit(filtered.length)}
+                    className="px-2.5 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary cursor-pointer"
+                  >
+                    一次加载全部
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 3. Right Interactive Preview & History Panel (always mounted so Lightbox works even when side panel is collapsed) */}
+      <AssetPreviewPanel
+        entry={activeEntry}
+        activeProject={activeProject}
+        browserRevSelector={browserRevSelector}
+        latestRevId={revisions[0]?.id ?? null}
+        defaultCanvasBg={globalConfig?.default_canvas_bg || "checker"}
+        width={previewWidth}
+        panelVisible={previewOpen}
+        onWidthChange={setPreviewWidth}
+        onClosePanel={() => setPreviewOpen(false)}
+        lightboxOpen={lightboxOpen}
+        onSetLightboxOpen={setLightboxOpen}
+        onStepEntry={stepEntry}
+        onExportSingle={(rel) => handleExport([rel], false)}
+        onPullMetadataBlob={handlePullSingle}
+        onBackfillPsd={handleBackfillPsd}
+        refreshingPsd={refreshingPsd}
+        onUpdateReview={updateEntryReview}
+        onJumpToDiff={jumpToDiffAsset}
+        onContextMenu={handleEntryContextMenu}
+        showToast={showToast}
+      />
+    </div>
+  );
+};

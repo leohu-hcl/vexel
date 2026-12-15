@@ -1,0 +1,24 @@
+# Rust / Cargo
+/target
+Cargo.lock
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/node_modules/
+
+# Tauri build outputs
+src-tauri/target/
+src-tauri/gen/
+
+# Local data & tests
+.artvault-test-data/
+*.db
+*.db-shm
+*.db-wal
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

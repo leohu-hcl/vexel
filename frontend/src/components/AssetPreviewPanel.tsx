@@ -1,0 +1,1136 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ArrowUpRight,
+  Bot,
+  CheckCheck,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Database,
+  Download,
+  DownloadCloud,
+  FileCode2,
+  FileQuestion,
+  FolderOpen,
+  History,
+  Layers,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  Type,
+  X,
+  XCircle,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import {
+  api,
+  blobUrl,
+  formatBytes,
+  formatDateTime,
+  formatRevSeq,
+  previewUrl,
+} from "../api/tauri";
+import type {
+  AssetHistoryPoint,
+  Project,
+  RevisionEntry,
+  ReviewStatus,
+} from "../types";
+import { buildFullNasPath, copyImageUrlToClipboard } from "./ContextMenu";
+import {
+  canvasBgClass,
+  type CanvasBgMode,
+  getFileName,
+  isFontAsset,
+  isPsdAsset,
+  isTextPreviewable,
+  reviewStatusBadge,
+} from "./assetBrowserUtils";
+
+interface AssetPreviewPanelProps {
+  entry: RevisionEntry | null;
+  activeProject: Project | null;
+  browserRevSelector: string;
+  latestRevId: string | null;
+  defaultCanvasBg: string;
+  width: number;
+  panelVisible: boolean;
+  onWidthChange: (w: number) => void;
+  onClosePanel: () => void;
+  lightboxOpen: boolean;
+  onSetLightboxOpen: (open: boolean) => void;
+  onStepEntry: (delta: number) => void;
+  onExportSingle: (relPath: string) => void;
+  onPullMetadataBlob: (relPath: string) => Promise<void>;
+  onBackfillPsd: () => Promise<void>;
+  refreshingPsd: boolean;
+  onUpdateReview: (
+    entry: RevisionEntry,
+    patch: { status?: ReviewStatus; human_note?: string },
+  ) => Promise<void>;
+  onJumpToDiff: (fromSel: string, toSel: string, relPath: string) => Promise<void>;
+  onContextMenu: (e: React.MouseEvent, entry: RevisionEntry) => void;
+  showToast: (kind: "success" | "info" | "error", text: string) => void;
+}
+
+const historyCache = new Map<string, AssetHistoryPoint[]>();
+
+const FontPreviewBox: React.FC<{
+  url: string;
+  fileName: string;
+}> = ({ url, fileName }) => {
+  const [family, setFamily] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [sample, setSample] = useState("ArtVault · UI 字体预览 0123456789 ABCDEFG abcdefg ￥9,999");
+  const [darkCard, setDarkCard] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    let addedFace: FontFace | null = null;
+    setFamily(null);
+    setError(null);
+
+    const famName = `av_font_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const face = new FontFace(famName, `url("${url}")`);
+    face
+      .load()
+      .then((loaded) => {
+        if (cancelled) return;
+        document.fonts.add(loaded);
+        addedFace = loaded;
+        setFamily(famName);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(String(err));
+      });
+
+    return () => {
+      cancelled = true;
+      if (addedFace) {
+        try {
+          document.fonts.delete(addedFace);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [url]);
+
+  return (
+    <div className="w-full h-full flex flex-col p-3 gap-2.5 overflow-hidden bg-bg-base">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-300 truncate">
+          <Type className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">字体实时预览 · {fileName}</span>
+        </span>
+        <button
+          onClick={() => setDarkCard((v) => !v)}
+          className="px-2 py-0.5 rounded bg-bg-elevated border border-border-subtle text-[10px] text-text-secondary hover:text-text-primary cursor-pointer shrink-0"
+        >
+          {darkCard ? "切浅底" : "切暗底"}
+        </button>
+      </div>
+
+      <input
+        value={sample}
+        onChange={(e) => setSample(e.target.value)}
+        placeholder="输入自定义预览文字..."
+        className="w-full bg-bg-surface border border-border-subtle rounded-lg px-2.5 py-1.5 text-[11px] text-text-primary focus:outline-none focus:border-indigo-500"
+      />
+
+      <div
+        className={`flex-1 rounded-xl border p-3.5 overflow-y-auto space-y-3 ${
+          darkCard
+            ? "bg-neutral-950 border-border-subtle text-white"
+            : "bg-white border-neutral-300 text-neutral-900"
+        }`}
+      >
+        {error ? (
+          <div className="text-xs text-rose-400">字体加载失败：{error}</div>
+        ) : !family ? (
+          <div className="flex items-center gap-2 text-xs text-text-muted">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            正在加载字形...
+          </div>
+        ) : (
+          [14, 20, 30, 42].map((sz) => (
+            <div key={sz} className="space-y-0.5 border-b border-current/10 pb-2 last:border-b-0">
+              <div className="text-[9.5px] font-mono opacity-45">{sz}px</div>
+              <div
+                style={{ fontFamily: `"${family}", sans-serif`, fontSize: `${sz}px`, lineHeight: 1.25 }}
+                className="break-words"
+              >
+                {sample || "ArtVault 字体预览 0123456789"}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+};
+
+const TextPreviewBox: React.FC<{
+  url: string;
+  relPath: string;
+  showToast: (kind: "success" | "info" | "error", text: string) => void;
+}> = ({ url, relPath, showToast }) => {
+  const [content, setContent] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setContent(null);
+    setTruncated(false);
+    setError(null);
+
+    fetch(url)
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.text();
+      })
+      .then((txt) => {
+        if (cancelled) return;
+        let display = txt;
+        if (relPath.toLowerCase().endsWith(".json")) {
+          try {
+            display = JSON.stringify(JSON.parse(txt), null, 2);
+          } catch {
+            // keep raw
+          }
+        }
+        if (display.length > 32_000) {
+          setContent(display.slice(0, 32_000));
+          setTruncated(true);
+        } else {
+          setContent(display);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setError(String(err));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [url, relPath]);
+
+  return (
+    <div className="w-full h-full flex flex-col bg-bg-base overflow-hidden">
+      <div className="px-3 py-1.5 border-b border-border-subtle flex items-center justify-between bg-bg-surface/60">
+        <span className="inline-flex items-center gap-1.5 text-[11px] text-text-secondary font-medium">
+          <FileCode2 className="w-3.5 h-3.5 text-sky-400" />
+          文本内容预览{truncated ? "（已截断前 32KB）" : ""}
+        </span>
+        {content !== null && (
+          <button
+            onClick={() => {
+              navigator.clipboard.writeText(content);
+              showToast("info", "已复制文本内容");
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[10px] text-text-secondary cursor-pointer"
+          >
+            <Copy className="w-2.5 h-2.5" />
+            复制
+          </button>
+        )}
+      </div>
+      <div className="flex-1 overflow-auto p-3">
+        {error ? (
+          <div className="text-xs text-rose-400">读取失败：{error}</div>
+        ) : content === null ? (
+          <div className="flex items-center gap-2 text-xs text-text-muted">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            正在读取文件...
+          </div>
+        ) : (
+          <pre className="text-[11px] font-mono text-text-primary whitespace-pre-wrap break-all leading-relaxed select-text">
+            {content}
+          </pre>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
+  entry,
+  activeProject,
+  latestRevId,
+  defaultCanvasBg,
+  width,
+  panelVisible,
+  onWidthChange,
+  onClosePanel,
+  lightboxOpen,
+  onSetLightboxOpen,
+  onStepEntry,
+  onExportSingle,
+  onPullMetadataBlob,
+  onBackfillPsd,
+  refreshingPsd,
+  onUpdateReview,
+  onJumpToDiff,
+  onContextMenu,
+  showToast,
+}) => {
+  const [canvasBg, setCanvasBg] = useState<CanvasBgMode>(
+    (defaultCanvasBg as CanvasBgMode) || "checker",
+  );
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragOriginRef = useRef({ x: 0, y: 0, px: 0, py: 0 });
+
+  const [pulling, setPulling] = useState(false);
+  const [layersExpanded, setLayersExpanded] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const [history, setHistory] = useState<AssetHistoryPoint[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  // Lightbox zoom state
+  const [lbZoom, setLbZoom] = useState(1);
+  const [lbPan, setLbPan] = useState({ x: 0, y: 0 });
+  const [lbDragging, setLbDragging] = useState(false);
+  const lbDragRef = useRef({ x: 0, y: 0, px: 0, py: 0 });
+
+  // Reset zoom/pan when switching entry
+  useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setLbZoom(1);
+    setLbPan({ x: 0, y: 0 });
+    setLayersExpanded(false);
+  }, [entry?.rel_path, entry?.sha256]);
+
+  // Load cross-revision history for selected entry
+  useEffect(() => {
+    if (!activeProject || !entry) {
+      setHistory([]);
+      return;
+    }
+    const cacheKey = `${activeProject.id}::${latestRevId ?? ""}::${entry.rel_path}`;
+    const cached = historyCache.get(cacheKey);
+    if (cached) {
+      setHistory(cached);
+      return;
+    }
+    let cancelled = false;
+    setHistoryLoading(true);
+    api
+      .getAssetHistory(activeProject.id, entry.rel_path)
+      .then((pts) => {
+        if (cancelled) return;
+        historyCache.set(cacheKey, pts);
+        setHistory(pts);
+      })
+      .catch(() => {
+        if (!cancelled) setHistory([]);
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProject, entry, latestRevId]);
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(680, Math.max(300, startW + (startX - ev.clientX)));
+      onWidthChange(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  if (!entry) {
+    if (!panelVisible) return null;
+    return (
+      <div
+        style={{ width }}
+        className="shrink-0 bg-bg-surface border-l border-border-subtle flex flex-col items-center justify-center text-xs text-text-muted p-6 relative"
+      >
+        <div
+          onMouseDown={startResize}
+          className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-indigo-500/40 transition"
+        />
+        选择一项资源查看交互预览、元数据与版本演变
+      </div>
+    );
+  }
+
+  const fileName = getFileName(entry.rel_path);
+  const imgUrl = entry.preview_key
+    ? previewUrl(entry.preview_key)
+    : entry.asset_kind === "image" && entry.storage_state !== "metadata_only"
+      ? blobUrl(entry.sha256, entry.rel_path)
+      : null;
+  const isFont = isFontAsset(entry.rel_path) && entry.storage_state !== "metadata_only";
+  const isText = !imgUrl && !isFont && isTextPreviewable(entry);
+  const statusBadge = reviewStatusBadge(entry.review_status);
+  const imgMeta = entry.meta.image;
+  const psdMeta = entry.meta.psd;
+  const isAligned4 = imgMeta ? imgMeta.width % 4 === 0 && imgMeta.height % 4 === 0 : false;
+  const isEven = imgMeta ? imgMeta.width % 2 === 0 && imgMeta.height % 2 === 0 : false;
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (!imgUrl) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    setZoom((z) => Math.min(8, Math.max(0.15, Number((z * factor).toFixed(3)))));
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (!imgUrl || e.button !== 0) return;
+    setDragging(true);
+    dragOriginRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!dragging) return;
+    setPan({
+      x: dragOriginRef.current.px + (e.clientX - dragOriginRef.current.x),
+      y: dragOriginRef.current.py + (e.clientY - dragOriginRef.current.y),
+    });
+  };
+
+  const handleMouseUp = () => setDragging(false);
+
+  const handleRevealNas = () => {
+    if (!activeProject) return;
+    const full = buildFullNasPath(activeProject.source_path, entry.rel_path);
+    api.revealInExplorer(full, true).catch((err) => showToast("error", String(err)));
+  };
+
+  const handlePull = async () => {
+    setPulling(true);
+    try {
+      await onPullMetadataBlob(entry.rel_path);
+    } finally {
+      setPulling(false);
+    }
+  };
+
+  return (
+    <>
+      {panelVisible && (
+      <div
+        style={{ width }}
+        className="shrink-0 bg-bg-surface border-l border-border-subtle flex flex-col min-h-0 relative select-none"
+      >
+        {/* Left Drag-Resize Handle */}
+        <div
+          onMouseDown={startResize}
+          title="拖拽调整预览栏宽度"
+          className="absolute -left-0.5 top-0 bottom-0 w-1.5 z-20 cursor-col-resize hover:bg-indigo-500/50 transition"
+        />
+
+        {/* Header */}
+        <div className="px-3.5 py-2.5 border-b border-border-subtle flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span
+                className="text-xs font-mono font-semibold text-text-primary truncate select-text"
+                title={entry.rel_path}
+              >
+                {fileName}
+              </span>
+              {statusBadge && (
+                <span
+                  className={`shrink-0 px-1.5 py-0.2 rounded-full border text-[10px] font-medium ${statusBadge.className}`}
+                >
+                  {statusBadge.label}
+                </span>
+              )}
+            </div>
+            <div className="text-[10.5px] font-mono text-text-muted truncate mt-0.5 select-text" title={entry.rel_path}>
+              {entry.rel_path}
+            </div>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {imgUrl && (
+              <button
+                onClick={() => onSetLightboxOpen(true)}
+                title="全屏看图 (Space)"
+                className="p-1 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              onClick={onClosePanel}
+              title="收起预览面板"
+              className="p-1 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Interactive Visual / Font / Text Canvas */}
+        <div className="relative h-[300px] min-h-[220px] shrink-0 border-b border-border-subtle flex flex-col overflow-hidden">
+          {imgUrl && (
+            <div className="px-2.5 py-1 bg-bg-base/85 border-b border-border-subtle flex items-center justify-between gap-1 text-[10.5px]">
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setZoom((z) => Math.max(0.15, Number((z / 1.25).toFixed(2))))}
+                  title="缩小"
+                  className="p-1 rounded hover:bg-bg-hover text-text-secondary cursor-pointer"
+                >
+                  <ZoomOut className="w-3 h-3" />
+                </button>
+                <span className="font-mono text-text-secondary w-10 text-center">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  onClick={() => setZoom((z) => Math.min(8, Number((z * 1.25).toFixed(2))))}
+                  title="放大"
+                  className="p-1 rounded hover:bg-bg-hover text-text-secondary cursor-pointer"
+                >
+                  <ZoomIn className="w-3 h-3" />
+                </button>
+                <button
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  title="适应窗口"
+                  className="px-1.5 py-0.5 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary cursor-pointer"
+                >
+                  适应
+                </button>
+                <button
+                  onClick={() => {
+                    setZoom(2);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  title="200% 细节查看"
+                  className="px-1.5 py-0.5 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary cursor-pointer"
+                >
+                  2×
+                </button>
+              </div>
+
+              {/* 4 canvas background swatches */}
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    ["checker", "棋盘格", "checkerboard-bg"],
+                    ["dark", "纯黑底", "bg-neutral-950"],
+                    ["gray", "中灰底", "bg-neutral-500"],
+                    ["light", "纯白底", "bg-white"],
+                  ] as [CanvasBgMode, string, string][]
+                ).map(([bg, label, cls]) => (
+                  <button
+                    key={bg}
+                    onClick={() => setCanvasBg(bg)}
+                    title={label}
+                    className={`w-4 h-4 rounded border cursor-pointer ${cls} ${
+                      canvasBg === bg
+                        ? "border-indigo-400 ring-1 ring-indigo-400"
+                        : "border-border-strong/70"
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {imgUrl ? (
+            <div
+              onWheel={handleWheel}
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
+              onMouseLeave={handleMouseUp}
+              onDoubleClick={() => onSetLightboxOpen(true)}
+              onContextMenu={(e) => onContextMenu(e, entry)}
+              title="滚轮缩放 · 拖拽平移 · 双击或按 Space 全屏看图"
+              className={`flex-1 flex items-center justify-center overflow-hidden p-3 ${canvasBgClass(
+                canvasBg,
+              )} ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
+            >
+              <img
+                src={imgUrl}
+                alt={entry.rel_path}
+                draggable={false}
+                style={{
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                  imageRendering: zoom >= 2 ? "pixelated" : "auto",
+                }}
+                className="max-w-full max-h-full object-contain transition-transform duration-75"
+              />
+            </div>
+          ) : isFont ? (
+            <FontPreviewBox
+              url={blobUrl(entry.sha256, entry.rel_path)}
+              fileName={fileName}
+            />
+          ) : isText ? (
+            <TextPreviewBox
+              url={blobUrl(entry.sha256, entry.rel_path)}
+              relPath={entry.rel_path}
+              showToast={showToast}
+            />
+          ) : entry.storage_state === "metadata_only" ? (
+            <div
+              onContextMenu={(e) => onContextMenu(e, entry)}
+              className="flex-1 checkerboard-bg flex items-center justify-center p-4"
+            >
+              <div className="text-center text-xs text-text-muted space-y-2.5">
+                <Database className="w-8 h-8 mx-auto text-violet-400" />
+                <div>仅元数据记录（未占用本地仓库体积）</div>
+                <div className="flex items-center justify-center gap-2">
+                  {isPsdAsset(entry) && (
+                    <button
+                      onClick={onBackfillPsd}
+                      disabled={refreshingPsd}
+                      className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium cursor-pointer"
+                    >
+                      {refreshingPsd ? "解析中..." : "生成 PSD 预览"}
+                    </button>
+                  )}
+                  <button
+                    onClick={handlePull}
+                    disabled={pulling}
+                    className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {pulling ? <Loader2 className="w-3 h-3 animate-spin" /> : <DownloadCloud className="w-3 h-3" />}
+                    补拉完整原文件
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div
+              onContextMenu={(e) => onContextMenu(e, entry)}
+              className="flex-1 bg-bg-base/70 flex flex-col items-center justify-center p-4 text-center text-xs text-text-muted gap-2"
+            >
+              <FileQuestion className="w-9 h-9 text-text-muted/70" />
+              <div className="font-mono text-[11px]">{entry.mime_type}</div>
+              <div className="text-[10.5px] text-text-muted/80">暂不支持此二进制格式内联预览</div>
+            </div>
+          )}
+        </div>
+
+        {/* Scrollable Details: Metadata + Review/Notes + PSD Layers + Lint + Cross-Revision History */}
+        <div className="flex-1 overflow-y-auto divide-y divide-border-subtle/70">
+          {/* Metadata Grid */}
+          <div className="p-3 space-y-2 text-[11px]">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+              <div>
+                <div className="text-[10px] text-text-muted">分辨率 / 类型</div>
+                <div className="font-mono text-text-primary flex items-center gap-1.5 mt-0.5">
+                  {imgMeta ? (
+                    <>
+                      <span>
+                        {imgMeta.width}×{imgMeta.height}
+                      </span>
+                      {isAligned4 ? (
+                        <span className="px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 text-[9.5px]">
+                          4×对齐
+                        </span>
+                      ) : isEven ? (
+                        <span className="px-1 py-0.2 rounded bg-amber-500/15 text-amber-300 text-[9.5px]">
+                          仅偶数
+                        </span>
+                      ) : (
+                        <span className="px-1 py-0.2 rounded bg-rose-500/15 text-rose-300 text-[9.5px]">
+                          非偶数
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span>{entry.asset_kind}</span>
+                  )}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-text-muted">文件大小</div>
+                <div className="font-mono text-text-primary mt-0.5">
+                  {formatBytes(entry.size)}
+                  {entry.storage_state === "metadata_only" && (
+                    <span className="ml-1 text-[9.5px] text-violet-300">(仅元数据)</span>
+                  )}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-text-muted">源修改时间</div>
+                <div className="font-mono text-text-secondary mt-0.5">
+                  {formatDateTime(entry.source_mtime_ms)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-text-muted">内容指纹 (SHA-256)</div>
+                <div className="font-mono text-text-secondary mt-0.5 flex items-center gap-1">
+                  <span>#{entry.sha256.slice(0, 12)}</span>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard.writeText(entry.sha256);
+                      showToast("info", "已复制 SHA-256 指纹");
+                    }}
+                    title="复制完整指纹"
+                    className="text-text-muted hover:text-text-primary cursor-pointer"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              </div>
+              {imgMeta?.transparent_margin_pct != null && (
+                <div>
+                  <div className="text-[10px] text-text-muted">透明留白占比</div>
+                  <div className="font-mono text-text-secondary mt-0.5">
+                    {imgMeta.transparent_margin_pct.toFixed(1)}%
+                  </div>
+                </div>
+              )}
+              {imgMeta && (
+                <div>
+                  <div className="text-[10px] text-text-muted">色彩通道</div>
+                  <div className="font-mono text-text-secondary mt-0.5">
+                    {imgMeta.color_type} {imgMeta.has_alpha ? "· Alpha" : ""}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Review State, Notes, Unity Sync Path & Agent Verdict */}
+          <div className="p-3 space-y-2 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-text-secondary">审核与同步状态</span>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => onUpdateReview(entry, { status: "approved" })}
+                  title="标记为已放行"
+                  className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-0.5 cursor-pointer ${
+                    entry.review_status === "approved"
+                      ? "bg-emerald-600 border-emerald-500 text-white"
+                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-emerald-300"
+                  }`}
+                >
+                  <CheckCircle2 className="w-2.5 h-2.5" />
+                  放行
+                </button>
+                <button
+                  onClick={() => onUpdateReview(entry, { status: "synced" })}
+                  title="标记为已同步"
+                  className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-0.5 cursor-pointer ${
+                    entry.review_status === "synced"
+                      ? "bg-sky-600 border-sky-500 text-white"
+                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-sky-300"
+                  }`}
+                >
+                  <CheckCheck className="w-2.5 h-2.5" />
+                  已同步
+                </button>
+                <button
+                  onClick={() => onUpdateReview(entry, { status: "ignored" })}
+                  title="标记为已忽略"
+                  className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-0.5 cursor-pointer ${
+                    entry.review_status === "ignored"
+                      ? "bg-slate-600 border-slate-500 text-white"
+                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-slate-200"
+                  }`}
+                >
+                  <XCircle className="w-2.5 h-2.5" />
+                  忽略
+                </button>
+                {entry.review_status && entry.review_status !== "pending" && (
+                  <button
+                    onClick={() => onUpdateReview(entry, { status: "pending" })}
+                    title="重置为待审"
+                    className="p-1 rounded hover:bg-bg-hover text-text-muted hover:text-amber-300 cursor-pointer"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {entry.human_note && (
+              <div className="px-2 py-1.5 rounded-lg bg-bg-base border border-border-subtle text-[10.5px] text-text-secondary">
+                <span className="text-text-muted">人工备注：</span>
+                {entry.human_note}
+              </div>
+            )}
+
+            {(entry.consumer_note || entry.last_consumer_note) && (
+              <div className="px-2 py-1.5 rounded-lg bg-sky-500/8 border border-sky-500/25 text-[10.5px] text-sky-200 font-mono break-all">
+                <span className="text-sky-400 font-sans">Unity 同步记录：</span>
+                {entry.consumer_note || entry.last_consumer_note}
+              </div>
+            )}
+
+            {entry.agent_review && (
+              <div className="px-2.5 py-2 rounded-lg bg-violet-500/10 border border-violet-500/30 space-y-1">
+                <div className="flex items-center justify-between text-[10.5px]">
+                  <span className="inline-flex items-center gap-1 font-medium text-violet-300">
+                    <Bot className="w-3 h-3" />
+                    AI 审核 ({entry.agent_review.tool})
+                  </span>
+                  <span className="font-mono text-[10px] text-text-muted">
+                    {entry.agent_review.verdict} · {entry.agent_review.risk}
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-text-secondary leading-relaxed">
+                  {entry.agent_review.summary}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* PSD Layer Info */}
+          {psdMeta && psdMeta.layer_count > 0 && (
+            <div className="p-3 bg-sky-500/6 text-[11px] text-sky-300 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-medium flex items-center gap-1">
+                  <Layers className="w-3.5 h-3.5" />
+                  PSD · {psdMeta.color_mode} {psdMeta.depth}-bit · {psdMeta.layer_count} 图层
+                </span>
+                {psdMeta.layer_names.length > 12 && (
+                  <button
+                    onClick={() => setLayersExpanded((v) => !v)}
+                    className="text-[10px] text-sky-400 hover:underline cursor-pointer"
+                  >
+                    {layersExpanded ? "收起" : `展开全部 (${psdMeta.layer_names.length})`}
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto">
+                {(layersExpanded ? psdMeta.layer_names : psdMeta.layer_names.slice(0, 12)).map(
+                  (l, i) => (
+                    <span
+                      key={i}
+                      className="px-1.5 py-0.5 rounded bg-bg-elevated text-text-secondary font-mono text-[10px]"
+                    >
+                      {l}
+                    </span>
+                  ),
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Lint Warnings */}
+          {entry.lint_warnings.length > 0 && (
+            <div className="p-3 bg-amber-500/8 text-[11px] text-amber-200 space-y-1">
+              <div className="font-medium flex items-center gap-1 text-amber-300">
+                <ShieldAlert className="w-3.5 h-3.5" />
+                切图体检告警 ({entry.lint_warnings.length})
+              </div>
+              {entry.lint_warnings.map((w, i) => (
+                <div key={i} className="text-[10.5px] leading-relaxed">
+                  • {w.message}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Cross-Revision Single File History */}
+          <div className="p-3 space-y-2 text-[11px]">
+            <button
+              onClick={() => setHistoryOpen((v) => !v)}
+              className="w-full flex items-center justify-between text-left cursor-pointer"
+            >
+              <span className="font-medium text-text-secondary inline-flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-indigo-400" />
+                单文件版本演变 ({history.length})
+              </span>
+              <span className="text-[10px] text-text-muted">{historyOpen ? "收起" : "展开"}</span>
+            </button>
+
+            {historyOpen && (
+              <div className="space-y-1.5">
+                {historyLoading ? (
+                  <div className="flex items-center gap-1.5 text-[10.5px] text-text-muted py-1">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    加载演变记录...
+                  </div>
+                ) : history.length === 0 ? (
+                  <div className="text-[10.5px] text-text-muted">暂无跨版本变更记录</div>
+                ) : (
+                  history.map((pt) => {
+                    const badgeColor =
+                      pt.change_type === "added"
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : pt.change_type === "modified"
+                          ? "bg-amber-500/20 text-amber-300"
+                          : "bg-rose-500/20 text-rose-300";
+                    const changeText =
+                      pt.change_type === "added"
+                        ? "新增"
+                        : pt.change_type === "modified"
+                          ? "修改"
+                          : "删除";
+                    return (
+                      <div
+                        key={pt.revision_id}
+                        className="p-2 rounded-lg bg-bg-base/80 border border-border-subtle flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-semibold text-text-primary">
+                              {formatRevSeq(pt.seq_no)}
+                            </span>
+                            <span className={`px-1.5 py-0.2 rounded text-[9.5px] font-medium ${badgeColor}`}>
+                              {changeText}
+                            </span>
+                            {pt.width && pt.height && (
+                              <span className="text-[10px] font-mono text-text-muted">
+                                {pt.width}×{pt.height}
+                              </span>
+                            )}
+                            {pt.size != null && (
+                              <span className="text-[10px] font-mono text-text-muted">
+                                {formatBytes(pt.size)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-text-muted truncate mt-0.5">
+                            {pt.revision_note || formatDateTime(pt.revision_created_at)}
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() =>
+                            onJumpToDiff(
+                              pt.prev_revision_id ?? "empty",
+                              pt.revision_id,
+                              entry.rel_path,
+                            )
+                          }
+                          title={`跳转到变更对比：${
+                            pt.prev_seq_no ? formatRevSeq(pt.prev_seq_no) : "空库"
+                          } → ${formatRevSeq(pt.seq_no)}`}
+                          className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-indigo-600/15 hover:bg-indigo-600/30 border border-indigo-500/35 text-indigo-300 text-[10px] font-medium cursor-pointer"
+                        >
+                          看 Diff
+                          <ArrowUpRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Action Bar */}
+        <div className="p-2.5 border-t border-border-subtle bg-bg-surface space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            {entry.storage_state === "metadata_only" ? (
+              <button
+                onClick={handlePull}
+                disabled={pulling}
+                className="flex-1 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {pulling ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <DownloadCloud className="w-3.5 h-3.5" />
+                )}
+                从 NAS 补拉原文件
+              </button>
+            ) : (
+              <button
+                onClick={() => onExportSingle(entry.rel_path)}
+                className="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                导出此文件
+              </button>
+            )}
+
+            <button
+              onClick={handleRevealNas}
+              title="在资源管理器中定位 NAS 源文件"
+              className="p-2 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary cursor-pointer"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+            </button>
+
+            {imgUrl && (
+              <button
+                onClick={() =>
+                  copyImageUrlToClipboard(imgUrl)
+                    .then(() => showToast("success", "已复制预览图到剪贴板"))
+                    .catch((err) => showToast("error", `复制失败: ${String(err)}`))
+                }
+                title="复制预览图到剪贴板"
+                className="p-2 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            {isPsdAsset(entry) && !entry.preview_key && (
+              <button
+                onClick={onBackfillPsd}
+                disabled={refreshingPsd}
+                title="补生成 PSD 预览"
+                className="p-2 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-300 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+      )}
+
+      {/* Fullscreen QuickLook Lightbox */}
+      {lightboxOpen && imgUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/88 backdrop-blur-sm flex flex-col select-none"
+          onClick={() => onSetLightboxOpen(false)}
+        >
+          {/* Top HUD */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="px-4 py-2.5 bg-neutral-950/90 border-b border-white/10 flex items-center justify-between gap-4 text-xs text-white"
+          >
+            <div className="min-w-0 flex items-center gap-2.5">
+              <span className="font-mono font-semibold truncate">{entry.rel_path}</span>
+              {imgMeta && (
+                <span className="px-2 py-0.5 rounded bg-white/10 font-mono text-[11px] shrink-0">
+                  {imgMeta.width}×{imgMeta.height}
+                </span>
+              )}
+              <span className="text-white/60 font-mono text-[11px] shrink-0">
+                {formatBytes(entry.size)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1 bg-white/10 rounded-lg px-2 py-1">
+                <button
+                  onClick={() => setLbZoom((z) => Math.max(0.15, Number((z / 1.25).toFixed(2))))}
+                  className="p-0.5 hover:text-indigo-300 cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <span className="font-mono w-11 text-center">{Math.round(lbZoom * 100)}%</span>
+                <button
+                  onClick={() => setLbZoom((z) => Math.min(10, Number((z * 1.25).toFixed(2))))}
+                  className="p-0.5 hover:text-indigo-300 cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => {
+                    setLbZoom(1);
+                    setLbPan({ x: 0, y: 0 });
+                  }}
+                  className="px-1.5 text-[11px] text-white/75 hover:text-white cursor-pointer"
+                >
+                  复位
+                </button>
+              </div>
+
+              {(
+                [
+                  ["checker", "checkerboard-bg"],
+                  ["dark", "bg-neutral-950"],
+                  ["gray", "bg-neutral-500"],
+                  ["light", "bg-white"],
+                ] as [CanvasBgMode, string][]
+              ).map(([bg, cls]) => (
+                <button
+                  key={bg}
+                  onClick={() => setCanvasBg(bg)}
+                  className={`w-4 h-4 rounded border cursor-pointer ${cls} ${
+                    canvasBg === bg ? "border-indigo-400 ring-1 ring-indigo-400" : "border-white/30"
+                  }`}
+                />
+              ))}
+
+              <button
+                onClick={() => onSetLightboxOpen(false)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                title="关闭全屏 (Esc / Space)"
+              >
+                <Minimize2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Center Image Stage */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onWheel={(e) => {
+              e.preventDefault();
+              const f = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+              setLbZoom((z) => Math.min(10, Math.max(0.15, Number((z * f).toFixed(3)))));
+            }}
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              setLbDragging(true);
+              lbDragRef.current = { x: e.clientX, y: e.clientY, px: lbPan.x, py: lbPan.y };
+            }}
+            onMouseMove={(e) => {
+              if (!lbDragging) return;
+              setLbPan({
+                x: lbDragRef.current.px + (e.clientX - lbDragRef.current.x),
+                y: lbDragRef.current.py + (e.clientY - lbDragRef.current.y),
+              });
+            }}
+            onMouseUp={() => setLbDragging(false)}
+            onMouseLeave={() => setLbDragging(false)}
+            className={`relative flex-1 flex items-center justify-center overflow-hidden p-8 ${canvasBgClass(
+              canvasBg,
+            )} ${lbDragging ? "cursor-grabbing" : "cursor-grab"}`}
+          >
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onStepEntry(-1);
+              }}
+              title="上一张 (←)"
+              className="absolute left-4 top-1/2 -translate-y-1/2 z-10 p-3 rounded-full bg-black/55 hover:bg-black/80 text-white border border-white/15 cursor-pointer"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+
+            <img
+              src={imgUrl}
+              alt={entry.rel_path}
+              draggable={false}
+              style={{
+                transform: `translate(${lbPan.x}px, ${lbPan.y}px) scale(${lbZoom})`,
+                imageRendering: lbZoom >= 2 ? "pixelated" : "auto",
+              }}
+              className="max-w-full max-h-full object-contain transition-transform duration-75"
+            />
+
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onStepEntry(1);
+              }}
+              title="下一张 (→)"
+              className="absolute right-4 top-1/2 -translate-y-1/2 z-10 p-3 rounded-full bg-black/55 hover:bg-black/80 text-white border border-white/15 cursor-pointer"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
