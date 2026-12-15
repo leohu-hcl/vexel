@@ -67,6 +67,20 @@ const CARD_SIZE_MIN = 100;
 const CARD_SIZE_MAX = 420;
 const CARD_SIZE_DEFAULT = 190;
 const CARD_SIZE_STORAGE_KEY = "artvault_browser_card_size";
+const PREVIEW_WIDTH_STORAGE_KEY = "artvault_browser_preview_width";
+
+function loadInitialPreviewWidth(): number {
+  try {
+    const raw = localStorage.getItem(PREVIEW_WIDTH_STORAGE_KEY);
+    const n = raw ? Number(raw) : NaN;
+    if (Number.isFinite(n) && n >= 300 && n <= 760) {
+      return Math.round(n);
+    }
+  } catch {
+    // ignore
+  }
+  return 390;
+}
 
 function loadInitialCardSize(): number {
   try {
@@ -103,8 +117,18 @@ export const AssetBrowserPane: React.FC = () => {
   // Layout toggles
   const [treeOpen, setTreeOpen] = useState(true);
   const [previewOpen, setPreviewOpen] = useState(true);
-  const [previewWidth, setPreviewWidth] = useState(390);
+  const [previewWidth, setPreviewWidth] = useState<number>(loadInitialPreviewWidth);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  const handlePreviewWidthChange = useCallback((w: number) => {
+    const rounded = Math.round(w);
+    setPreviewWidth(rounded);
+    try {
+      localStorage.setItem(PREVIEW_WIDTH_STORAGE_KEY, String(rounded));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // Navigation & Filters
   const [selectedDir, setSelectedDir] = useState(""); // "" = root
@@ -1576,7 +1600,7 @@ export const AssetBrowserPane: React.FC = () => {
         defaultCanvasBg={globalConfig?.default_canvas_bg || "checker"}
         width={previewWidth}
         panelVisible={previewOpen}
-        onWidthChange={setPreviewWidth}
+        onWidthChange={handlePreviewWidthChange}
         onClosePanel={() => setPreviewOpen(false)}
         lightboxOpen={lightboxOpen}
         onSetLightboxOpen={setLightboxOpen}

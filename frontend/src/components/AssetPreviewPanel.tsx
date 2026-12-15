@@ -79,6 +79,22 @@ interface AssetPreviewPanelProps {
 }
 
 const historyCache = new Map<string, AssetHistoryPoint[]>();
+const PREVIEW_HEIGHT_MIN = 150;
+const PREVIEW_HEIGHT_DEFAULT = 320;
+const PREVIEW_HEIGHT_STORAGE_KEY = "artvault_browser_preview_height";
+
+function loadInitialPreviewHeight(): number {
+  try {
+    const raw = localStorage.getItem(PREVIEW_HEIGHT_STORAGE_KEY);
+    const n = raw ? Number(raw) : NaN;
+    if (Number.isFinite(n) && n >= PREVIEW_HEIGHT_MIN && n <= 900) {
+      return Math.round(n);
+    }
+  } catch {
+    // ignore
+  }
+  return PREVIEW_HEIGHT_DEFAULT;
+}
 
 const FontPreviewBox: React.FC<{
   url: string;
@@ -283,6 +299,9 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   const [canvasBg, setCanvasBg] = useState<CanvasBgMode>(
     (defaultCanvasBg as CanvasBgMode) || "checker",
   );
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [previewHeight, setPreviewHeight] = useState<number>(loadInitialPreviewHeight);
+  const [resizingVertical, setResizingVertical] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -345,11 +364,51 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
     e.preventDefault();
     const startX = e.clientX;
     const startW = width;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = "col-resize";
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(680, Math.max(300, startW + (startX - ev.clientX)));
+      const next = Math.min(760, Math.max(300, startW + (startX - ev.clientX)));
       onWidthChange(next);
     };
     const onUp = () => {
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const savePreviewHeight = (h: number) => {
+    setPreviewHeight(h);
+    try {
+      localStorage.setItem(PREVIEW_HEIGHT_STORAGE_KEY, String(h));
+    } catch {
+      // ignore
+    }
+  };
+
+  const startVerticalResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = previewHeight;
+    const maxH = Math.max(
+      PREVIEW_HEIGHT_MIN + 80,
+      (panelRef.current?.clientHeight ?? 800) - 180,
+    );
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = "row-resize";
+    setResizingVertical(true);
+
+    let latestH = startH;
+    const onMove = (ev: MouseEvent) => {
+      latestH = Math.min(maxH, Math.max(PREVIEW_HEIGHT_MIN, Math.round(startH + (ev.clientY - startY))));
+      setPreviewHeight(latestH);
+    };
+    const onUp = () => {
+      document.body.style.cursor = prevCursor;
+      setResizingVertical(false);
+      savePreviewHeight(latestH);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -429,6 +488,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
     <>
       {panelVisible && (
       <div
+        ref={panelRef}
         style={{ width }}
         className="shrink-0 bg-bg-surface border-l border-border-subtle flex flex-col min-h-0 relative select-none"
       >
@@ -482,7 +542,10 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
         </div>
 
         {/* Interactive Visual / Font / Text Canvas */}
-        <div className="relative h-[300px] min-h-[220px] shrink-0 border-b border-border-subtle flex flex-col overflow-hidden">
+        <div
+          style={{ height: `${previewHeight}px` }}
+          className="relative shrink-0 flex flex-col overflow-hidden"
+        >
           {imgUrl && (
             <div className="px-2.5 py-1 bg-bg-base/85 border-b border-border-subtle flex items-center justify-between gap-1 text-[10.5px]">
               <div className="flex items-center gap-1">
@@ -625,6 +688,26 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               <div className="text-[10.5px] text-text-muted/80">暂不支持此二进制格式内联预览</div>
             </div>
           )}
+        </div>
+
+        {/* Horizontal Drag-Resize Splitter between Preview Canvas and Metadata Details */}
+        <div
+          onMouseDown={startVerticalResize}
+          onDoubleClick={() => savePreviewHeight(PREVIEW_HEIGHT_DEFAULT)}
+          title="上下拖拽调整预览区高度（双击复位默认高度）"
+          className={`group h-2 shrink-0 cursor-row-resize flex items-center justify-center border-y transition ${
+            resizingVertical
+              ? "bg-indigo-500/25 border-indigo-500/60"
+              : "bg-bg-base/70 border-border-subtle hover:bg-indigo-500/15 hover:border-indigo-500/45"
+          }`}
+        >
+          <div
+            className={`w-10 h-1 rounded-full transition ${
+              resizingVertical
+                ? "bg-indigo-400"
+                : "bg-border-strong group-hover:bg-indigo-400"
+            }`}
+          />
         </div>
 
         {/* Scrollable Details: Metadata + Review/Notes + PSD Layers + Lint + Cross-Revision History */}
