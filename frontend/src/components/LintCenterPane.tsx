@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Copy,
   FolderOpen,
+  FolderTree,
   Search,
   ShieldAlert,
   SlidersHorizontal,
@@ -22,6 +23,7 @@ export const LintCenterPane: React.FC = () => {
     setSelectedDiffPath,
     setFilters,
     setProjectModalMode,
+    locateInAssetBrowser,
     showToast,
   } = useVaultStore();
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
@@ -75,6 +77,11 @@ export const LintCenterPane: React.FC = () => {
             setFilters({ searchQuery: entry.rel_path.split("/").pop() || entry.rel_path });
           }
         },
+      },
+      {
+        label: "在「全量资产」所属目录中查看",
+        icon: <FolderTree className="w-3.5 h-3.5 text-indigo-400" />,
+        onClick: () => locateInAssetBrowser(entry.rel_path),
       },
       {
         label: "在资源管理器中定位 NAS 源文件",

@@ -13,6 +13,7 @@ import {
   FileImage,
   FileQuestion,
   FolderOpen,
+  FolderTree,
   LayoutGrid,
   List,
   Loader2,
@@ -103,9 +104,11 @@ export const AssetBrowserPane: React.FC = () => {
     revisionEntries,
     browserRevSelector,
     selectedEntryPath,
+    browserLocateRequest,
     globalConfig,
     selectBrowserRevision,
     setSelectedEntryPath,
+    clearBrowserLocateRequest,
     refreshActiveProject,
     updateEntryReview,
     jumpToDiffAsset,
@@ -160,6 +163,7 @@ export const AssetBrowserPane: React.FC = () => {
   // True viewport virtualization state (keeps DOM & GPU textures bounded to ~25-45 visible items)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const sliderWrapRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollPathRef = useRef<string | null>(null);
   const [viewport, setViewport] = useState({ width: 960, height: 640 });
   const [scrollTop, setScrollTop] = useState(0);
   const scrollRafRef = useRef<number | null>(null);
@@ -250,8 +254,9 @@ export const AssetBrowserPane: React.FC = () => {
     setLastClickedPath(null);
   }, [activeProjectId, browserRevSelector]);
 
-  // Reset scroll position whenever filters/dir/sort/viewMode change
+  // Reset scroll position whenever filters/dir/sort/viewMode change (unless locating a specific file)
   useEffect(() => {
+    if (pendingScrollPathRef.current) return;
     setScrollTop(0);
     scrollContainerRef.current?.scrollTo({ top: 0 });
   }, [
@@ -429,6 +434,53 @@ export const AssetBrowserPane: React.FC = () => {
     setOnlyMetadataOnly(false);
     setReviewFilter("all");
   };
+
+  // Jump from a searched/filtered asset directly into its owning folder with the asset highlighted & centered
+  const locateEntryInFolder = useCallback(
+    (relPath: string) => {
+      const dir = getDirPath(relPath);
+      pendingScrollPathRef.current = relPath;
+      setTreeOpen(true);
+      setSelectedDir(dir);
+      setQuery("");
+      setCategory("all");
+      setOnlyLint(false);
+      setOnlyMetadataOnly(false);
+      setReviewFilter("all");
+      if (isNoiseAsset(relPath)) {
+        setHideNoise(false);
+      }
+      setSelectedEntryPath(relPath);
+      showToast("info", `已定位至目录：${dir || "/"}`);
+    },
+    [setSelectedEntryPath, showToast],
+  );
+
+  // Honor cross-tab locate requests (e.g. from Diff or Lint Center right-click menus)
+  useEffect(() => {
+    if (!browserLocateRequest) return;
+    locateEntryInFolder(browserLocateRequest.relPath);
+    clearBrowserLocateRequest();
+  }, [browserLocateRequest, locateEntryInFolder, clearBrowserLocateRequest]);
+
+  // Auto-scroll virtualized viewport to the located asset once filtered list settles
+  useEffect(() => {
+    const targetPath = pendingScrollPathRef.current;
+    if (!targetPath) return;
+    const idx = filtered.findIndex((e) => e.rel_path === targetPath);
+    if (idx < 0) return;
+    pendingScrollPathRef.current = null;
+    const sc = scrollContainerRef.current;
+    if (!sc) return;
+    const itemTop =
+      viewMode === "grid"
+        ? 12 + Math.floor(idx / gridCols) * gridRowStride
+        : 28 + idx * LIST_ROW_HEIGHT;
+    const itemH = viewMode === "grid" ? cardTotalHeightPx : LIST_ROW_HEIGHT;
+    const centeredTop = Math.max(0, Math.round(itemTop - Math.max(24, (viewport.height - itemH) / 2)));
+    sc.scrollTo({ top: centeredTop });
+    setScrollTop(centeredTop);
+  }, [filtered, viewMode, gridCols, gridRowStride, cardTotalHeightPx, viewport.height]);
 
   // Step prev/next entry helper (used by keyboard & Lightbox) with automatic virtual scroll into view
   const stepEntry = useCallback(
@@ -668,12 +720,30 @@ export const AssetBrowserPane: React.FC = () => {
         : null;
     const isPsdMissingPreview = isPsdAsset(entry) && !entry.preview_key;
     const multiBatch = checkedItems.length > 1 && checkedSet.has(entry.rel_path);
+    const entryDir = getDirPath(entry.rel_path);
+    const canJumpToFolder =
+      query.trim() !== "" ||
+      selectedDir !== entryDir ||
+      category !== "all" ||
+      onlyLint ||
+      onlyMetadataOnly ||
+      reviewFilter !== "all";
 
     openContextMenu(e, [
       {
         type: "header",
         label: multiBatch ? `已选中 ${checkedItems.length} 项（含 ${fileName}）` : fileName,
       },
+      ...(canJumpToFolder
+        ? [
+            {
+              label: `在所属目录中查看 (${entryDir || "/"})`,
+              icon: <FolderTree className="w-3.5 h-3.5 text-indigo-400" />,
+              onClick: () => locateEntryInFolder(entry.rel_path),
+            },
+            { type: "separator" as const },
+          ]
+        : []),
       ...(multiBatch
         ? [
             {
@@ -1660,6 +1730,14 @@ export const AssetBrowserPane: React.FC = () => {
         refreshingPsd={refreshingPsd}
         onUpdateReview={updateEntryReview}
         onJumpToDiff={jumpToDiffAsset}
+        onSelectRevision={async (revId) => {
+          const curPath = activeEntry?.rel_path ?? null;
+          await selectBrowserRevision(revId);
+          if (curPath) {
+            pendingScrollPathRef.current = curPath;
+            setSelectedEntryPath(curPath);
+          }
+        }}
         onContextMenu={handleEntryContextMenu}
         showToast={showToast}
       />

@@ -12,6 +12,7 @@ import {
   FileImage,
   FileQuestion,
   FolderOpen,
+  FolderTree,
   Grid2X2,
   List,
   Loader2,
@@ -74,6 +75,7 @@ export const ChangeListPane: React.FC = () => {
     clearAgentFeedback,
     refreshActiveProject,
     setSettingsModalOpen,
+    locateInAssetBrowser,
     showToast,
   } = useVaultStore();
 
@@ -345,6 +347,15 @@ export const ChangeListPane: React.FC = () => {
           },
         ],
       },
+      ...(item.change_type !== "deleted"
+        ? [
+            {
+              label: "在「全量资产」所属目录中查看",
+              icon: <FolderTree className="w-3.5 h-3.5 text-indigo-400" />,
+              onClick: () => locateInAssetBrowser(item.rel_path),
+            },
+          ]
+        : []),
       {
         label: "在资源管理器中定位 NAS 源文件",
         icon: <FolderOpen className="w-3.5 h-3.5" />,

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -120,6 +120,11 @@ export const AssetFolderTree: React.FC<AssetFolderTreeProps> = ({
   showToast,
 }) => {
   const tree = useMemo(() => buildFolderTree(entries), [entries]);
+  const selectedRowRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    selectedRowRef.current?.scrollIntoView({ block: "nearest" });
+  }, [selectedDir]);
 
   // Expand root and top-level directories by default
   const [expanded, setExpanded] = useState<Set<string>>(() => {
@@ -255,6 +260,7 @@ export const AssetFolderTree: React.FC<AssetFolderTreeProps> = ({
     return (
       <div key={node.path || "__root__"}>
         <div
+          ref={isSelected ? selectedRowRef : undefined}
           onClick={() => onSelectDir(node.path)}
           onContextMenu={(e) => handleFolderContextMenu(e, node)}
           style={{ paddingLeft: `${8 + depth * 13}px` }}

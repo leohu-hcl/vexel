@@ -33,6 +33,7 @@ import {
   formatBytes,
   formatDateTime,
   formatRevSeq,
+  pickDirectory,
   previewUrl,
 } from "../api/tauri";
 import type {
@@ -41,7 +42,7 @@ import type {
   RevisionEntry,
   ReviewStatus,
 } from "../types";
-import { buildFullNasPath, copyImageUrlToClipboard } from "./ContextMenu";
+import { buildFullNasPath, copyImageUrlToClipboard, openContextMenu } from "./ContextMenu";
 import {
   canvasBgClass,
   type CanvasBgMode,
@@ -74,6 +75,7 @@ interface AssetPreviewPanelProps {
     patch: { status?: ReviewStatus; human_note?: string },
   ) => Promise<void>;
   onJumpToDiff: (fromSel: string, toSel: string, relPath: string) => Promise<void>;
+  onSelectRevision: (revId: string) => Promise<void>;
   onContextMenu: (e: React.MouseEvent, entry: RevisionEntry) => void;
   showToast: (kind: "success" | "info" | "error", text: string) => void;
 }
@@ -293,6 +295,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   refreshingPsd,
   onUpdateReview,
   onJumpToDiff,
+  onSelectRevision,
   onContextMenu,
   showToast,
 }) => {
@@ -308,6 +311,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   const dragOriginRef = useRef({ x: 0, y: 0, px: 0, py: 0 });
 
   const [pulling, setPulling] = useState(false);
+  const [exportingHistory, setExportingHistory] = useState(false);
   const [layersExpanded, setLayersExpanded] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(true);
   const [history, setHistory] = useState<AssetHistoryPoint[]>([]);
@@ -486,6 +490,114 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
     } finally {
       setPulling(false);
     }
+  };
+
+  const handleExportHistoryPoint = async (pt: AssetHistoryPoint, flat = true) => {
+    if (!activeProject) return;
+    const revLabel = formatRevSeq(pt.seq_no);
+    const outDir = await pickDirectory(`选择导出 ${revLabel} 历史文件的目标目录`);
+    if (!outDir) return;
+    try {
+      const res = await api.exportFiles(
+        activeProject.id,
+        pt.revision_id,
+        [entry.rel_path],
+        outDir,
+        flat,
+      );
+      if (res.exported.length > 0) {
+        showToast("success", `已导出 ${revLabel} 的 ${fileName} 至 ${res.exported[0].output_path}`);
+      } else {
+        showToast("info", `${revLabel} 中该文件为仅元数据记录，无法直接导出`);
+      }
+    } catch (err) {
+      showToast("error", `导出 ${revLabel} 失败: ${String(err)}`);
+    }
+  };
+
+  const exportableHistory = history.filter(
+    (pt) => pt.change_type !== "deleted" && pt.storage_state !== "metadata_only",
+  );
+
+  const handleExportAllHistoryPoints = async () => {
+    if (!activeProject || exportableHistory.length === 0) return;
+    const baseDir = await pickDirectory(
+      `选择保存目录（将按 ${exportableHistory.map((p) => formatRevSeq(p.seq_no)).join(" / ")} 分目录导出）`,
+    );
+    if (!baseDir) return;
+    setExportingHistory(true);
+    let ok = 0;
+    const sep = baseDir.endsWith("\\") || baseDir.endsWith("/") ? "" : "\\";
+    try {
+      for (const pt of exportableHistory) {
+        const subDir = `${baseDir}${sep}${formatRevSeq(pt.seq_no)}`;
+        const res = await api.exportFiles(
+          activeProject.id,
+          pt.revision_id,
+          [entry.rel_path],
+          subDir,
+          true,
+        );
+        if (res.exported.length > 0) ok++;
+      }
+      showToast("success", `已按版本分目录导出 ${ok} 个历史版本至 ${baseDir}`);
+    } catch (err) {
+      showToast("error", `批量导出历史版本失败: ${String(err)}`);
+    } finally {
+      setExportingHistory(false);
+    }
+  };
+
+  const handleHistoryRowContextMenu = (e: React.MouseEvent, pt: AssetHistoryPoint) => {
+    const revLabel = formatRevSeq(pt.seq_no);
+    const canExport = pt.change_type !== "deleted" && pt.storage_state !== "metadata_only";
+    const ptImgUrl = pt.preview_key
+      ? previewUrl(pt.preview_key)
+      : entry.asset_kind === "image" && canExport && pt.sha256
+        ? blobUrl(pt.sha256, entry.rel_path)
+        : null;
+
+    openContextMenu(e, [
+      { type: "header", label: `${revLabel} · ${fileName}` },
+      ...(canExport
+        ? [
+            {
+              label: `导出 ${revLabel} 此文件（直接存到所选目录）...`,
+              icon: <Download className="w-3.5 h-3.5 text-emerald-400" />,
+              onClick: () => handleExportHistoryPoint(pt, true),
+            },
+            {
+              label: `导出 ${revLabel} 此文件（保留相对目录层级）...`,
+              icon: <Download className="w-3.5 h-3.5" />,
+              onClick: () => handleExportHistoryPoint(pt, false),
+            },
+          ]
+        : []),
+      ...(ptImgUrl
+        ? [
+            {
+              label: `复制 ${revLabel} 预览图到剪贴板`,
+              icon: <Copy className="w-3.5 h-3.5 text-indigo-400" />,
+              onClick: () =>
+                copyImageUrlToClipboard(ptImgUrl)
+                  .then(() => showToast("success", `已复制 ${revLabel} 预览图`))
+                  .catch((err) => showToast("error", `复制失败: ${String(err)}`)),
+            },
+          ]
+        : []),
+      { type: "separator" },
+      {
+        label: `切换到 ${revLabel} 快照浏览`,
+        icon: <History className="w-3.5 h-3.5 text-sky-400" />,
+        onClick: () => onSelectRevision(pt.revision_id),
+      },
+      {
+        label: `查看变更对比 (${pt.prev_seq_no ? formatRevSeq(pt.prev_seq_no) : "空库"} → ${revLabel})`,
+        icon: <ArrowUpRight className="w-3.5 h-3.5 text-indigo-400" />,
+        onClick: () =>
+          onJumpToDiff(pt.prev_revision_id ?? "empty", pt.revision_id, entry.rel_path),
+      },
+    ]);
   };
 
   return (
@@ -930,16 +1042,40 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
 
           {/* Cross-Revision Single File History */}
           <div className="p-3 space-y-2 text-[11px]">
-            <button
-              onClick={() => setHistoryOpen((v) => !v)}
-              className="w-full flex items-center justify-between text-left cursor-pointer"
-            >
-              <span className="font-medium text-text-secondary inline-flex items-center gap-1.5">
-                <History className="w-3.5 h-3.5 text-indigo-400" />
-                单文件版本演变 ({history.length})
-              </span>
-              <span className="text-[10px] text-text-muted">{historyOpen ? "收起" : "展开"}</span>
-            </button>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                onClick={() => setHistoryOpen((v) => !v)}
+                className="flex-1 flex items-center gap-1.5 text-left cursor-pointer"
+              >
+                <span className="font-medium text-text-secondary inline-flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-indigo-400" />
+                  单文件版本演变 ({history.length})
+                </span>
+              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {exportableHistory.length > 1 && (
+                  <button
+                    onClick={handleExportAllHistoryPoints}
+                    disabled={exportingHistory}
+                    title="按版本号子目录（如 r002/、r003/）一次性导出该文件的全部历史版本"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600/15 hover:bg-emerald-600/30 disabled:opacity-50 border border-emerald-500/35 text-emerald-300 text-[10px] font-medium cursor-pointer"
+                  >
+                    {exportingHistory ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    ) : (
+                      <Download className="w-2.5 h-2.5" />
+                    )}
+                    导全部版本
+                  </button>
+                )}
+                <button
+                  onClick={() => setHistoryOpen((v) => !v)}
+                  className="text-[10px] text-text-muted hover:text-text-primary cursor-pointer"
+                >
+                  {historyOpen ? "收起" : "展开"}
+                </button>
+              </div>
+            </div>
 
             {historyOpen && (
               <div className="space-y-1.5">
@@ -964,19 +1100,32 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                         : pt.change_type === "modified"
                           ? "修改"
                           : "删除";
+                    const canExport =
+                      pt.change_type !== "deleted" && pt.storage_state !== "metadata_only";
+                    const isCurrentContent = Boolean(pt.sha256 && pt.sha256 === entry.sha256);
                     return (
                       <div
                         key={pt.revision_id}
-                        className="p-2 rounded-lg bg-bg-base/80 border border-border-subtle flex items-center justify-between gap-2"
+                        onContextMenu={(e) => handleHistoryRowContextMenu(e, pt)}
+                        className={`p-2 rounded-lg border flex items-center justify-between gap-2 transition ${
+                          isCurrentContent
+                            ? "bg-indigo-950/25 border-indigo-500/35"
+                            : "bg-bg-base/80 border-border-subtle hover:border-border-strong"
+                        }`}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-mono font-semibold text-text-primary">
                               {formatRevSeq(pt.seq_no)}
                             </span>
                             <span className={`px-1.5 py-0.2 rounded text-[9.5px] font-medium ${badgeColor}`}>
                               {changeText}
                             </span>
+                            {isCurrentContent && (
+                              <span className="px-1 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[9px]">
+                                当前
+                              </span>
+                            )}
                             {pt.width && pt.height && (
                               <span className="text-[10px] font-mono text-text-muted">
                                 {pt.width}×{pt.height}
@@ -993,22 +1142,34 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                           </div>
                         </div>
 
-                        <button
-                          onClick={() =>
-                            onJumpToDiff(
-                              pt.prev_revision_id ?? "empty",
-                              pt.revision_id,
-                              entry.rel_path,
-                            )
-                          }
-                          title={`跳转到变更对比：${
-                            pt.prev_seq_no ? formatRevSeq(pt.prev_seq_no) : "空库"
-                          } → ${formatRevSeq(pt.seq_no)}`}
-                          className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-indigo-600/15 hover:bg-indigo-600/30 border border-indigo-500/35 text-indigo-300 text-[10px] font-medium cursor-pointer"
-                        >
-                          看 Diff
-                          <ArrowUpRight className="w-3 h-3" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {canExport && (
+                            <button
+                              onClick={() => handleExportHistoryPoint(pt, true)}
+                              title={`直接导出 ${formatRevSeq(pt.seq_no)} 的此文件（右键可选保留目录层级）`}
+                              className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-emerald-600/15 hover:bg-emerald-600/30 border border-emerald-500/35 text-emerald-300 text-[10px] font-medium cursor-pointer"
+                            >
+                              <Download className="w-2.5 h-2.5" />
+                              导出
+                            </button>
+                          )}
+                          <button
+                            onClick={() =>
+                              onJumpToDiff(
+                                pt.prev_revision_id ?? "empty",
+                                pt.revision_id,
+                                entry.rel_path,
+                              )
+                            }
+                            title={`跳转到变更对比：${
+                              pt.prev_seq_no ? formatRevSeq(pt.prev_seq_no) : "空库"
+                            } → ${formatRevSeq(pt.seq_no)}`}
+                            className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-indigo-600/15 hover:bg-indigo-600/30 border border-indigo-500/35 text-indigo-300 text-[10px] font-medium cursor-pointer"
+                          >
+                            看 Diff
+                            <ArrowUpRight className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                     );
                   })

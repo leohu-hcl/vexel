@@ -52,6 +52,7 @@ interface VaultState {
   activeTab: ActiveTab;
   selectedDiffPath: string | null;
   selectedEntryPath: string | null;
+  browserLocateRequest: { relPath: string; nonce: number } | null;
   checkedPaths: string[];
 
   // Filters
@@ -104,6 +105,8 @@ interface VaultState {
   >>) => void;
   setSelectedDiffPath: (path: string | null) => void;
   setSelectedEntryPath: (path: string | null) => void;
+  locateInAssetBrowser: (relPath: string) => void;
+  clearBrowserLocateRequest: () => void;
   toggleCheckedPath: (path: string) => void;
   setCheckedPaths: (paths: string[]) => void;
 
@@ -175,6 +178,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   activeTab: "diff",
   selectedDiffPath: null,
   selectedEntryPath: null,
+  browserLocateRequest: null,
   checkedPaths: [],
 
   searchQuery: "",
@@ -228,6 +232,21 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   setFilters: (patch) => set(patch),
   setSelectedDiffPath: (path) => set({ selectedDiffPath: path }),
   setSelectedEntryPath: (path) => set({ selectedEntryPath: path }),
+  locateInAssetBrowser: (relPath) => {
+    set({
+      activeTab: "browser",
+      selectedEntryPath: relPath,
+      browserLocateRequest: { relPath, nonce: Date.now() },
+    });
+    const pid = get().activeProjectId;
+    if (pid && get().revisionEntries.length === 0 && get().revisions.length > 0) {
+      api
+        .getRevisionEntries(pid, get().browserRevSelector)
+        .then((entries) => set({ revisionEntries: entries }))
+        .catch(() => {});
+    }
+  },
+  clearBrowserLocateRequest: () => set({ browserLocateRequest: null }),
 
   toggleCheckedPath: (path) => {
     const cur = get().checkedPaths;
