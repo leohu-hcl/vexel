@@ -736,6 +736,7 @@ const DiffListRow: React.FC<{
             src={thumbUrl(thumbKey)}
             alt={fileName}
             loading="lazy"
+            decoding="async"
             className="max-w-full max-h-full object-contain"
           />
         ) : item.asset_kind === "image" ? (
@@ -892,6 +893,7 @@ const DiffGridCard: React.FC<{
             src={thumbUrl(thumbKey)}
             alt={fileName}
             loading="lazy"
+            decoding="async"
             className="max-w-full max-h-full object-contain"
           />
         ) : (

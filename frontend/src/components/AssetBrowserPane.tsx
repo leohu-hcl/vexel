@@ -62,10 +62,10 @@ import {
 
 type ReviewFilterValue = "all" | ReviewStatus | "unreviewed";
 
-const PAGE_BATCH_SIZE = 120;
 const CARD_SIZE_MIN = 100;
 const CARD_SIZE_MAX = 420;
 const CARD_SIZE_DEFAULT = 190;
+const LIST_ROW_HEIGHT = 48;
 const CARD_SIZE_STORAGE_KEY = "artvault_browser_card_size";
 const PREVIEW_WIDTH_STORAGE_KEY = "artvault_browser_preview_width";
 
@@ -157,12 +157,43 @@ export const AssetBrowserPane: React.FC = () => {
   const [refreshingPsd, setRefreshingPsd] = useState(false);
   const [batchPulling, setBatchPulling] = useState(false);
 
-  // Incremental rendering for smooth performance on 1,000+ assets
-  const [visibleLimit, setVisibleLimit] = useState(PAGE_BATCH_SIZE);
+  // True viewport virtualization state (keeps DOM & GPU textures bounded to ~25-45 visible items)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const gridContainerRef = useRef<HTMLDivElement | null>(null);
   const sliderWrapRef = useRef<HTMLDivElement | null>(null);
-  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState({ width: 960, height: 640 });
+  const [scrollTop, setScrollTop] = useState(0);
+  const scrollRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      setViewport((prev) =>
+        prev.width === el.clientWidth && prev.height === el.clientHeight
+          ? prev
+          : { width: el.clientWidth || 960, height: el.clientHeight || 640 },
+      );
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const handleVirtualScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const nextTop = e.currentTarget.scrollTop;
+    if (scrollRafRef.current != null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      setScrollTop(nextTop);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current != null) window.cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
 
   const adjustCardSize = useCallback((nextOrUpdater: number | ((prev: number) => number)) => {
     setCardSizePx((prev) => {
@@ -219,9 +250,9 @@ export const AssetBrowserPane: React.FC = () => {
     setLastClickedPath(null);
   }, [activeProjectId, browserRevSelector]);
 
-  // Reset pagination whenever filters/dir/sort change
+  // Reset scroll position whenever filters/dir/sort/viewMode change
   useEffect(() => {
-    setVisibleLimit(PAGE_BATCH_SIZE);
+    setScrollTop(0);
     scrollContainerRef.current?.scrollTo({ top: 0 });
   }, [
     selectedDir,
@@ -233,6 +264,7 @@ export const AssetBrowserPane: React.FC = () => {
     onlyMetadataOnly,
     reviewFilter,
     sortBy,
+    viewMode,
     browserRevSelector,
   ]);
 
@@ -338,27 +370,37 @@ export const AssetBrowserPane: React.FC = () => {
     [filtered],
   );
 
-  const visibleItems = useMemo(
-    () => filtered.slice(0, visibleLimit),
-    [filtered, visibleLimit],
-  );
+  // Virtualizer geometry (computed cleanly from live viewport & cardSizePx)
+  const gridGapPx = cardSizePx <= 130 ? 8 : 10;
+  const cardThumbHeightPx = Math.round(cardSizePx * 0.66);
+  const isCompactCard = cardSizePx <= 136;
+  const cardFooterHeightPx = isCompactCard ? 26 : 44;
+  const cardTotalHeightPx = cardThumbHeightPx + cardFooterHeightPx + 2;
+  const gridRowStride = cardTotalHeightPx + gridGapPx;
+  const gridInnerWidth = Math.max(cardSizePx, viewport.width - 24);
+  const gridCols = Math.max(1, Math.floor((gridInnerWidth + gridGapPx) / (cardSizePx + gridGapPx)));
+  const totalGridRows = Math.ceil(filtered.length / gridCols);
+  const totalGridHeight = totalGridRows > 0 ? totalGridRows * gridRowStride - gridGapPx : 0;
+  const startGridRow = Math.max(0, Math.floor(Math.max(0, scrollTop - 12) / gridRowStride) - 2);
+  const endGridRow =
+    totalGridRows > 0
+      ? Math.min(totalGridRows - 1, Math.ceil((scrollTop + viewport.height) / gridRowStride) + 2)
+      : -1;
+  const virtualGridItems = useMemo(() => {
+    if (endGridRow < startGridRow) return [];
+    return filtered.slice(startGridRow * gridCols, (endGridRow + 1) * gridCols);
+  }, [filtered, startGridRow, endGridRow, gridCols]);
 
-  // IntersectionObserver for automatic incremental loading while scrolling
-  useEffect(() => {
-    const sentinel = loadMoreRef.current;
-    const root = scrollContainerRef.current;
-    if (!sentinel || !root || visibleLimit >= filtered.length) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((en) => en.isIntersecting)) {
-          setVisibleLimit((v) => Math.min(filtered.length, v + PAGE_BATCH_SIZE));
-        }
-      },
-      { root, rootMargin: "320px" },
-    );
-    obs.observe(sentinel);
-    return () => obs.disconnect();
-  }, [visibleLimit, filtered.length]);
+  const totalListHeight = filtered.length * LIST_ROW_HEIGHT;
+  const startListRow = Math.max(0, Math.floor(Math.max(0, scrollTop - 28) / LIST_ROW_HEIGHT) - 4);
+  const endListRow =
+    filtered.length > 0
+      ? Math.min(filtered.length - 1, Math.ceil((scrollTop + viewport.height) / LIST_ROW_HEIGHT) + 4)
+      : -1;
+  const virtualListItems = useMemo(() => {
+    if (endListRow < startListRow) return [];
+    return filtered.slice(startListRow, endListRow + 1);
+  }, [filtered, startListRow, endListRow]);
 
   const activeEntry = useMemo(
     () => filtered.find((e) => e.rel_path === selectedEntryPath) ?? filtered[0] ?? null,
@@ -388,7 +430,7 @@ export const AssetBrowserPane: React.FC = () => {
     setReviewFilter("all");
   };
 
-  // Step prev/next entry helper (used by keyboard & Lightbox)
+  // Step prev/next entry helper (used by keyboard & Lightbox) with automatic virtual scroll into view
   const stepEntry = useCallback(
     (delta: number) => {
       if (filtered.length === 0) return;
@@ -398,12 +440,24 @@ export const AssetBrowserPane: React.FC = () => {
       const nextIdx = Math.max(0, Math.min(filtered.length - 1, curIdx + delta));
       const target = filtered[nextIdx];
       if (!target) return;
-      if (nextIdx >= visibleLimit) {
-        setVisibleLimit(nextIdx + PAGE_BATCH_SIZE);
-      }
       setSelectedEntryPath(target.rel_path);
+
+      const sc = scrollContainerRef.current;
+      if (sc) {
+        const itemTop =
+          viewMode === "grid"
+            ? 12 + Math.floor(nextIdx / gridCols) * gridRowStride
+            : 28 + nextIdx * LIST_ROW_HEIGHT;
+        const itemBottom =
+          itemTop + (viewMode === "grid" ? cardTotalHeightPx : LIST_ROW_HEIGHT);
+        if (itemTop < sc.scrollTop) {
+          sc.scrollTo({ top: Math.max(0, itemTop - 12) });
+        } else if (itemBottom > sc.scrollTop + sc.clientHeight) {
+          sc.scrollTo({ top: itemBottom - sc.clientHeight + 12 });
+        }
+      }
     },
-    [filtered, activeEntry, visibleLimit, setSelectedEntryPath],
+    [filtered, activeEntry, setSelectedEntryPath, viewMode, gridCols, gridRowStride, cardTotalHeightPx],
   );
 
   // Keyboard navigation in Asset Browser (Arrows + Space QuickLook + Escape)
@@ -445,22 +499,13 @@ export const AssetBrowserPane: React.FC = () => {
         stepEntry(-1);
       } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        let cols = 1;
-        if (viewMode === "grid") {
-          const gridEl = gridContainerRef.current;
-          if (gridEl) {
-            const gap = cardSizePx <= 130 ? 8 : 10;
-            cols = Math.max(1, Math.floor((gridEl.clientWidth + gap) / (cardSizePx + gap)));
-          } else {
-            cols = 4;
-          }
-        }
-        stepEntry(e.key === "ArrowDown" ? cols : -cols);
+        const step = viewMode === "grid" ? gridCols : 1;
+        stepEntry(e.key === "ArrowDown" ? step : -step);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightboxOpen, checkedSet.size, activeEntry, stepEntry, viewMode, cardSizePx]);
+  }, [lightboxOpen, checkedSet.size, activeEntry, stepEntry, viewMode, gridCols]);
 
   const handleBackfillPsd = async () => {
     if (!activeProjectId) return;
@@ -787,10 +832,8 @@ export const AssetBrowserPane: React.FC = () => {
 
   const breadcrumbs = selectedDir ? selectedDir.split("/") : [];
 
-  const gridGapPx = cardSizePx <= 130 ? 8 : 10;
-  const cardThumbHeightPx = Math.round(cardSizePx * 0.66);
-  const isCompactCard = cardSizePx <= 136;
-  const useHighResGridImg = cardSizePx >= 260;
+  // Only upgrade grid tile beyond 256px thumb when cards are very large AND image isn't a huge multi-megapixel sheet
+  const useHighResGridImg = cardSizePx >= 320;
 
   const checkedMetaOnlyCount = checkedItems.filter(
     (i) => i.storage_state === "metadata_only",
@@ -1236,8 +1279,12 @@ export const AssetBrowserPane: React.FC = () => {
           </div>
         )}
 
-        {/* Main Scroll Area */}
-        <div ref={scrollContainerRef} className="relative flex-1 overflow-y-auto min-h-0">
+        {/* Main Scroll Area (Virtualized Grid + Virtualized List) */}
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleVirtualScroll}
+          className="relative flex-1 overflow-y-auto min-h-0"
+        >
           {/* Subtle HUD badge shown briefly while scaling cards */}
           {viewMode === "grid" && zoomHudVisible && (
             <div className="sticky top-2.5 z-20 pointer-events-none flex justify-end px-3 h-0 overflow-visible">
@@ -1259,188 +1306,191 @@ export const AssetBrowserPane: React.FC = () => {
             </div>
           ) : viewMode === "grid" ? (
             <div className="p-3">
-              <div
-                ref={gridContainerRef}
-                style={{
-                  gridTemplateColumns: `repeat(auto-fill, minmax(${cardSizePx}px, 1fr))`,
-                  gap: `${gridGapPx}px`,
-                }}
-                className="grid content-start"
-              >
-                {visibleItems.map((entry) => {
-                  const selected = activeEntry?.rel_path === entry.rel_path;
-                  const checked = checkedSet.has(entry.rel_path);
-                  const fileName = getFileName(entry.rel_path);
-                  const ext = getExtension(entry.rel_path).toUpperCase();
-                  const statusBadge = reviewStatusBadge(entry.review_status);
-                  const cardImgSrc =
-                    useHighResGridImg && entry.preview_key
-                      ? previewUrl(entry.preview_key)
-                      : useHighResGridImg &&
-                          entry.asset_kind === "image" &&
-                          entry.storage_state !== "metadata_only" &&
-                          entry.size <= 4 * 1024 * 1024
-                        ? blobUrl(entry.sha256, entry.rel_path)
-                        : entry.thumb_key
-                          ? thumbUrl(entry.thumb_key)
-                          : null;
+              <div style={{ height: `${totalGridHeight}px` }} className="relative">
+                <div
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    transform: `translateY(${startGridRow * gridRowStride}px)`,
+                    gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
+                    gap: `${gridGapPx}px`,
+                  }}
+                  className="grid content-start"
+                >
+                  {virtualGridItems.map((entry) => {
+                    const selected = activeEntry?.rel_path === entry.rel_path;
+                    const checked = checkedSet.has(entry.rel_path);
+                    const fileName = getFileName(entry.rel_path);
+                    const ext = getExtension(entry.rel_path).toUpperCase();
+                    const statusBadge = reviewStatusBadge(entry.review_status);
+                    const pixels = entry.meta.image
+                      ? entry.meta.image.width * entry.meta.image.height
+                      : 0;
+                    const cardImgSrc =
+                      useHighResGridImg && entry.preview_key
+                        ? previewUrl(entry.preview_key)
+                        : useHighResGridImg &&
+                            entry.asset_kind === "image" &&
+                            entry.storage_state !== "metadata_only" &&
+                            pixels > 0 &&
+                            pixels <= 1_048_576 &&
+                            entry.size <= 2 * 1024 * 1024
+                          ? blobUrl(entry.sha256, entry.rel_path)
+                          : entry.thumb_key
+                            ? thumbUrl(entry.thumb_key)
+                            : null;
 
-                  return (
-                    <div
-                      key={entry.rel_path}
-                      onClick={(e) => handleItemClick(e, entry)}
-                      onDoubleClick={() => {
-                        setSelectedEntryPath(entry.rel_path);
-                        if (
-                          entry.preview_key ||
-                          (entry.asset_kind === "image" && entry.storage_state !== "metadata_only")
-                        ) {
-                          setLightboxOpen(true);
-                        }
-                      }}
-                      onContextMenu={(e) => handleEntryContextMenu(e, entry)}
-                      className={`group rounded-xl border overflow-hidden cursor-pointer transition ${
-                        selected
-                          ? "bg-bg-elevated border-indigo-500 ring-1 ring-indigo-500/40"
-                          : checked
-                            ? "bg-indigo-950/30 border-indigo-500/60"
-                            : "bg-bg-surface/70 border-border-subtle hover:border-border-strong"
-                      }`}
-                    >
+                    return (
                       <div
-                        style={{ height: `${cardThumbHeightPx}px` }}
-                        className={`${canvasBgClass(
-                          gridBg,
-                        )} flex items-center justify-center p-2 relative`}
+                        key={entry.rel_path}
+                        style={{ height: `${cardTotalHeightPx}px` }}
+                        onClick={(e) => handleItemClick(e, entry)}
+                        onDoubleClick={() => {
+                          setSelectedEntryPath(entry.rel_path);
+                          if (
+                            entry.preview_key ||
+                            (entry.asset_kind === "image" && entry.storage_state !== "metadata_only")
+                          ) {
+                            setLightboxOpen(true);
+                          }
+                        }}
+                        onContextMenu={(e) => handleEntryContextMenu(e, entry)}
+                        className={`group rounded-xl border overflow-hidden cursor-pointer transition flex flex-col ${
+                          selected
+                            ? "bg-bg-elevated border-indigo-500 ring-1 ring-indigo-500/40"
+                            : checked
+                              ? "bg-indigo-950/30 border-indigo-500/60"
+                              : "bg-bg-surface/70 border-border-subtle hover:border-border-strong"
+                        }`}
                       >
-                        {/* Selection checkbox */}
                         <div
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleCheck(entry.rel_path, e.shiftKey);
-                          }}
-                          className={`absolute top-1.5 left-1.5 z-10 transition ${
-                            checked ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                          style={{ height: `${cardThumbHeightPx}px` }}
+                          className={`${canvasBgClass(
+                            gridBg,
+                          )} shrink-0 flex items-center justify-center p-2 relative`}
+                        >
+                          {/* Selection checkbox */}
+                          <div
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleCheck(entry.rel_path, e.shiftKey);
+                            }}
+                            className={`absolute top-1.5 left-1.5 z-10 transition ${
+                              checked ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {}}
+                              className="w-3.5 h-3.5 accent-indigo-500 cursor-pointer shadow"
+                            />
+                          </div>
+
+                          {/* Top-right badges: lint + metadata_only + review status dot */}
+                          <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                            {entry.lint_warnings.length > 0 && (
+                              <span
+                                title={`${entry.lint_warnings.length} 项体检告警`}
+                                className="px-1 py-0.5 rounded bg-amber-500/90 text-slate-950 text-[9px] font-bold flex items-center gap-0.5"
+                              >
+                                <ShieldAlert className="w-2.5 h-2.5" />
+                                {entry.lint_warnings.length}
+                              </span>
+                            )}
+                            {entry.storage_state === "metadata_only" && (
+                              <span className="px-1.5 py-0.5 rounded bg-violet-600/85 text-white text-[9px]">
+                                仅元数据
+                              </span>
+                            )}
+                            {statusBadge && (
+                              <span
+                                title={`审核状态：${statusBadge.label}`}
+                                className={`w-2.5 h-2.5 rounded-full ring-2 ring-black/50 ${statusBadge.dotClass}`}
+                              />
+                            )}
+                          </div>
+
+                          {/* Bottom-left format tag */}
+                          {isPsdAsset(entry) ? (
+                            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-sky-600/90 text-white text-[9px] font-bold">
+                              PSD
+                            </span>
+                          ) : isFontAsset(entry.rel_path) ? (
+                            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-indigo-600/90 text-white text-[9px] font-bold">
+                              {ext || "FONT"}
+                            </span>
+                          ) : isSpineAsset(entry) ? (
+                            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-fuchsia-600/90 text-white text-[9px] font-bold">
+                              SPINE
+                            </span>
+                          ) : null}
+
+                          {/* Thumbnail / Type icon */}
+                          {cardImgSrc ? (
+                            <img
+                              src={cardImgSrc}
+                              alt={fileName}
+                              loading="lazy"
+                              decoding="async"
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          ) : isFontAsset(entry.rel_path) ? (
+                            <div className="flex flex-col items-center gap-1 text-indigo-300/80">
+                              <Type className="w-7 h-7" />
+                              <span className="text-[10px] font-mono">Aa 字体</span>
+                            </div>
+                          ) : isTextPreviewable(entry) ? (
+                            <div className="flex flex-col items-center gap-1 text-sky-300/80">
+                              <FileCode2 className="w-7 h-7" />
+                              <span className="text-[10px] font-mono">.{ext.toLowerCase()}</span>
+                            </div>
+                          ) : entry.asset_kind === "image" ? (
+                            <FileImage className="w-7 h-7 text-text-muted" />
+                          ) : (
+                            <div className="flex flex-col items-center gap-1 text-text-muted">
+                              <FileQuestion className="w-7 h-7" />
+                              {ext && <span className="text-[9.5px] font-mono">.{ext.toLowerCase()}</span>}
+                            </div>
+                          )}
+                        </div>
+
+                        <div
+                          className={`flex-1 flex flex-col justify-center overflow-hidden ${
+                            isCompactCard ? "px-1.5 py-0.5" : "px-2 py-1"
                           }`}
                         >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => {}}
-                            className="w-3.5 h-3.5 accent-indigo-500 cursor-pointer shadow"
-                          />
-                        </div>
-
-                        {/* Top-right badges: lint + metadata_only + review status dot */}
-                        <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
-                          {entry.lint_warnings.length > 0 && (
-                            <span
-                              title={`${entry.lint_warnings.length} 项体检告警`}
-                              className="px-1 py-0.5 rounded bg-amber-500/90 text-slate-950 text-[9px] font-bold flex items-center gap-0.5"
-                            >
-                              <ShieldAlert className="w-2.5 h-2.5" />
-                              {entry.lint_warnings.length}
-                            </span>
-                          )}
-                          {entry.storage_state === "metadata_only" && (
-                            <span className="px-1.5 py-0.5 rounded bg-violet-600/85 text-white text-[9px]">
-                              仅元数据
-                            </span>
-                          )}
-                          {statusBadge && (
-                            <span
-                              title={`审核状态：${statusBadge.label}`}
-                              className={`w-2.5 h-2.5 rounded-full ring-2 ring-black/50 ${statusBadge.dotClass}`}
-                            />
+                          <div
+                            className={`${
+                              isCompactCard ? "text-[10px]" : "text-[11px]"
+                            } font-medium text-text-primary truncate`}
+                            title={entry.rel_path}
+                          >
+                            {fileName}
+                          </div>
+                          {!isCompactCard && (
+                            <div className="mt-0.5 flex items-center justify-between text-[10px] text-text-muted font-mono">
+                              <span className="truncate">
+                                {entry.meta.image
+                                  ? `${entry.meta.image.width}×${entry.meta.image.height}`
+                                  : ext || entry.asset_kind}
+                              </span>
+                              <span className="shrink-0 ml-1">{formatBytes(entry.size)}</span>
+                            </div>
                           )}
                         </div>
-
-                        {/* Bottom-left format tag */}
-                        {isPsdAsset(entry) ? (
-                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-sky-600/90 text-white text-[9px] font-bold">
-                            PSD
-                          </span>
-                        ) : isFontAsset(entry.rel_path) ? (
-                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-indigo-600/90 text-white text-[9px] font-bold">
-                            {ext || "FONT"}
-                          </span>
-                        ) : isSpineAsset(entry) ? (
-                          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-fuchsia-600/90 text-white text-[9px] font-bold">
-                            SPINE
-                          </span>
-                        ) : null}
-
-                        {/* Thumbnail / Type icon */}
-                        {cardImgSrc ? (
-                          <img
-                            src={cardImgSrc}
-                            alt={fileName}
-                            loading="lazy"
-                            className="max-w-full max-h-full object-contain"
-                          />
-                        ) : isFontAsset(entry.rel_path) ? (
-                          <div className="flex flex-col items-center gap-1 text-indigo-300/80">
-                            <Type className="w-7 h-7" />
-                            <span className="text-[10px] font-mono">Aa 字体</span>
-                          </div>
-                        ) : isTextPreviewable(entry) ? (
-                          <div className="flex flex-col items-center gap-1 text-sky-300/80">
-                            <FileCode2 className="w-7 h-7" />
-                            <span className="text-[10px] font-mono">.{ext.toLowerCase()}</span>
-                          </div>
-                        ) : entry.asset_kind === "image" ? (
-                          <FileImage className="w-7 h-7 text-text-muted" />
-                        ) : (
-                          <div className="flex flex-col items-center gap-1 text-text-muted">
-                            <FileQuestion className="w-7 h-7" />
-                            {ext && <span className="text-[9.5px] font-mono">.{ext.toLowerCase()}</span>}
-                          </div>
-                        )}
                       </div>
-
-                      <div className={isCompactCard ? "px-1.5 py-1" : "px-2 py-1.5"}>
-                        <div
-                          className={`${
-                            isCompactCard ? "text-[10px]" : "text-[11px]"
-                          } font-medium text-text-primary truncate`}
-                          title={entry.rel_path}
-                        >
-                          {fileName}
-                        </div>
-                        {!isCompactCard && (
-                          <div className="mt-0.5 flex items-center justify-between text-[10px] text-text-muted font-mono">
-                            <span className="truncate">
-                              {entry.meta.image
-                                ? `${entry.meta.image.width}×${entry.meta.image.height}`
-                                : ext || entry.asset_kind}
-                            </span>
-                            <span className="shrink-0 ml-1">{formatBytes(entry.size)}</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {visibleLimit < filtered.length && (
-                <div ref={loadMoreRef} className="py-5 flex items-center justify-center gap-3 text-xs text-text-muted">
-                  <span>
-                    已加载 {visibleItems.length} / {filtered.length} 项
-                  </span>
-                  <button
-                    onClick={() => setVisibleLimit(filtered.length)}
-                    className="px-2.5 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary cursor-pointer"
-                  >
-                    一次加载全部
-                  </button>
+                    );
+                  })}
                 </div>
-              )}
+              </div>
             </div>
           ) : (
-            /* Detail List / Table View */
+            /* Virtualized Detail List / Table View */
             <div className="min-w-full">
-              <div className="sticky top-0 z-10 grid grid-cols-[28px_38px_minmax(180px,1.5fr)_105px_80px_84px_56px_120px] items-center gap-2 px-3 py-1.5 bg-bg-surface border-b border-border-subtle text-[10.5px] font-medium text-text-muted">
+              <div className="sticky top-0 z-10 h-7 grid grid-cols-[28px_38px_minmax(180px,1.5fr)_105px_80px_84px_56px_120px] items-center gap-2 px-3 bg-bg-surface border-b border-border-subtle text-[10.5px] font-medium text-text-muted">
                 <span />
                 <span>预览</span>
                 <span>文件名 / 目录</span>
@@ -1451,141 +1501,140 @@ export const AssetBrowserPane: React.FC = () => {
                 <span className="text-right">修改时间</span>
               </div>
 
-              <div className="divide-y divide-border-subtle/50">
-                {visibleItems.map((entry) => {
-                  const selected = activeEntry?.rel_path === entry.rel_path;
-                  const checked = checkedSet.has(entry.rel_path);
-                  const fileName = getFileName(entry.rel_path);
-                  const dirPath = getDirPath(entry.rel_path);
-                  const ext = getExtension(entry.rel_path).toUpperCase();
-                  const statusBadge = reviewStatusBadge(entry.review_status);
+              <div style={{ height: `${totalListHeight}px` }} className="relative">
+                <div
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    transform: `translateY(${startListRow * LIST_ROW_HEIGHT}px)`,
+                  }}
+                  className="divide-y divide-border-subtle/50"
+                >
+                  {virtualListItems.map((entry) => {
+                    const selected = activeEntry?.rel_path === entry.rel_path;
+                    const checked = checkedSet.has(entry.rel_path);
+                    const fileName = getFileName(entry.rel_path);
+                    const dirPath = getDirPath(entry.rel_path);
+                    const ext = getExtension(entry.rel_path).toUpperCase();
+                    const statusBadge = reviewStatusBadge(entry.review_status);
 
-                  return (
-                    <div
-                      key={entry.rel_path}
-                      onClick={(e) => handleItemClick(e, entry)}
-                      onDoubleClick={() => {
-                        setSelectedEntryPath(entry.rel_path);
-                        if (
-                          entry.preview_key ||
-                          (entry.asset_kind === "image" && entry.storage_state !== "metadata_only")
-                        ) {
-                          setLightboxOpen(true);
-                        }
-                      }}
-                      onContextMenu={(e) => handleEntryContextMenu(e, entry)}
-                      className={`grid grid-cols-[28px_38px_minmax(180px,1.5fr)_105px_80px_84px_56px_120px] items-center gap-2 px-3 py-1.5 text-xs cursor-pointer transition ${
-                        selected
-                          ? "bg-indigo-600/18"
-                          : checked
-                            ? "bg-indigo-950/30"
-                            : "hover:bg-bg-hover/60"
-                      }`}
-                    >
+                    return (
                       <div
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleCheck(entry.rel_path, e.shiftKey);
+                        key={entry.rel_path}
+                        style={{ height: `${LIST_ROW_HEIGHT}px` }}
+                        onClick={(e) => handleItemClick(e, entry)}
+                        onDoubleClick={() => {
+                          setSelectedEntryPath(entry.rel_path);
+                          if (
+                            entry.preview_key ||
+                            (entry.asset_kind === "image" && entry.storage_state !== "metadata_only")
+                          ) {
+                            setLightboxOpen(true);
+                          }
                         }}
-                        className="flex items-center justify-center"
+                        onContextMenu={(e) => handleEntryContextMenu(e, entry)}
+                        className={`grid grid-cols-[28px_38px_minmax(180px,1.5fr)_105px_80px_84px_56px_120px] items-center gap-2 px-3 text-xs cursor-pointer transition ${
+                          selected
+                            ? "bg-indigo-600/18"
+                            : checked
+                              ? "bg-indigo-950/30"
+                              : "hover:bg-bg-hover/60"
+                        }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => {}}
-                          className="accent-indigo-500 cursor-pointer"
-                        />
-                      </div>
-
-                      <div
-                        className={`w-8 h-8 rounded border border-border-subtle ${canvasBgClass(
-                          gridBg,
-                        )} flex items-center justify-center overflow-hidden shrink-0`}
-                      >
-                        {entry.thumb_key ? (
-                          <img
-                            src={thumbUrl(entry.thumb_key)}
-                            alt={fileName}
-                            loading="lazy"
-                            className="max-w-full max-h-full object-contain"
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleCheck(entry.rel_path, e.shiftKey);
+                          }}
+                          className="flex items-center justify-center"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {}}
+                            className="accent-indigo-500 cursor-pointer"
                           />
-                        ) : isFontAsset(entry.rel_path) ? (
-                          <Type className="w-4 h-4 text-indigo-300" />
-                        ) : isTextPreviewable(entry) ? (
-                          <FileCode2 className="w-4 h-4 text-sky-300" />
-                        ) : (
-                          <FileQuestion className="w-4 h-4 text-text-muted" />
-                        )}
-                      </div>
+                        </div>
 
-                      <div className="min-w-0">
-                        <div className="text-[11.5px] font-medium text-text-primary truncate flex items-center gap-1.5">
-                          <span className="truncate">{fileName}</span>
-                          {entry.storage_state === "metadata_only" && (
-                            <span className="shrink-0 px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 text-[9px]">
-                              仅元数据
-                            </span>
+                        <div
+                          className={`w-8 h-8 rounded border border-border-subtle ${canvasBgClass(
+                            gridBg,
+                          )} flex items-center justify-center overflow-hidden shrink-0`}
+                        >
+                          {entry.thumb_key ? (
+                            <img
+                              src={thumbUrl(entry.thumb_key)}
+                              alt={fileName}
+                              loading="lazy"
+                              decoding="async"
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          ) : isFontAsset(entry.rel_path) ? (
+                            <Type className="w-4 h-4 text-indigo-300" />
+                          ) : isTextPreviewable(entry) ? (
+                            <FileCode2 className="w-4 h-4 text-sky-300" />
+                          ) : (
+                            <FileQuestion className="w-4 h-4 text-text-muted" />
                           )}
                         </div>
-                        <div className="text-[10px] font-mono text-text-muted truncate">
-                          {dirPath || "/"}
+
+                        <div className="min-w-0">
+                          <div className="text-[11.5px] font-medium text-text-primary truncate flex items-center gap-1.5">
+                            <span className="truncate">{fileName}</span>
+                            {entry.storage_state === "metadata_only" && (
+                              <span className="shrink-0 px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 text-[9px]">
+                                仅元数据
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] font-mono text-text-muted truncate">
+                            {dirPath || "/"}
+                          </div>
+                        </div>
+
+                        <div className="text-[11px] font-mono text-text-secondary truncate">
+                          {entry.meta.image
+                            ? `${entry.meta.image.width}×${entry.meta.image.height}`
+                            : ext || entry.asset_kind}
+                        </div>
+
+                        <div className="text-[11px] font-mono text-text-secondary text-right">
+                          {formatBytes(entry.size)}
+                        </div>
+
+                        <div className="flex items-center justify-center">
+                          {statusBadge ? (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full border text-[10px] ${statusBadge.className}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-text-muted">—</span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-center">
+                          {entry.lint_warnings.length > 0 ? (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono">
+                              <ShieldAlert className="w-2.5 h-2.5" />
+                              {entry.lint_warnings.length}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-emerald-400/70">OK</span>
+                          )}
+                        </div>
+
+                        <div className="text-[10.5px] font-mono text-text-muted text-right">
+                          {formatDateTime(entry.source_mtime_ms)}
                         </div>
                       </div>
-
-                      <div className="text-[11px] font-mono text-text-secondary truncate">
-                        {entry.meta.image
-                          ? `${entry.meta.image.width}×${entry.meta.image.height}`
-                          : ext || entry.asset_kind}
-                      </div>
-
-                      <div className="text-[11px] font-mono text-text-secondary text-right">
-                        {formatBytes(entry.size)}
-                      </div>
-
-                      <div className="flex items-center justify-center">
-                        {statusBadge ? (
-                          <span
-                            className={`px-1.5 py-0.5 rounded-full border text-[10px] ${statusBadge.className}`}
-                          >
-                            {statusBadge.label}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-text-muted">—</span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center justify-center">
-                        {entry.lint_warnings.length > 0 ? (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono">
-                            <ShieldAlert className="w-2.5 h-2.5" />
-                            {entry.lint_warnings.length}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-emerald-400/70">OK</span>
-                        )}
-                      </div>
-
-                      <div className="text-[10.5px] font-mono text-text-muted text-right">
-                        {formatDateTime(entry.source_mtime_ms)}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {visibleLimit < filtered.length && (
-                <div ref={loadMoreRef} className="py-5 flex items-center justify-center gap-3 text-xs text-text-muted">
-                  <span>
-                    已加载 {visibleItems.length} / {filtered.length} 项
-                  </span>
-                  <button
-                    onClick={() => setVisibleLimit(filtered.length)}
-                    className="px-2.5 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary cursor-pointer"
-                  >
-                    一次加载全部
-                  </button>
+                    );
+                  })}
                 </div>
-              )}
+              </div>
             </div>
           )}
         </div>

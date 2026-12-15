@@ -173,6 +173,7 @@ export const LintCenterPane: React.FC = () => {
               <div
                 key={entry.rel_path}
                 onContextMenu={(e) => handleCardContextMenu(e, entry)}
+                style={{ contentVisibility: "auto", containIntrinsicSize: "96px" }}
                 className="bg-bg-surface border border-border-subtle hover:border-border-strong rounded-xl p-3 flex gap-3 transition"
               >
                 <div className="w-16 h-16 rounded-lg checkerboard-bg border border-border-subtle shrink-0 flex items-center justify-center overflow-hidden">
@@ -180,6 +181,8 @@ export const LintCenterPane: React.FC = () => {
                     <img
                       src={thumbUrl(entry.thumb_key)}
                       alt={entry.rel_path}
+                      loading="lazy"
+                      decoding="async"
                       className="max-w-full max-h-full object-contain"
                     />
                   )}

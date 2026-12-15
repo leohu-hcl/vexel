@@ -346,6 +346,10 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
       .getAssetHistory(activeProject.id, entry.rel_path)
       .then((pts) => {
         if (cancelled) return;
+        if (historyCache.size >= 80) {
+          const oldestKey = historyCache.keys().next().value;
+          if (oldestKey) historyCache.delete(oldestKey);
+        }
         historyCache.set(cacheKey, pts);
         setHistory(pts);
       })
