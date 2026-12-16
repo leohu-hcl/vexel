@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Bot,
   CheckCircle2,
@@ -89,6 +89,7 @@ export const SettingsModal: React.FC = () => {
   const [detecting, setDetecting] = useState(false);
   const [modelOptions, setModelOptions] = useState<AgentModelOption[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
+  const modelReqRef = useRef(0);
   const [testing, setTesting] = useState(false);
   const [testRes, setTestRes] = useState<AgentTestResult | null>(null);
 
@@ -143,22 +144,31 @@ export const SettingsModal: React.FC = () => {
     customPath?: string,
     forceRefresh = false,
   ) => {
+    const reqId = ++modelReqRef.current;
     const cacheKey = `${tool}::${(customPath ?? "").trim()}`;
     if (!forceRefresh && cachedModelsByKey[cacheKey]?.length) {
       setModelOptions(cachedModelsByKey[cacheKey]);
+      setLoadingModels(false);
       return;
     }
+    setModelOptions([]);
     setLoadingModels(true);
     try {
       const opts = await api.fetchAgentModels(tool, customPath || null);
+      if (modelReqRef.current !== reqId) return;
       if (opts.length > 0) {
         cachedModelsByKey[cacheKey] = opts;
+      } else {
+        delete cachedModelsByKey[cacheKey];
       }
       setModelOptions(opts);
     } catch {
+      if (modelReqRef.current !== reqId) return;
       setModelOptions([]);
     } finally {
-      setLoadingModels(false);
+      if (modelReqRef.current === reqId) {
+        setLoadingModels(false);
+      }
     }
   };
 
@@ -491,7 +501,7 @@ export const SettingsModal: React.FC = () => {
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[11px] text-text-secondary hover:text-text-primary cursor-pointer"
                     >
                       <RefreshCw className={`w-3 h-3 ${loadingModels ? "animate-spin" : ""}`} />
-                      {activeStatus?.supports_model_list ? "实时拉取模型列表" : "加载常用模型"}
+                      刷新模型列表
                     </button>
                     <button
                       onClick={handleTestAgent}
@@ -511,13 +521,13 @@ export const SettingsModal: React.FC = () => {
                 {/* Model Input + Quick Select */}
                 <div className="space-y-2">
                   <label className="block text-text-secondary">
-                    模型 ID（留空则使用该工具的默认模型，也可直接输入或点击下方预设）
+                    模型 ID（留空则使用该工具默认模型，可直接输入或从该工具配置列表快选）
                   </label>
                   <div className="flex gap-2">
                     <input
                       value={activeProfile.model}
                       onChange={(e) => updateActiveProfile({ model: e.target.value })}
-                      placeholder="留空 = 默认模型，例如 gemini-4-neon-medium / sonnet / gpt-5.4"
+                      placeholder="留空 = 使用该工具默认模型"
                       className="flex-1 bg-bg-surface border border-border-subtle rounded-lg px-3 py-1.5 font-mono text-text-primary focus:outline-none focus:border-indigo-500"
                     />
                     {modelOptions.length > 0 && (
@@ -528,9 +538,9 @@ export const SettingsModal: React.FC = () => {
                             : ""
                         }
                         onChange={(e) => updateActiveProfile({ model: e.target.value })}
-                        className="bg-bg-surface border border-border-subtle rounded-lg px-2.5 py-1.5 text-text-secondary max-w-[240px] cursor-pointer"
+                        className="bg-bg-surface border border-border-subtle rounded-lg px-2.5 py-1.5 text-text-secondary max-w-[260px] cursor-pointer"
                       >
-                        <option value="">-- 从列表快选模型 --</option>
+                        <option value="">-- 从工具配置列表快选 ({modelOptions.length}) --</option>
                         {modelOptions.map((m) => (
                           <option key={m.id} value={m.id}>
                             {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
@@ -539,6 +549,11 @@ export const SettingsModal: React.FC = () => {
                       </select>
                     )}
                   </div>
+                  {!loadingModels && modelOptions.length === 0 && (
+                    <div className="text-[10.5px] text-text-muted">
+                      未从当前工具的本地配置或 CLI 读取到可用模型，可留空使用默认模型或直接手动填写模型 ID。
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">

@@ -83,10 +83,29 @@ pub fn start_background_services(app: AppHandle) {
     });
 }
 
-pub async fn trigger_immediate_poll_all(app: &AppHandle) {
+#[derive(Debug, Clone, Serialize)]
+pub struct PollAllSummary {
+    pub checked: usize,
+    pub changed_projects: usize,
+    pub total_changes: usize,
+    pub failed: usize,
+    pub message: String,
+}
+
+pub async fn trigger_immediate_poll_all(app: &AppHandle) -> PollAllSummary {
     let mut dummy_poll = HashMap::new();
     let mut dummy_sig = HashMap::new();
-    run_scheduled_poll_cycle(app, &mut dummy_poll, &mut dummy_sig, true).await;
+    let summary = run_scheduled_poll_cycle(app, &mut dummy_poll, &mut dummy_sig, true).await;
+    let _ = app.emit("vault:poll-all-finished", &summary);
+    if summary.changed_projects == 0 {
+        let _ = app
+            .notification()
+            .builder()
+            .title("ArtVault — 巡检完成")
+            .body(&summary.message)
+            .show();
+    }
+    summary
 }
 
 async fn run_scheduled_poll_cycle(
@@ -94,13 +113,19 @@ async fn run_scheduled_poll_cycle(
     last_poll: &mut HashMap<String, Instant>,
     last_alert_sig: &mut HashMap<String, String>,
     force_all: bool,
-) {
+) -> PollAllSummary {
     let root = {
         let state = app.state::<AppState>();
         state.vault_root.read().ok().and_then(|g| g.clone())
     };
     let Some(root) = root else {
-        return;
+        return PollAllSummary {
+            checked: 0,
+            changed_projects: 0,
+            total_changes: 0,
+            failed: 0,
+            message: "尚未初始化本地仓库".into(),
+        };
     };
 
     let root_for_list = root.clone();
@@ -112,6 +137,11 @@ async fn run_scheduled_poll_cycle(
     })
     .await
     .unwrap_or_default();
+
+    let mut checked = 0usize;
+    let mut changed_projects = 0usize;
+    let mut total_changes = 0usize;
+    let mut failed = 0usize;
 
     for proj in projects {
         let mode = proj.config.scan_trigger_mode;
@@ -127,6 +157,7 @@ async fn run_scheduled_poll_cycle(
             }
         }
         last_poll.insert(proj.id.clone(), Instant::now());
+        checked += 1;
 
         let r_clone = root.clone();
         let pid = proj.id.clone();
@@ -142,42 +173,49 @@ async fn run_scheduled_poll_cycle(
                 .ok()
                 .flatten();
 
-                if let Some(p) = preview {
-                    if p.has_changes {
-                        let sig = format!(
-                            "{}:{}:{}:{}:{}",
-                            p.added, p.modified, p.deleted, p.renamed, p.estimated_ingest_bytes
-                        );
-                        let changed = force_all
-                            || last_alert_sig.get(&proj.id).map(|s| s != &sig).unwrap_or(true);
-                        if changed {
-                            last_alert_sig.insert(proj.id.clone(), sig);
-                            let notice = NasChangeNotice {
-                                project_id: proj.id.clone(),
-                                project_name: pname.clone(),
-                                added: p.added,
-                                modified: p.modified,
-                                deleted: p.deleted,
-                                renamed: p.renamed,
-                                total: p.items.len(),
-                            };
-                            let _ = app.emit("vault:nas-changes-detected", &notice);
-                            let _ = app
-                                .notification()
-                                .builder()
-                                .title(format!("ArtVault — {} 发现 NAS 资源更新", pname))
-                                .body(format!(
-                                    "共 {} 项变更（新增 {} / 修改 {} / 重命名 {} / 删除 {}），点击打开确认入库。",
-                                    notice.total,
-                                    notice.added,
-                                    notice.modified,
-                                    notice.renamed,
-                                    notice.deleted
-                                ))
-                                .show();
+                match preview {
+                    Some(p) => {
+                        if p.has_changes {
+                            changed_projects += 1;
+                            total_changes += p.items.len();
+                            let sig = format!(
+                                "{}:{}:{}:{}:{}",
+                                p.added, p.modified, p.deleted, p.renamed, p.estimated_ingest_bytes
+                            );
+                            let changed = force_all
+                                || last_alert_sig.get(&proj.id).map(|s| s != &sig).unwrap_or(true);
+                            if changed {
+                                last_alert_sig.insert(proj.id.clone(), sig);
+                                let notice = NasChangeNotice {
+                                    project_id: proj.id.clone(),
+                                    project_name: pname.clone(),
+                                    added: p.added,
+                                    modified: p.modified,
+                                    deleted: p.deleted,
+                                    renamed: p.renamed,
+                                    total: p.items.len(),
+                                };
+                                let _ = app.emit("vault:nas-changes-detected", &notice);
+                                let _ = app
+                                    .notification()
+                                    .builder()
+                                    .title(format!("ArtVault — {} 发现 NAS 资源更新", pname))
+                                    .body(format!(
+                                        "共 {} 项变更（新增 {} / 修改 {} / 重命名 {} / 删除 {}），点击打开确认入库。",
+                                        notice.total,
+                                        notice.added,
+                                        notice.modified,
+                                        notice.renamed,
+                                        notice.deleted
+                                    ))
+                                    .show();
+                            }
+                        } else {
+                            last_alert_sig.remove(&proj.id);
                         }
-                    } else {
-                        last_alert_sig.remove(&proj.id);
+                    }
+                    None => {
+                        failed += 1;
                     }
                 }
             }
@@ -187,34 +225,65 @@ async fn run_scheduled_poll_cycle(
                     engine
                         .ingest(&pid, "auto_ingest", "定时自动入库", &["auto".into()], false, false)
                         .ok()
-                        .flatten()
                 })
                 .await
                 .ok()
                 .flatten();
 
-                if let Some(r) = rev {
-                    let notice = AutoIngestNotice {
-                        project_id: proj.id.clone(),
-                        project_name: pname.clone(),
-                        seq_no: r.seq_no,
-                        added: r.stats.added,
-                        modified: r.stats.modified,
-                        deleted: r.stats.deleted,
-                        renamed: r.stats.renamed,
-                    };
-                    let _ = app.emit("vault:auto-ingested", &notice);
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title(format!("ArtVault — {} 已自动入库 r{:03}", pname, r.seq_no))
-                        .body(format!(
-                            "新增 {} / 修改 {} / 重命名 {} / 删除 {}",
-                            r.stats.added, r.stats.modified, r.stats.renamed, r.stats.deleted
-                        ))
-                        .show();
+                match rev {
+                    Some(Some(r)) => {
+                        changed_projects += 1;
+                        total_changes += r.stats.added + r.stats.modified + r.stats.deleted + r.stats.renamed;
+                        let notice = AutoIngestNotice {
+                            project_id: proj.id.clone(),
+                            project_name: pname.clone(),
+                            seq_no: r.seq_no,
+                            added: r.stats.added,
+                            modified: r.stats.modified,
+                            deleted: r.stats.deleted,
+                            renamed: r.stats.renamed,
+                        };
+                        let _ = app.emit("vault:auto-ingested", &notice);
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title(format!("ArtVault — {} 已自动入库 r{:03}", pname, r.seq_no))
+                            .body(format!(
+                                "新增 {} / 修改 {} / 重命名 {} / 删除 {}",
+                                r.stats.added, r.stats.modified, r.stats.renamed, r.stats.deleted
+                            ))
+                            .show();
+                    }
+                    Some(None) => {}
+                    None => {
+                        failed += 1;
+                    }
                 }
             }
         }
+    }
+
+    let message = if checked == 0 {
+        "当前暂无监听项目".to_string()
+    } else if changed_projects > 0 {
+        format!(
+            "已巡检 {} 个项目，{} 个项目共发现 {} 项更新",
+            checked, changed_projects, total_changes
+        )
+    } else if failed > 0 {
+        format!(
+            "已巡检 {} 个项目（{} 个源目录离线或不可访问），暂无可用更新",
+            checked, failed
+        )
+    } else {
+        format!("已巡检 {} 个项目，NAS 暂无资源更新", checked)
+    };
+
+    PollAllSummary {
+        checked,
+        changed_projects,
+        total_changes,
+        failed,
+        message,
     }
 }

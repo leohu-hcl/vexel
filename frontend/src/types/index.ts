@@ -93,10 +93,59 @@ export interface AgentBatchSummary {
   errors: string[];
 }
 
+export interface DirectoryAgentReviewRecord {
+  id: number;
+  project_id: string;
+  revision_id: string;
+  dir_path: string;
+  include_subdirs: boolean;
+  tool: string;
+  model: string;
+  overall_verdict: AgentVerdict;
+  overall_risk: AgentRiskLevel;
+  summary: string;
+  missing_assets: string[];
+  consistency_issues: string[];
+  recommendations: string[];
+  art_feedback: string;
+  extra_instruction: string;
+  item_count: number;
+  reviewed_count: number;
+  skipped_count: number;
+  failed_count: number;
+  duration_ms: number;
+  created_at: number;
+}
+
+export interface DirectoryReviewRequest {
+  project_id: string;
+  revision_selector: string;
+  dir_path: string;
+  include_subdirs: boolean;
+  exclude_noise: boolean;
+  skip_already_reviewed: boolean;
+  extra_instruction: string;
+  override_tool?: AgentToolKind | null;
+  override_model?: string | null;
+}
+
+export interface DirectoryReviewRunResult {
+  record: DirectoryAgentReviewRecord | null;
+  dir_path: string;
+  total_in_dir: number;
+  reviewed: number;
+  skipped: number;
+  succeeded: number;
+  failed: number;
+  cancelled: boolean;
+  errors: string[];
+}
+
 export interface LintRulesConfig {
   check_dimension_change: boolean;
   check_even_dimensions: boolean;
   check_multiple_of_4: boolean;
+  skip_lint_globs: string[];
   align_exempt_globs: string[];
   check_max_resolution: boolean;
   max_resolution_px: number;

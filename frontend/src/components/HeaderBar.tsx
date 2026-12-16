@@ -1,7 +1,6 @@
 import React from "react";
 import {
   ArrowRight,
-  Bot,
   ChevronDown,
   FileBarChart2,
   FolderPlus,
@@ -16,6 +15,7 @@ import {
 } from "lucide-react";
 import { formatRevSeq } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
+import { AgentQuickSwitcher } from "./AgentQuickSwitcher";
 
 export const HeaderBar: React.FC = () => {
   const {
@@ -26,7 +26,6 @@ export const HeaderBar: React.FC = () => {
     fromSelector,
     toSelector,
     nasNotices,
-    globalConfig,
     selectProject,
     checkActiveSource,
     setCompareRange,
@@ -80,10 +79,20 @@ export const HeaderBar: React.FC = () => {
             <ChevronDown className="w-3.5 h-3.5 text-text-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
 
+          {activeProject && (
+            <button
+              onClick={() => setProjectModalMode("edit")}
+              title="当前项目配置（NAS 源目录 / 扫描模式 / 忽略规则 / 大文件策略 / 切图体检）"
+              className="p-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary transition cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           <button
             onClick={() => setProjectModalMode("create")}
-            title="新建监听项目"
-            className="p-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary transition"
+            title="新建 NAS 监听项目"
+            className="p-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary transition cursor-pointer"
           >
             <FolderPlus className="w-3.5 h-3.5" />
           </button>
@@ -210,30 +219,13 @@ export const HeaderBar: React.FC = () => {
           </button>
         )}
 
-        {activeProject && (
-          <button
-            onClick={() => setProjectModalMode("edit")}
-            title="当前项目配置（扫描模式 / 忽略规则 / 大文件策略 / 切图体检）"
-            className="p-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary transition cursor-pointer"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
-        )}
+        <div className="h-5 w-px bg-border-subtle mx-0.5" />
 
-        <button
-          onClick={() => setSettingsModalOpen(true, "agent")}
-          title={`配置 AI Agent 审核工具与模型（当前：${globalConfig?.agent_review?.active_tool ?? "agy"}）`}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-violet-600/15 hover:bg-violet-600/25 border border-violet-500/35 text-xs font-medium text-violet-300 transition cursor-pointer"
-        >
-          <Bot className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline font-mono">
-            {globalConfig?.agent_review?.active_tool ?? "agy"}
-          </span>
-        </button>
+        <AgentQuickSwitcher />
 
         <button
           onClick={() => setSettingsModalOpen(true, "general")}
-          title="全局设置、存储统计与 Agent CLI 接入"
+          title="全局设置（仓库存储、外观、Agent 审核规范与 CLI 接入）"
           className="p-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary transition cursor-pointer"
         >
           <Settings className="w-4 h-4" />

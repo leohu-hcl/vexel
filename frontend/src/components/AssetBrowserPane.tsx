@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownWideNarrow,
+  Bot,
   CheckCheck,
   CheckCircle2,
   ChevronRight,
+  ClipboardCopy,
   Copy,
   Database,
   Download,
@@ -12,6 +14,7 @@ import {
   FileCode2,
   FileImage,
   FileQuestion,
+  FileText,
   FolderOpen,
   FolderTree,
   LayoutGrid,
@@ -23,6 +26,7 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
+  Square,
   Type,
   X,
   XCircle,
@@ -44,6 +48,7 @@ import type { RevisionEntry, ReviewStatus } from "../types";
 import { AssetFolderTree } from "./AssetFolderTree";
 import { AssetPreviewPanel } from "./AssetPreviewPanel";
 import { buildFullNasPath, copyImageUrlToClipboard, openContextMenu } from "./ContextMenu";
+import { buildArtistFeedbackText } from "./DirectoryReportModal";
 import {
   type BrowserAssetCategory,
   type BrowserSortKey,
@@ -106,12 +111,17 @@ export const AssetBrowserPane: React.FC = () => {
     selectedEntryPath,
     browserLocateRequest,
     globalConfig,
+    agentBatchState,
+    directoryReviews,
     selectBrowserRevision,
     setSelectedEntryPath,
     clearBrowserLocateRequest,
     refreshActiveProject,
     updateEntryReview,
     jumpToDiffAsset,
+    openDirectoryReviewModal,
+    openDirectoryReportModal,
+    cancelAgentBatch,
     showToast,
   } = useVaultStore();
 
@@ -918,9 +928,12 @@ export const AssetBrowserPane: React.FC = () => {
           activeProject={activeProject}
           selectedDir={selectedDir}
           includeSubdirs={includeSubdirs}
+          directoryReviews={directoryReviews}
           onSelectDir={setSelectedDir}
           onToggleIncludeSubdirs={setIncludeSubdirs}
           onExportDir={handleExportDir}
+          onReviewDir={openDirectoryReviewModal}
+          onViewDirReport={openDirectoryReportModal}
           showToast={showToast}
         />
       )}
@@ -1200,6 +1213,16 @@ export const AssetBrowserPane: React.FC = () => {
             )}
 
             <button
+              onClick={() => openDirectoryReviewModal(selectedDir, includeSubdirs)}
+              disabled={Boolean(agentBatchState) || filtered.length === 0}
+              title={`对当前目录「${selectedDir || "全部根目录"}」发起 AI Agent 模块整体验收`}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 disabled:opacity-45 border border-violet-500/40 text-violet-300 text-[11px] font-medium cursor-pointer"
+            >
+              <Bot className="w-3 h-3" />
+              审核此目录
+            </button>
+
+            <button
               onClick={() =>
                 handleExport(
                   hasActiveFilters || hideNoise ? filtered.map((e) => e.rel_path) : null,
@@ -1287,6 +1310,101 @@ export const AssetBrowserPane: React.FC = () => {
             </label>
           </div>
         </div>
+
+        {/* Live Agent Review Progress Strip */}
+        {agentBatchState && (
+          <div className="px-3 py-2 border-b border-violet-500/35 bg-violet-950/35 flex items-center gap-2.5 text-[11px]">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400 shrink-0" />
+            <div className="flex-1 min-w-0">
+              <div className="text-violet-200 font-medium truncate">
+                AI 审核中（第 {agentBatchState.chunkIndex}/{agentBatchState.chunkTotal} 批 · 已完{" "}
+                {agentBatchState.current}/{agentBatchState.total}）：{agentBatchState.relPath}
+              </div>
+              <div className="h-1 mt-1 bg-bg-base rounded-full overflow-hidden">
+                <div
+                  style={{
+                    width: `${Math.round(
+                      (agentBatchState.current / Math.max(1, agentBatchState.total)) * 100,
+                    )}%`,
+                  }}
+                  className="h-full bg-violet-500 transition-all"
+                />
+              </div>
+            </div>
+            <button
+              onClick={() => cancelAgentBatch()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[10.5px] cursor-pointer shrink-0"
+            >
+              <Square className="w-2.5 h-2.5" />
+              停止
+            </button>
+          </div>
+        )}
+
+        {/* Compact Directory AI Review Report Banner for active selectedDir */}
+        {!agentBatchState && directoryReviews[selectedDir] && (() => {
+          const rec = directoryReviews[selectedDir];
+          const isOk = rec.overall_verdict === "approve";
+          return (
+            <div
+              className={`px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                isOk
+                  ? "border-emerald-500/30 bg-emerald-500/8 text-emerald-200"
+                  : "border-amber-500/30 bg-amber-500/8 text-amber-200"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <Bot className={`w-3.5 h-3.5 shrink-0 ${isOk ? "text-emerald-400" : "text-amber-400"}`} />
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-medium shrink-0 ${
+                    isOk
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-amber-500/20 text-amber-300"
+                  }`}
+                >
+                  {isOk ? "目录 AI 通过" : "目录 AI 需复核"}
+                </span>
+                <span className="truncate text-text-primary">{rec.summary}</span>
+                {rec.missing_assets.length > 0 && (
+                  <span className="shrink-0 px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[10px] font-mono">
+                    漏切 {rec.missing_assets.length}
+                  </span>
+                )}
+                {rec.consistency_issues.length > 0 && (
+                  <span className="shrink-0 px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono">
+                    一致性 {rec.consistency_issues.length}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => openDirectoryReportModal(selectedDir)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-primary text-[10.5px] cursor-pointer"
+                >
+                  <FileText className="w-3 h-3 text-indigo-400" />
+                  查看完整报告
+                </button>
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(buildArtistFeedbackText(rec));
+                    showToast("success", "已复制目录整改反馈单，可直接粘贴发给美术");
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary text-[10.5px] cursor-pointer"
+                >
+                  <ClipboardCopy className="w-3 h-3" />
+                  复制整改单
+                </button>
+                <button
+                  onClick={() => openDirectoryReviewModal(selectedDir, includeSubdirs)}
+                  className="px-2 py-0.5 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary text-[10.5px] cursor-pointer"
+                >
+                  重审
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Multi-Select Batch Action Bar */}
         {checkedItems.length > 0 && (
@@ -1437,9 +1555,7 @@ export const AssetBrowserPane: React.FC = () => {
                       >
                         <div
                           style={{ height: `${cardThumbHeightPx}px` }}
-                          className={`${canvasBgClass(
-                            gridBg,
-                          )} shrink-0 flex items-center justify-center p-2 relative`}
+                          className="bg-[#101219] shrink-0 flex items-center justify-center p-2 relative"
                         >
                           {/* Selection checkbox */}
                           <div
@@ -1505,7 +1621,9 @@ export const AssetBrowserPane: React.FC = () => {
                               alt={fileName}
                               loading="lazy"
                               decoding="async"
-                              className="max-w-full max-h-full object-contain"
+                              className={`max-w-full max-h-full object-contain ${canvasBgClass(
+                                gridBg,
+                              )} ring-1 ring-white/18 shadow-sm`}
                             />
                           ) : isFontAsset(entry.rel_path) ? (
                             <div className="flex flex-col items-center gap-1 text-indigo-300/80">

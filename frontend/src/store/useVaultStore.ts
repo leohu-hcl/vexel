@@ -3,12 +3,15 @@ import { api } from "../api/tauri";
 import type {
   AgentBatchProgressEvent,
   AgentBatchSummary,
+  AgentReviewConfig,
   AgentReviewRecord,
   AuditLogEntry,
   ChangeType,
   CliInfo,
   DiffItem,
   DiffResult,
+  DirectoryAgentReviewRecord,
+  DirectoryReviewRequest,
   GlobalConfig,
   NasChangeNotice,
   Project,
@@ -87,6 +90,9 @@ interface VaultState {
     failed: number;
   } | null;
   agentLastBatchSummary: AgentBatchSummary | null;
+  directoryReviews: Record<string, DirectoryAgentReviewRecord>;
+  directoryReviewModalTarget: { dirPath: string; includeSubdirs: boolean } | null;
+  directoryReportModalDir: string | null;
 
   // Actions
   showToast: (kind: ToastMessage["kind"], text: string) => void;
@@ -118,6 +124,12 @@ interface VaultState {
   clearNasNotice: (projectId: string) => void;
   runAgentReviewSingle: (item: DiffItem) => Promise<void>;
   runAgentReviewBatch: (items: DiffItem[]) => Promise<void>;
+  runAgentReviewDirectory: (req: Omit<DirectoryReviewRequest, "project_id" | "revision_selector">) => Promise<void>;
+  openDirectoryReviewModal: (dirPath: string, includeSubdirs: boolean) => void;
+  closeDirectoryReviewModal: () => void;
+  openDirectoryReportModal: (dirPath: string) => void;
+  closeDirectoryReportModal: () => void;
+  updateAgentReviewConfig: (agentReview: AgentReviewConfig) => Promise<void>;
   cancelAgentBatch: () => Promise<void>;
   clearAgentFeedback: () => void;
   handleAgentBatchProgress: (ev: AgentBatchProgressEvent) => void;
@@ -201,6 +213,9 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   agentSingleError: null,
   agentBatchState: null,
   agentLastBatchSummary: null,
+  directoryReviews: {},
+  directoryReviewModalTarget: null,
+  directoryReportModalDir: null,
 
   showToast: (kind, text) => {
     const id = ++toastSeq;
@@ -327,6 +342,9 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     if (!activeProjectId || items.length === 0) return;
     set({
       agentLastBatchSummary: null,
+  directoryReviews: {},
+  directoryReviewModalTarget: null,
+  directoryReportModalDir: null,
       agentBatchState: {
         current: 0,
         total: items.length,
@@ -368,6 +386,77 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         },
       });
       get().showToast("error", `批量 Agent 审核失败: ${errStr}`);
+    } finally {
+      set({ agentBatchState: null });
+    }
+  },
+
+  openDirectoryReviewModal: (dirPath, includeSubdirs) =>
+    set({ directoryReviewModalTarget: { dirPath, includeSubdirs } }),
+  closeDirectoryReviewModal: () => set({ directoryReviewModalTarget: null }),
+  openDirectoryReportModal: (dirPath) => set({ directoryReportModalDir: dirPath }),
+  closeDirectoryReportModal: () => set({ directoryReportModalDir: null }),
+
+  updateAgentReviewConfig: async (agentReview) => {
+    const cur = get().globalConfig;
+    if (!cur) return;
+    try {
+      const updated = await api.saveGlobalSettings({
+        ...cur,
+        agent_review: agentReview,
+      });
+      set({ globalConfig: updated });
+    } catch (e) {
+      get().showToast("error", `保存 AI 引擎配置失败: ${String(e)}`);
+    }
+  },
+
+  runAgentReviewDirectory: async (req) => {
+    const { activeProjectId, browserRevSelector } = get();
+    if (!activeProjectId) return;
+    set({
+      directoryReviewModalTarget: null,
+      agentBatchState: {
+        current: 0,
+        total: 1,
+        chunkIndex: 1,
+        chunkTotal: 1,
+        relPath: `准备审核目录 ${req.dir_path || "/"}...`,
+        succeeded: 0,
+        failed: 0,
+      },
+    });
+    try {
+      const res = await api.runAgentReviewDirectory({
+        ...req,
+        project_id: activeProjectId,
+        revision_selector: browserRevSelector,
+      });
+      if (res.record) {
+        const saved = res.record;
+        set((s) => ({
+          directoryReviews: { ...s.directoryReviews, [saved.dir_path]: saved },
+        }));
+      }
+      await get().refreshActiveProject();
+      if (res.reviewed === 0 && res.skipped > 0) {
+        get().showToast(
+          "info",
+          `目录内全部 ${res.skipped} 项均已有同指纹审核记录；如需重审请取消勾选「跳过已审核」`,
+        );
+      } else if (res.record) {
+        get().showToast(
+          res.failed > 0 ? "info" : "success",
+          `目录 [${res.dir_path || "/"}] AI 审核${res.cancelled ? "已中止" : "完成"}：成功 ${res.succeeded}/${res.reviewed}${
+            res.skipped > 0 ? `，跳过已审 ${res.skipped}` : ""
+          }`,
+        );
+        set({ directoryReportModalDir: res.record.dir_path });
+      } else if (res.errors.length > 0) {
+        get().showToast("error", `目录审核失败：${res.errors[0]}`);
+      }
+    } catch (e) {
+      get().showToast("error", `目录 AI 审核失败: ${String(e)}`);
     } finally {
       set({ agentBatchState: null });
     }
@@ -536,11 +625,16 @@ export const useVaultStore = create<VaultState>((set, get) => ({
 
       await get().setCompareRange(fromSel, toSel);
 
-      const [entries, logs] = await Promise.all([
+      const [entries, logs, dirRevs] = await Promise.all([
         api.getRevisionEntries(pid, get().browserRevSelector).catch(() => []),
         api.listAuditLogs(pid, 200).catch(() => []),
+        api.listDirectoryAgentReviews(pid).catch(() => []),
       ]);
-      set({ revisionEntries: entries, auditLogs: logs });
+      const dirReviewMap: Record<string, DirectoryAgentReviewRecord> = {};
+      for (const r of dirRevs) {
+        dirReviewMap[r.dir_path] = r;
+      }
+      set({ revisionEntries: entries, auditLogs: logs, directoryReviews: dirReviewMap });
       get().refreshStorageAndCli();
     } catch (e) {
       get().showToast("error", `刷新项目数据失败: ${String(e)}`);

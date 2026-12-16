@@ -4,7 +4,7 @@ mod watcher;
 use std::fs;
 
 use tauri::http::{Response, StatusCode};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 
@@ -165,17 +165,43 @@ pub fn run() {
             handle_artvault_protocol(ctx.app_handle(), req)
         })
         .setup(|app| {
-            let show_item = MenuItem::with_id(app, "show", "打开 ArtVault", true, None::<&str>)?;
+            let header_label = format!("ArtVault v{}", app.package_info().version);
+            let header_item =
+                MenuItem::with_id(app, "header", header_label, false, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let show_item =
+                MenuItem::with_id(app, "show", "显示 / 置顶主窗口", true, None::<&str>)?;
+            let hide_item =
+                MenuItem::with_id(app, "hide", "隐藏到托盘", true, None::<&str>)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
             let poll_item =
                 MenuItem::with_id(app, "poll_now", "立即巡检全部项目", true, None::<&str>)?;
+            let open_vault_item =
+                MenuItem::with_id(app, "open_vault", "打开本地仓库目录", true, None::<&str>)?;
+            let sep3 = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 ArtVault", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &poll_item, &quit_item])?;
 
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &header_item,
+                    &sep1,
+                    &show_item,
+                    &hide_item,
+                    &sep2,
+                    &poll_item,
+                    &open_vault_item,
+                    &sep3,
+                    &quit_item,
+                ],
+            )?;
+
+            let poll_item_for_cb = poll_item.clone();
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&menu)
                 .tooltip("ArtVault — 美术资源版本库与视觉审核台")
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {
                             set_webview_memory_level(&win, false);
@@ -184,11 +210,43 @@ pub fn run() {
                             let _ = win.set_focus();
                         }
                     }
+                    "hide" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.hide();
+                            set_webview_memory_level(&win, true);
+                            trim_process_working_set();
+                        }
+                    }
                     "poll_now" => {
                         let handle = app.clone();
+                        let poll_mi = poll_item_for_cb.clone();
+                        let _ = poll_mi.set_enabled(false);
+                        let _ = poll_mi.set_text("正在巡检 NAS...");
                         tauri::async_runtime::spawn(async move {
-                            watcher::trigger_immediate_poll_all(&handle).await;
+                            let _ = watcher::trigger_immediate_poll_all(&handle).await;
+                            let _ = poll_mi.set_text("立即巡检全部项目");
+                            let _ = poll_mi.set_enabled(true);
                         });
+                    }
+                    "open_vault" => {
+                        let root = {
+                            let state = app.state::<AppState>();
+                            state.vault_root.read().ok().and_then(|g| g.clone())
+                        };
+                        if let Some(dir) = root {
+                            #[cfg(windows)]
+                            {
+                                use std::os::windows::process::CommandExt;
+                                let mut cmd = std::process::Command::new("explorer.exe");
+                                cmd.arg(&dir);
+                                cmd.creation_flags(0x08000000);
+                                let _ = cmd.spawn();
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                let _ = std::process::Command::new("open").arg(&dir).spawn();
+                            }
+                        }
                     }
                     "quit" => {
                         app.exit(0);
@@ -274,6 +332,9 @@ pub fn run() {
             commands::test_agent_connection,
             commands::run_agent_review_item,
             commands::run_agent_review_batch,
+            commands::run_agent_review_directory,
+            commands::list_directory_agent_reviews,
+            commands::get_directory_agent_review_history,
             commands::cancel_agent_batch_review,
             commands::reveal_in_explorer,
         ])

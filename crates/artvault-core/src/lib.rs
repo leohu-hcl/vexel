@@ -18,7 +18,7 @@ use crate::diff::{
     compute_pixel_diff, compute_raw_diff, compute_review_progress, enrich_diff_items,
 };
 use crate::error::{Result, VaultError};
-use crate::lint::evaluate_lint_rules;
+use crate::lint::CompiledLintRules;
 use crate::models::{
     AgentReviewConfig, AgentReviewRecord, AgentRiskLevel, AgentToolKind, AgentVerdict,
     AuditLogEntry, DiffResult, ExportResult, ExportedFile, PixelDiffSummary, Project,
@@ -118,6 +118,7 @@ impl VaultEngine {
             entries_cache.push(self.db.get_revision_entries(&r.id)?);
         }
 
+        let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
         for i in 0..revs.len() {
             let new_e = &entries_cache[i];
             let old_e: &[RevisionEntry] = if i + 1 < revs.len() {
@@ -127,6 +128,35 @@ impl VaultEngine {
             };
             let pairs = compute_raw_diff(old_e, new_e);
             revs[i].review_progress = compute_review_progress(&pairs, &review_map);
+
+            // Re-evaluate dimension_changed & lint_warnings dynamically against current project lint rules
+            // so updating `skip_lint_globs` or lint toggles immediately syncs historical timeline badges.
+            revs[i].stats.dimension_changed = if project.config.lint_rules.check_dimension_change {
+                pairs
+                    .iter()
+                    .filter(|p| {
+                        p.change_type == crate::models::ChangeType::Modified
+                            && !compiled_lint.is_skipped(&p.rel_path)
+                            && match (
+                                p.old_entry.as_ref().and_then(|e| e.meta.image.as_ref()),
+                                p.new_entry.as_ref().and_then(|e| e.meta.image.as_ref()),
+                            ) {
+                                (Some(o), Some(n)) => o.width != n.width || o.height != n.height,
+                                _ => false,
+                            }
+                    })
+                    .count()
+            } else {
+                0
+            };
+            revs[i].stats.lint_warnings = new_e
+                .iter()
+                .filter(|e| {
+                    !compiled_lint
+                        .evaluate(&e.rel_path, e.size, e.asset_kind, &e.meta)
+                        .is_empty()
+                })
+                .count();
         }
 
         Ok(revs)
@@ -208,13 +238,13 @@ impl VaultEngine {
         let last_synced_notes = self.db.get_last_synced_notes_map(&project.id)?;
         let agent_reviews = self.db.get_latest_agent_reviews_map(&project.id)?;
         // Evaluate lint rules dynamically & attach review / sync / agent metadata
+        let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
         for e in &mut entries {
-            e.lint_warnings = evaluate_lint_rules(
+            e.lint_warnings = compiled_lint.evaluate(
                 &e.rel_path,
                 e.size,
                 e.asset_kind,
                 &e.meta,
-                &project.config.lint_rules,
             );
             let key = (e.rel_path.clone(), e.sha256.clone());
             if let Some(rs) = review_map.get(&key) {
@@ -349,6 +379,72 @@ impl VaultEngine {
             applied_status,
             duration_ms,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_directory_agent_review(
+        &self,
+        project_id: &str,
+        revision_id: &str,
+        dir_path: &str,
+        include_subdirs: bool,
+        tool: &str,
+        model: &str,
+        overall_verdict: AgentVerdict,
+        overall_risk: AgentRiskLevel,
+        summary: &str,
+        missing_assets: &[String],
+        consistency_issues: &[String],
+        recommendations: &[String],
+        art_feedback: &str,
+        extra_instruction: &str,
+        item_count: usize,
+        reviewed_count: usize,
+        skipped_count: usize,
+        failed_count: usize,
+        duration_ms: u64,
+    ) -> Result<crate::models::DirectoryAgentReviewRecord> {
+        let project = self.db.get_project(project_id)?;
+        self.db.insert_directory_agent_review(
+            &project.id,
+            revision_id,
+            dir_path,
+            include_subdirs,
+            tool,
+            model,
+            overall_verdict,
+            overall_risk,
+            summary,
+            missing_assets,
+            consistency_issues,
+            recommendations,
+            art_feedback,
+            extra_instruction,
+            item_count,
+            reviewed_count,
+            skipped_count,
+            failed_count,
+            duration_ms,
+        )
+    }
+
+    pub fn list_latest_directory_agent_reviews(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<crate::models::DirectoryAgentReviewRecord>> {
+        let project = self.db.get_project(project_id)?;
+        self.db.list_latest_directory_agent_reviews(&project.id)
+    }
+
+    pub fn list_directory_agent_review_history(
+        &self,
+        project_id: &str,
+        dir_path: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::models::DirectoryAgentReviewRecord>> {
+        let project = self.db.get_project(project_id)?;
+        self.db
+            .list_directory_agent_review_history(&project.id, dir_path, limit)
     }
 
     pub fn run_agent_review_single(

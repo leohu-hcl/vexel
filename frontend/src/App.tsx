@@ -6,6 +6,8 @@ import { AssetBrowserPane } from "./components/AssetBrowserPane";
 import { AuditLogPane } from "./components/AuditLogPane";
 import { ChangeListPane } from "./components/ChangeListPane";
 import { ContextMenuHost, useContextMenuStore } from "./components/ContextMenu";
+import { DirectoryReportModal } from "./components/DirectoryReportModal";
+import { DirectoryReviewModal } from "./components/DirectoryReviewModal";
 import { HeaderBar } from "./components/HeaderBar";
 import { InspectorPane } from "./components/InspectorPane";
 import { LintCenterPane } from "./components/LintCenterPane";
@@ -98,7 +100,16 @@ export default function App() {
           if (!alive) return;
           handleAgentBatchProgress(ev.payload);
         });
-        unsubs.push(u1, u2, u3, u4);
+        const u5 = await listen<{ changed_projects: number; message: string }>(
+          "vault:poll-all-finished",
+          (ev) => {
+            if (!alive) return;
+            if (ev.payload.changed_projects === 0 && ev.payload.message) {
+              showToast("info", `托盘巡检：${ev.payload.message}`);
+            }
+          },
+        );
+        unsubs.push(u1, u2, u3, u4, u5);
       } catch {
         // Not running inside Tauri webview (e.g. plain browser preview)
       }
@@ -195,6 +206,8 @@ export default function App() {
       <ProjectModal />
       <SettingsModal />
       <ReportModal />
+      <DirectoryReviewModal />
+      <DirectoryReportModal />
       <ContextMenuHost />
 
       {/* Floating Toast */}

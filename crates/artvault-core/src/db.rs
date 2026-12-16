@@ -7,8 +7,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::error::{Result, VaultError};
 use crate::models::{
     AgentReviewRecord, AgentRiskLevel, AgentVerdict, AssetKind, AssetMeta, AuditLogEntry,
-    LintWarning, Project, ProjectConfig, ReviewProgress, ReviewStateRecord, ReviewStatus,
-    ReviewUpdateRequest, Revision, RevisionEntry, RevisionStats, StorageState,
+    DirectoryAgentReviewRecord, LintWarning, Project, ProjectConfig, ReviewProgress,
+    ReviewStateRecord, ReviewStatus, ReviewUpdateRequest, Revision, RevisionEntry, RevisionStats,
+    StorageState,
 };
 use crate::storage::blob_cache_key;
 
@@ -134,7 +135,32 @@ impl Database {
                 duration_ms INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_agent_reviews_lookup ON agent_reviews(project_id, rel_path, content_fingerprint, id DESC);",
+            CREATE INDEX IF NOT EXISTS idx_agent_reviews_lookup ON agent_reviews(project_id, rel_path, content_fingerprint, id DESC);
+
+            CREATE TABLE IF NOT EXISTS directory_agent_reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                revision_id TEXT NOT NULL,
+                dir_path TEXT NOT NULL,
+                include_subdirs INTEGER NOT NULL DEFAULT 1,
+                tool TEXT NOT NULL,
+                model TEXT NOT NULL,
+                overall_verdict TEXT NOT NULL,
+                overall_risk TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                missing_assets_json TEXT NOT NULL DEFAULT '[]',
+                consistency_issues_json TEXT NOT NULL DEFAULT '[]',
+                recommendations_json TEXT NOT NULL DEFAULT '[]',
+                art_feedback TEXT NOT NULL DEFAULT '',
+                extra_instruction TEXT NOT NULL DEFAULT '',
+                item_count INTEGER NOT NULL DEFAULT 0,
+                reviewed_count INTEGER NOT NULL DEFAULT 0,
+                skipped_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_dir_agent_reviews_lookup ON directory_agent_reviews(project_id, dir_path, id DESC);",
         )?;
         Ok(())
     }
@@ -881,6 +907,178 @@ impl Database {
             map.insert((rec.rel_path.clone(), rec.content_fingerprint.clone()), rec);
         }
         Ok(map)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_directory_agent_review(
+        &self,
+        project_id: &str,
+        revision_id: &str,
+        dir_path: &str,
+        include_subdirs: bool,
+        tool: &str,
+        model: &str,
+        overall_verdict: AgentVerdict,
+        overall_risk: AgentRiskLevel,
+        summary: &str,
+        missing_assets: &[String],
+        consistency_issues: &[String],
+        recommendations: &[String],
+        art_feedback: &str,
+        extra_instruction: &str,
+        item_count: usize,
+        reviewed_count: usize,
+        skipped_count: usize,
+        failed_count: usize,
+        duration_ms: u64,
+    ) -> Result<DirectoryAgentReviewRecord> {
+        let now = Utc::now().timestamp_millis();
+        let missing_json = serde_json::to_string(missing_assets)?;
+        let consistency_json = serde_json::to_string(consistency_issues)?;
+        let rec_json = serde_json::to_string(recommendations)?;
+        self.conn.execute(
+            "INSERT INTO directory_agent_reviews (
+                project_id, revision_id, dir_path, include_subdirs, tool, model,
+                overall_verdict, overall_risk, summary,
+                missing_assets_json, consistency_issues_json, recommendations_json,
+                art_feedback, extra_instruction,
+                item_count, reviewed_count, skipped_count, failed_count, duration_ms, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![
+                project_id,
+                revision_id,
+                dir_path,
+                if include_subdirs { 1 } else { 0 },
+                tool,
+                model,
+                overall_verdict.as_str(),
+                overall_risk.as_str(),
+                summary,
+                missing_json,
+                consistency_json,
+                rec_json,
+                art_feedback,
+                extra_instruction,
+                item_count as i64,
+                reviewed_count as i64,
+                skipped_count as i64,
+                failed_count as i64,
+                duration_ms as i64,
+                now
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        Ok(DirectoryAgentReviewRecord {
+            id,
+            project_id: project_id.to_string(),
+            revision_id: revision_id.to_string(),
+            dir_path: dir_path.to_string(),
+            include_subdirs,
+            tool: tool.to_string(),
+            model: model.to_string(),
+            overall_verdict,
+            overall_risk,
+            summary: summary.to_string(),
+            missing_assets: missing_assets.to_vec(),
+            consistency_issues: consistency_issues.to_vec(),
+            recommendations: recommendations.to_vec(),
+            art_feedback: art_feedback.to_string(),
+            extra_instruction: extra_instruction.to_string(),
+            item_count,
+            reviewed_count,
+            skipped_count,
+            failed_count,
+            duration_ms,
+            created_at: now,
+        })
+    }
+
+    fn map_directory_review_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DirectoryAgentReviewRecord> {
+        let verdict_str: String = row.get(6)?;
+        let risk_str: String = row.get(7)?;
+        let missing_str: String = row.get(9)?;
+        let consistency_str: String = row.get(10)?;
+        let rec_str: String = row.get(11)?;
+        Ok(DirectoryAgentReviewRecord {
+            id: row.get(0)?,
+            project_id: row.get(1)?,
+            revision_id: row.get(2)?,
+            dir_path: row.get(3)?,
+            include_subdirs: row.get::<_, i64>(4)? != 0,
+            tool: row.get(5)?,
+            model: row.get(19)?,
+            overall_verdict: AgentVerdict::from_str(&verdict_str),
+            overall_risk: AgentRiskLevel::from_str(&risk_str),
+            summary: row.get(8)?,
+            missing_assets: serde_json::from_str(&missing_str).unwrap_or_default(),
+            consistency_issues: serde_json::from_str(&consistency_str).unwrap_or_default(),
+            recommendations: serde_json::from_str(&rec_str).unwrap_or_default(),
+            art_feedback: row.get(12)?,
+            extra_instruction: row.get(13)?,
+            item_count: row.get::<_, i64>(14)? as usize,
+            reviewed_count: row.get::<_, i64>(15)? as usize,
+            skipped_count: row.get::<_, i64>(16)? as usize,
+            failed_count: row.get::<_, i64>(17)? as usize,
+            duration_ms: row.get::<_, i64>(18)? as u64,
+            created_at: row.get(20)?,
+        })
+    }
+
+    /// Return the latest directory-level Agent review record for each reviewed directory in a project.
+    pub fn list_latest_directory_agent_reviews(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<DirectoryAgentReviewRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, project_id, revision_id, dir_path, include_subdirs, tool,
+                    overall_verdict, overall_risk, summary,
+                    missing_assets_json, consistency_issues_json, recommendations_json,
+                    art_feedback, extra_instruction,
+                    item_count, reviewed_count, skipped_count, failed_count, duration_ms,
+                    model, created_at
+             FROM directory_agent_reviews
+             WHERE project_id = ?1
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id], Self::map_directory_review_row)?;
+        let mut latest_by_dir: std::collections::BTreeMap<String, DirectoryAgentReviewRecord> =
+            std::collections::BTreeMap::new();
+        for r in rows {
+            let rec = r?;
+            latest_by_dir.insert(rec.dir_path.clone(), rec);
+        }
+        let mut out: Vec<DirectoryAgentReviewRecord> = latest_by_dir.into_values().collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Ok(out)
+    }
+
+    pub fn list_directory_agent_review_history(
+        &self,
+        project_id: &str,
+        dir_path: &str,
+        limit: usize,
+    ) -> Result<Vec<DirectoryAgentReviewRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, project_id, revision_id, dir_path, include_subdirs, tool,
+                    overall_verdict, overall_risk, summary,
+                    missing_assets_json, consistency_issues_json, recommendations_json,
+                    art_feedback, extra_instruction,
+                    item_count, reviewed_count, skipped_count, failed_count, duration_ms,
+                    model, created_at
+             FROM directory_agent_reviews
+             WHERE project_id = ?1 AND dir_path = ?2
+             ORDER BY id DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![project_id, dir_path, limit as i64],
+            Self::map_directory_review_row,
+        )?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 
     pub fn storage_counts(&self) -> Result<(usize, usize, usize, usize, u64)> {

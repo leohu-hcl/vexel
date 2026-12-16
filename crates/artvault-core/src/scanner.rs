@@ -12,7 +12,7 @@ use crate::db::Database;
 use crate::diff::{compute_raw_diff, RawDiffPair};
 use crate::error::{Result, VaultError};
 use crate::handler::{extension_lower, HandlerRegistry};
-use crate::lint::{compile_globs, evaluate_lint_rules};
+use crate::lint::{compile_globs, CompiledLintRules};
 use crate::models::{
     AssetKind, AssetMeta, ChangeType, DetectMode, LargeFilePolicy, Project, ProjectConfig,
     Revision, RevisionEntry, RevisionStats, ScanPreviewItem, ScanPreviewResult, StorageState,
@@ -478,14 +478,14 @@ pub fn ingest_snapshot(
         ingested_bytes,
         ..Default::default()
     };
+    let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
     for sf in &scan.files {
         stats.total_bytes = stats.total_bytes.saturating_add(sf.size);
         if sf.storage_state == StorageState::MetadataOnly {
             stats.metadata_only += 1;
         }
         if let Some((kind, meta)) = meta_cache.get(&sf.sha256) {
-            let warns =
-                evaluate_lint_rules(&sf.rel_path, sf.size, *kind, meta, &project.config.lint_rules);
+            let warns = compiled_lint.evaluate(&sf.rel_path, sf.size, *kind, meta);
             if !warns.is_empty() {
                 stats.lint_warnings += 1;
             }
@@ -496,15 +496,19 @@ pub fn ingest_snapshot(
             ChangeType::Added => stats.added += 1,
             ChangeType::Modified => {
                 stats.modified += 1;
-                let old_img = p.old_entry.as_ref().and_then(|e| e.meta.image.as_ref());
-                let new_img = p
-                    .new_entry
-                    .as_ref()
-                    .and_then(|ne| meta_cache.get(&ne.sha256))
-                    .and_then(|(_, m)| m.image.as_ref());
-                if let (Some(o), Some(n)) = (old_img, new_img) {
-                    if o.width != n.width || o.height != n.height {
-                        stats.dimension_changed += 1;
+                if project.config.lint_rules.check_dimension_change
+                    && !compiled_lint.is_skipped(&p.rel_path)
+                {
+                    let old_img = p.old_entry.as_ref().and_then(|e| e.meta.image.as_ref());
+                    let new_img = p
+                        .new_entry
+                        .as_ref()
+                        .and_then(|ne| meta_cache.get(&ne.sha256))
+                        .and_then(|(_, m)| m.image.as_ref());
+                    if let (Some(o), Some(n)) = (old_img, new_img) {
+                        if o.width != n.width || o.height != n.height {
+                            stats.dimension_changed += 1;
+                        }
                     }
                 }
             }

@@ -41,6 +41,7 @@ const DEFAULT_CONFIG: ProjectConfig = {
     check_dimension_change: true,
     check_even_dimensions: true,
     check_multiple_of_4: true,
+    skip_lint_globs: [],
     align_exempt_globs: [],
     check_max_resolution: true,
     max_resolution_px: 2048,
@@ -78,6 +79,7 @@ export const ProjectModal: React.FC = () => {
   const [includeText, setIncludeText] = useState("");
   const [ignoreText, setIgnoreText] = useState("");
   const [largeExtText, setLargeExtText] = useState("");
+  const [skipLintText, setSkipLintText] = useState("");
   const [exemptText, setExemptText] = useState("");
 
   const [checking, setChecking] = useState(false);
@@ -95,7 +97,8 @@ export const ProjectModal: React.FC = () => {
       setIncludeText(editingProject.config.include_globs.join("\n"));
       setIgnoreText(editingProject.config.ignore_globs.join("\n"));
       setLargeExtText(editingProject.config.large_file_extensions.join(", "));
-      setExemptText(editingProject.config.lint_rules.align_exempt_globs.join("\n"));
+      setSkipLintText((editingProject.config.lint_rules.skip_lint_globs ?? []).join("\n"));
+      setExemptText((editingProject.config.lint_rules.align_exempt_globs ?? []).join("\n"));
     } else {
       const baseCfg = globalConfig?.default_project_config ?? DEFAULT_CONFIG;
       setName("");
@@ -104,7 +107,8 @@ export const ProjectModal: React.FC = () => {
       setIncludeText(baseCfg.include_globs.join("\n"));
       setIgnoreText(baseCfg.ignore_globs.join("\n"));
       setLargeExtText(baseCfg.large_file_extensions.join(", "));
-      setExemptText(baseCfg.lint_rules.align_exempt_globs.join("\n"));
+      setSkipLintText((baseCfg.lint_rules.skip_lint_globs ?? []).join("\n"));
+      setExemptText((baseCfg.lint_rules.align_exempt_globs ?? []).join("\n"));
     }
   }, [projectModalMode, editingProject, globalConfig]);
 
@@ -151,6 +155,10 @@ export const ProjectModal: React.FC = () => {
         .map((s) => (s.startsWith(".") ? s : `.${s}`)),
       lint_rules: {
         ...cfg.lint_rules,
+        skip_lint_globs: skipLintText
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean),
         align_exempt_globs: exemptText
           .split(/\r?\n/)
           .map((s) => s.trim())
@@ -605,8 +613,50 @@ export const ProjectModal: React.FC = () => {
               </div>
 
               <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-text-secondary font-medium">
+                    跳过全部静态检查的路径规则（每行一条，照常入库留史，但跳过所有告警与尺寸变动预警）
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const presets = [
+                        "*标注*",
+                        "*效果图*",
+                        "*示意*",
+                        "*参考*",
+                        "*mockup*",
+                        "*_ref*",
+                      ];
+                      const existing = skipLintText
+                        .split(/\r?\n/)
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      const merged = [...existing];
+                      for (const p of presets) {
+                        if (!merged.some((x) => x.toLowerCase() === p.toLowerCase())) {
+                          merged.push(p);
+                        }
+                      }
+                      setSkipLintText(merged.join("\n"));
+                    }}
+                    className="shrink-0 px-2 py-0.5 rounded-md bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/35 text-indigo-300 text-[10.5px] cursor-pointer transition"
+                  >
+                    + 一键填入标注/效果图规则
+                  </button>
+                </div>
+                <textarea
+                  rows={3}
+                  value={skipLintText}
+                  onChange={(e) => setSkipLintText(e.target.value)}
+                  placeholder={"每行一条通配符（不区分大小写，无斜杠自动匹配任意子目录），例如：\n*标注*\n*效果图*\nUI/ref/**"}
+                  className="w-full bg-bg-base border border-border-subtle rounded-lg p-2 font-mono text-[11px] focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div>
                 <label className="block text-text-secondary mb-1">
-                  宽高对齐豁免路径（每行一条 glob，例如大图背景可豁免 4 倍数检查）
+                  仅豁免宽高对齐的路径（每行一条 glob，例如大图背景仅跳过偶数/4 倍数检查）
                 </label>
                 <textarea
                   rows={2}

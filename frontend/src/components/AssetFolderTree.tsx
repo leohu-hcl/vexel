@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bot,
   ChevronDown,
   ChevronRight,
   Copy,
   Download,
+  FileText,
   Folder,
   FolderOpen,
   FolderTree,
@@ -13,7 +15,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { api, formatBytes } from "../api/tauri";
-import type { Project, RevisionEntry } from "../types";
+import type { DirectoryAgentReviewRecord, Project, RevisionEntry } from "../types";
 import { buildFullNasPath, openContextMenu } from "./ContextMenu";
 import { getDirPath } from "./assetBrowserUtils";
 
@@ -32,9 +34,12 @@ interface AssetFolderTreeProps {
   activeProject: Project | null;
   selectedDir: string; // "" means root (all)
   includeSubdirs: boolean;
+  directoryReviews: Record<string, DirectoryAgentReviewRecord>;
   onSelectDir: (dirPath: string) => void;
   onToggleIncludeSubdirs: (v: boolean) => void;
   onExportDir: (dirPath: string, recursive: boolean, flat: boolean) => void;
+  onReviewDir: (dirPath: string, includeSubdirs: boolean) => void;
+  onViewDirReport: (dirPath: string) => void;
   showToast: (kind: "success" | "info" | "error", text: string) => void;
 }
 
@@ -114,9 +119,12 @@ export const AssetFolderTree: React.FC<AssetFolderTreeProps> = ({
   activeProject,
   selectedDir,
   includeSubdirs,
+  directoryReviews,
   onSelectDir,
   onToggleIncludeSubdirs,
   onExportDir,
+  onReviewDir,
+  onViewDirReport,
   showToast,
 }) => {
   const tree = useMemo(() => buildFolderTree(entries), [entries]);
@@ -177,11 +185,28 @@ export const AssetFolderTree: React.FC<AssetFolderTreeProps> = ({
         : activeProject.source_path
       : null;
 
+    const existingReview = directoryReviews[node.path];
+
     openContextMenu(e, [
       {
         type: "header",
         label: `${node.path || "全部目录"} (${node.totalCount} 项 · ${formatBytes(node.totalBytes)})`,
       },
+      {
+        label: "Agent 审核此目录...",
+        icon: <Bot className="w-3.5 h-3.5 text-violet-400" />,
+        onClick: () => onReviewDir(node.path, includeSubdirs),
+      },
+      ...(existingReview
+        ? [
+            {
+              label: "查看上次目录 AI 审核报告",
+              icon: <FileText className="w-3.5 h-3.5 text-indigo-400" />,
+              onClick: () => onViewDirReport(node.path),
+            },
+          ]
+        : []),
+      { type: "separator" },
       {
         label: `导出此目录全部文件 (${node.totalCount})...`,
         icon: <Download className="w-3.5 h-3.5 text-indigo-400" />,
@@ -301,6 +326,25 @@ export const AssetFolderTree: React.FC<AssetFolderTreeProps> = ({
           )}
 
           <span className="truncate flex-1">{node.name}</span>
+
+          {directoryReviews[node.path] && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onViewDirReport(node.path);
+              }}
+              title={`已做目录 AI 审核：${directoryReviews[node.path].summary}（点击查看完整报告）`}
+              className={`shrink-0 p-0.5 rounded hover:bg-bg-elevated cursor-pointer ${
+                directoryReviews[node.path].overall_verdict === "approve"
+                  ? "text-emerald-400"
+                  : directoryReviews[node.path].overall_verdict === "ignore"
+                    ? "text-slate-400"
+                    : "text-amber-400"
+              }`}
+            >
+              <Bot className="w-3 h-3" />
+            </button>
+          )}
 
           {node.lintCount > 0 && (
             <span

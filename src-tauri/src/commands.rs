@@ -13,8 +13,9 @@ use artvault_core::config::{
     default_suggested_vault_root, load_global_config, save_global_config,
 };
 use artvault_core::models::{
-    AgentModelOption, AgentProfileConfig, AgentReviewConfig, AgentReviewRecord, AgentTestResult,
-    AgentToolKind, AgentToolStatus, AssetHistoryPoint, AuditLogEntry, DiffResult, ExportResult,
+    AgentModelOption, AgentProfileConfig, AgentReviewConfig, AgentReviewRecord, AgentRiskLevel,
+    AgentTestResult, AgentToolKind, AgentToolStatus, AgentVerdict, AssetHistoryPoint,
+    AuditLogEntry, DiffResult, DirectoryAgentReviewRecord, DirectoryReviewRequest, ExportResult,
     GlobalConfig, PixelDiffSummary, Project, ProjectConfig, ReviewStateRecord, ReviewStatus,
     ReviewUpdateRequest, Revision, RevisionEntry, ScanPreviewResult, SourceCheckResult,
     StorageStats,
@@ -537,6 +538,19 @@ pub struct AgentBatchSummary {
     pub errors: Vec<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct DirectoryReviewRunResult {
+    pub record: Option<DirectoryAgentReviewRecord>,
+    pub dir_path: String,
+    pub total_in_dir: usize,
+    pub reviewed: usize,
+    pub skipped: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+    pub errors: Vec<String>,
+}
+
 #[tauri::command]
 pub async fn get_default_agent_base_prompt() -> Result<String, String> {
     Ok(artvault_core::models::DEFAULT_BASE_REVIEW_PROMPT.to_string())
@@ -780,6 +794,402 @@ pub async fn run_agent_review_batch(
 pub async fn cancel_agent_batch_review(state: State<'_, AppState>) -> Result<(), String> {
     state.agent_batch_cancel.store(true, Ordering::SeqCst);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn list_directory_agent_reviews(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<DirectoryAgentReviewRecord>, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .list_latest_directory_agent_reviews(&project_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_directory_agent_review_history(
+    state: State<'_, AppState>,
+    project_id: String,
+    dir_path: String,
+    limit: Option<usize>,
+) -> Result<Vec<DirectoryAgentReviewRecord>, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .list_directory_agent_review_history(&project_id, &dir_path, limit.unwrap_or(10))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn run_agent_review_directory(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: DirectoryReviewRequest,
+) -> Result<DirectoryReviewRunResult, String> {
+    let root = state.current_root()?;
+    let cancel_flag = state.agent_batch_cancel.clone();
+    cancel_flag.store(false, Ordering::SeqCst);
+
+    tokio::task::spawn_blocking(move || {
+        let cfg = load_global_config().unwrap_or_default().agent_review;
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let project = engine
+            .get_project(&req.project_id)
+            .map_err(|e| e.to_string())?;
+        let all_entries = engine
+            .get_revision_entries(&project.id, &req.revision_selector)
+            .map_err(|e| e.to_string())?;
+
+        let norm_dir = req
+            .dir_path
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_string();
+
+        let dir_entries: Vec<&RevisionEntry> = all_entries
+            .iter()
+            .filter(|e| {
+                let entry_dir = e
+                    .rel_path
+                    .rsplit_once('/')
+                    .map(|(d, _)| d)
+                    .unwrap_or("");
+                let in_scope = if norm_dir.is_empty() {
+                    req.include_subdirs || entry_dir.is_empty()
+                } else if req.include_subdirs {
+                    entry_dir == norm_dir
+                        || entry_dir.starts_with(&format!("{}/", norm_dir))
+                } else {
+                    entry_dir == norm_dir
+                };
+                if !in_scope {
+                    return false;
+                }
+                if req.exclude_noise && artvault_core::agent_review::is_noise_asset_path(&e.rel_path) {
+                    return false;
+                }
+                true
+            })
+            .collect();
+
+        if dir_entries.is_empty() {
+            return Err("该目录下没有可审核的美术资源".to_string());
+        }
+
+        let target_entries: Vec<&RevisionEntry> = dir_entries
+            .iter()
+            .copied()
+            .filter(|e| !(req.skip_already_reviewed && e.agent_review.is_some()))
+            .collect();
+
+        let total_in_dir = dir_entries.len();
+        let skipped = total_in_dir.saturating_sub(target_entries.len());
+
+        if target_entries.is_empty() {
+            return Ok(DirectoryReviewRunResult {
+                record: None,
+                dir_path: norm_dir,
+                total_in_dir,
+                reviewed: 0,
+                skipped,
+                succeeded: 0,
+                failed: 0,
+                cancelled: false,
+                errors: Vec::new(),
+            });
+        }
+
+        let rev_id = target_entries
+            .first()
+            .map(|e| e.revision_id.clone())
+            .or_else(|| project.latest_revision_id.clone())
+            .unwrap_or_default();
+
+        let target_paths: Vec<String> = target_entries.iter().map(|e| e.rel_path.clone()).collect();
+        let chunks =
+            artvault_core::agent_review::group_paths_into_chunks(&target_paths, cfg.batch_chunk_size);
+        let chunk_total = chunks.len();
+        let total_to_review = target_entries.len();
+
+        let mut completed = 0usize;
+        let mut succeeded = 0usize;
+        let mut failed = 0usize;
+        let mut cancelled = false;
+        let mut total_duration_ms = 0u64;
+        let mut tool_used = req.override_tool.unwrap_or(cfg.active_tool).as_str().to_string();
+        let mut model_used = req
+            .override_model
+            .clone()
+            .unwrap_or_else(|| {
+                cfg.profiles
+                    .get(&tool_used)
+                    .map(|p| p.model.clone())
+                    .unwrap_or_default()
+            });
+        if model_used.trim().is_empty() {
+            model_used = "default".to_string();
+        }
+
+        let mut summaries: Vec<String> = Vec::new();
+        let mut missing_assets: Vec<String> = Vec::new();
+        let mut consistency_issues: Vec<String> = Vec::new();
+        let mut recommendations: Vec<String> = Vec::new();
+        let mut art_feedback_parts: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+
+        let mut saw_needs_review = false;
+        let mut saw_approve = false;
+        let mut max_risk = AgentRiskLevel::Low;
+
+        let push_unique = |vec: &mut Vec<String>, vals: Vec<String>| {
+            for v in vals {
+                let t = v.trim().to_string();
+                if !t.is_empty() && !vec.contains(&t) {
+                    vec.push(t);
+                }
+            }
+        };
+
+        for (c_idx, chunk_paths) in chunks.into_iter().enumerate() {
+            if cancel_flag.load(Ordering::SeqCst) {
+                cancelled = true;
+                break;
+            }
+            let chunk_entries: Vec<&RevisionEntry> = chunk_paths
+                .iter()
+                .filter_map(|p| target_entries.iter().copied().find(|e| &e.rel_path == p))
+                .collect();
+            if chunk_entries.is_empty() {
+                continue;
+            }
+
+            let dir_label = if norm_dir.is_empty() { "根目录" } else { norm_dir.as_str() };
+            let _ = app.emit(
+                "vault:agent-batch-progress",
+                AgentBatchProgressEvent {
+                    current: completed,
+                    total: total_to_review,
+                    chunk_index: c_idx + 1,
+                    chunk_total,
+                    rel_path: format!(
+                        "目录 [{}] 联合审核第 {}/{} 批（{} 项）",
+                        dir_label,
+                        c_idx + 1,
+                        chunk_total,
+                        chunk_entries.len()
+                    ),
+                    ok: true,
+                    record: None,
+                    error: None,
+                },
+            );
+
+            match artvault_core::agent_review::run_agent_review_for_directory_chunk(
+                &engine,
+                &project.id,
+                &project.name,
+                &norm_dir,
+                &chunk_entries,
+                &dir_entries,
+                &all_entries,
+                &req.extra_instruction,
+                &cfg,
+                req.override_tool,
+                req.override_model.as_deref(),
+            ) {
+                Ok(outcome) => {
+                    tool_used = outcome.tool_used;
+                    model_used = outcome.model_used;
+                    total_duration_ms = total_duration_ms.saturating_add(outcome.duration_ms);
+                    if !outcome.summary.trim().is_empty() {
+                        summaries.push(outcome.summary);
+                    }
+                    push_unique(&mut missing_assets, outcome.missing_assets);
+                    push_unique(&mut consistency_issues, outcome.consistency_issues);
+                    push_unique(&mut recommendations, outcome.recommendations);
+                    if !outcome.art_feedback.trim().is_empty() {
+                        art_feedback_parts.push(outcome.art_feedback.trim().to_string());
+                    }
+                    if let Some(ov) = outcome.overall_verdict {
+                        if ov == AgentVerdict::NeedsReview {
+                            saw_needs_review = true;
+                        } else if ov == AgentVerdict::Approve {
+                            saw_approve = true;
+                        }
+                    }
+                    if let Some(orisk) = outcome.overall_risk {
+                        if orisk == AgentRiskLevel::High {
+                            max_risk = AgentRiskLevel::High;
+                        } else if orisk == AgentRiskLevel::Medium && max_risk == AgentRiskLevel::Low
+                        {
+                            max_risk = AgentRiskLevel::Medium;
+                        }
+                    }
+
+                    for (rel_path, item_res) in outcome.item_results {
+                        completed += 1;
+                        match item_res {
+                            Ok(rec) => {
+                                succeeded += 1;
+                                if rec.verdict == AgentVerdict::NeedsReview {
+                                    saw_needs_review = true;
+                                } else if rec.verdict == AgentVerdict::Approve {
+                                    saw_approve = true;
+                                }
+                                if rec.risk == AgentRiskLevel::High {
+                                    max_risk = AgentRiskLevel::High;
+                                } else if rec.risk == AgentRiskLevel::Medium
+                                    && max_risk == AgentRiskLevel::Low
+                                {
+                                    max_risk = AgentRiskLevel::Medium;
+                                }
+                                let _ = app.emit(
+                                    "vault:agent-batch-progress",
+                                    AgentBatchProgressEvent {
+                                        current: completed,
+                                        total: total_to_review,
+                                        chunk_index: c_idx + 1,
+                                        chunk_total,
+                                        rel_path,
+                                        ok: true,
+                                        record: Some(rec),
+                                        error: None,
+                                    },
+                                );
+                            }
+                            Err(err_msg) => {
+                                failed += 1;
+                                if errors.len() < 10 {
+                                    errors.push(format!("{}: {}", rel_path, err_msg));
+                                }
+                                let _ = app.emit(
+                                    "vault:agent-batch-progress",
+                                    AgentBatchProgressEvent {
+                                        current: completed,
+                                        total: total_to_review,
+                                        chunk_index: c_idx + 1,
+                                        chunk_total,
+                                        rel_path,
+                                        ok: false,
+                                        record: None,
+                                        error: Some(err_msg),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(chunk_err) => {
+                    let err_str = chunk_err.to_string();
+                    if errors.len() < 10 {
+                        errors.push(err_str.clone());
+                    }
+                    for entry in chunk_entries {
+                        completed += 1;
+                        failed += 1;
+                        let _ = app.emit(
+                            "vault:agent-batch-progress",
+                            AgentBatchProgressEvent {
+                                current: completed,
+                                total: total_to_review,
+                                chunk_index: c_idx + 1,
+                                chunk_total,
+                                rel_path: entry.rel_path.clone(),
+                                ok: false,
+                                record: None,
+                                error: Some(err_str.clone()),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        let overall_verdict = if saw_needs_review
+            || !missing_assets.is_empty()
+            || !consistency_issues.is_empty()
+            || failed > 0
+        {
+            AgentVerdict::NeedsReview
+        } else if saw_approve {
+            AgentVerdict::Approve
+        } else {
+            AgentVerdict::Ignore
+        };
+        if (!missing_assets.is_empty() || !consistency_issues.is_empty())
+            && max_risk == AgentRiskLevel::Low
+        {
+            max_risk = AgentRiskLevel::Medium;
+        }
+
+        let combined_summary = if !summaries.is_empty() {
+            summaries.join(" | ")
+        } else if succeeded > 0 {
+            format!(
+                "已完成目录 {} 审核（通过/处理 {} 项，跳过 {} 项）",
+                if norm_dir.is_empty() { "/" } else { &norm_dir },
+                succeeded,
+                skipped
+            )
+        } else {
+            "目录审核未能成功获取有效结果".to_string()
+        };
+
+        let art_feedback = art_feedback_parts.join("\n");
+        let saved_record = if succeeded > 0 || !summaries.is_empty() {
+            Some(
+                engine
+                    .record_directory_agent_review(
+                        &project.id,
+                        &rev_id,
+                        &norm_dir,
+                        req.include_subdirs,
+                        &tool_used,
+                        &model_used,
+                        overall_verdict,
+                        max_risk,
+                        &combined_summary,
+                        &missing_assets,
+                        &consistency_issues,
+                        &recommendations,
+                        &art_feedback,
+                        req.extra_instruction.trim(),
+                        total_in_dir,
+                        succeeded,
+                        skipped,
+                        failed,
+                        total_duration_ms,
+                    )
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+
+        Ok::<_, String>(DirectoryReviewRunResult {
+            record: saved_record,
+            dir_path: norm_dir,
+            total_in_dir,
+            reviewed: completed,
+            skipped,
+            succeeded,
+            failed,
+            cancelled,
+            errors,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

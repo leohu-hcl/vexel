@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  BoxSelect,
   Columns2,
   Copy,
+  Crosshair,
   Database,
   Download,
   DownloadCloud,
@@ -22,6 +24,15 @@ import {
 import { api, blobUrl, formatBytes, previewUrl } from "../api/tauri";
 import type { DiffItem, PixelDiffSummary } from "../types";
 import { copyImageUrlToClipboard, openContextMenu } from "./ContextMenu";
+import {
+  type AlphaBounds,
+  loadBoolPref,
+  saveBoolPref,
+  SLICE_PREF_KEYS,
+  SliceCanvasBox,
+  SliceMetricsHud,
+  useMeasuredStage,
+} from "./SliceInspectFrame";
 
 export type DiffViewMode = "side" | "swipe" | "overlay" | "pixel";
 export type CanvasBg = "checker" | "dark" | "light" | "gray";
@@ -83,6 +94,28 @@ export const VisualDiffCanvas: React.FC<Props> = ({
   const [overlayOpacity, setOverlayOpacity] = useState<number>(55);
   const [spaceFlashOld, setSpaceFlashOld] = useState<boolean>(false);
   const [crosshair, setCrosshair] = useState<{ x: number; y: number } | null>(null);
+  const [showTrimBox, setShowTrimBox] = useState<boolean>(() =>
+    loadBoolPref(SLICE_PREF_KEYS.trim, true),
+  );
+  const [showCenterGuide, setShowCenterGuide] = useState<boolean>(() =>
+    loadBoolPref(SLICE_PREF_KEYS.crosshair, false),
+  );
+  const [activeBounds, setActiveBounds] = useState<AlphaBounds | null>(null);
+
+  const toggleTrimBox = () => {
+    setShowTrimBox((p) => {
+      const next = !p;
+      saveBoolPref(SLICE_PREF_KEYS.trim, next);
+      return next;
+    });
+  };
+  const toggleCenterGuide = () => {
+    setShowCenterGuide((p) => {
+      const next = !p;
+      saveBoolPref(SLICE_PREF_KEYS.crosshair, next);
+      return next;
+    });
+  };
 
   // Pixel diff state
   const [threshold, setThreshold] = useState<number>(2);
@@ -99,6 +132,19 @@ export const VisualDiffCanvas: React.FC<Props> = ({
   });
   const draggingSwipe = useRef<boolean>(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageMeasure = useMeasuredStage();
+  const setStageNode = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      stageRef.current = node;
+      stageMeasure.ref(node);
+    },
+    [stageMeasure.ref],
+  );
+
+  const oldKnownW = item.old_meta?.image?.width ?? item.old_meta?.psd?.width ?? null;
+  const oldKnownH = item.old_meta?.image?.height ?? item.old_meta?.psd?.height ?? null;
+  const newKnownW = item.new_meta?.image?.width ?? item.new_meta?.psd?.width ?? null;
+  const newKnownH = item.new_meta?.image?.height ?? item.new_meta?.psd?.height ?? null;
 
   // Reset pan/zoom and pixel diff cache when switching item
   useEffect(() => {
@@ -174,20 +220,6 @@ export const VisualDiffCanvas: React.FC<Props> = ({
       clearTimeout(timer);
     };
   }, [canCompareImages, mode, item.rel_path, item.old_path, item.old_sha256, item.new_sha256, threshold]);
-
-  const bgClass =
-    bg === "checker"
-      ? "checkerboard-bg"
-      : bg === "dark"
-        ? "bg-[#090a0e]"
-        : bg === "light"
-          ? "bg-[#f8fafc]"
-          : "bg-[#64748b]";
-
-  const imgStyle: React.CSSProperties = {
-    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-    imageRendering: pixelated && zoom >= 2 ? "pixelated" : "auto",
-  };
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
@@ -527,6 +559,34 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 : "合成预览 · 补拉原文件"}
             </button>
           )}
+          {/* Slice Guides */}
+          <div className="flex items-center gap-1">
+            <button
+              onClick={toggleTrimBox}
+              title="显示非透明实体包围盒与四周透明留白像素"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
+                showTrimBox
+                  ? "bg-amber-500/18 border-amber-400/50 text-amber-300"
+                  : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <BoxSelect className="w-3 h-3" />
+              实体框
+            </button>
+            <button
+              onClick={toggleCenterGuide}
+              title="显示切图中心十字准星"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
+                showCenterGuide
+                  ? "bg-sky-500/18 border-sky-400/50 text-sky-300"
+                  : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <Crosshair className="w-3 h-3" />
+              十字线
+            </button>
+          </div>
+
           {/* Background Switcher */}
           <div className="flex items-center gap-1 bg-bg-base border border-border-subtle rounded-lg p-0.5">
             {(
@@ -655,7 +715,7 @@ export const VisualDiffCanvas: React.FC<Props> = ({
 
       {/* Main Viewport Stage */}
       <div
-        ref={stageRef}
+        ref={setStageNode}
         onWheel={handleWheel}
         onMouseDown={startPan}
         onMouseMove={moveStage}
@@ -665,14 +725,14 @@ export const VisualDiffCanvas: React.FC<Props> = ({
           endDrag();
           setCrosshair(null);
         }}
-        className={`relative flex-1 min-h-0 overflow-hidden ${bgClass} cursor-grab active:cursor-grabbing`}
+        className="relative flex-1 min-h-0 overflow-hidden bg-[#101219] cursor-grab active:cursor-grabbing"
       >
         {/* Mode 1: Side by Side */}
         {canCompareImages && mode === "side" && oldUrl && newUrl && (
           <div className="w-full h-full grid grid-cols-2 divide-x divide-indigo-500/40">
             {[
-              { label: "旧版", url: oldUrl },
-              { label: "新版", url: newUrl },
+              { label: "旧版", url: oldUrl, w: oldKnownW, h: oldKnownH, isNew: false },
+              { label: "新版", url: newUrl, w: newKnownW, h: newKnownH, isNew: true },
             ].map((panel) => (
               <div
                 key={panel.label}
@@ -683,17 +743,27 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                     y: ((e.clientY - r.top) / r.height) * 100,
                   });
                 }}
-                className="relative w-full h-full flex items-center justify-center overflow-hidden"
+                className="relative w-full h-full flex items-center justify-center overflow-hidden p-4"
               >
                 <span className="absolute top-2.5 left-2.5 z-10 px-2 py-0.5 rounded bg-black/65 text-white text-[11px] font-medium backdrop-blur-sm">
                   {panel.label}
+                  {panel.w && panel.h ? ` · ${panel.w}×${panel.h}` : ""}
                 </span>
-                <img
+                <SliceCanvasBox
                   src={panel.url}
                   alt={panel.label}
-                  draggable={false}
-                  style={imgStyle}
-                  className="max-w-[90%] max-h-[90%] object-contain pointer-events-none select-none"
+                  canvasBg={bg}
+                  stageWidth={Math.max(80, Math.floor(stageMeasure.width / 2))}
+                  stageHeight={stageMeasure.height}
+                  knownWidth={panel.w}
+                  knownHeight={panel.h}
+                  zoom={zoom}
+                  pan={pan}
+                  pixelated={pixelated && zoom >= 2}
+                  showTrimBox={showTrimBox}
+                  showCrosshair={showCenterGuide}
+                  paddingPx={32}
+                  onBoundsReady={panel.isNew ? setActiveBounds : undefined}
                 />
                 {crosshair && (
                   <>
@@ -716,20 +786,28 @@ export const VisualDiffCanvas: React.FC<Props> = ({
         {canCompareImages && mode === "swipe" && oldUrl && newUrl && (
           <div className="relative w-full h-full flex items-center justify-center">
             <span className="absolute top-2.5 left-2.5 z-20 px-2 py-0.5 rounded bg-black/65 text-white text-[11px] font-medium">
-              旧版
+              旧版{oldKnownW && oldKnownH ? ` · ${oldKnownW}×${oldKnownH}` : ""}
             </span>
             <span className="absolute top-2.5 right-2.5 z-20 px-2 py-0.5 rounded bg-indigo-600/85 text-white text-[11px] font-medium">
-              新版
+              新版{newKnownW && newKnownH ? ` · ${newKnownW}×${newKnownH}` : ""}
             </span>
 
             {/* Base: Old Image */}
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <img
+              <SliceCanvasBox
                 src={oldUrl}
                 alt="old"
-                draggable={false}
-                style={imgStyle}
-                className="max-w-[88%] max-h-[88%] object-contain"
+                canvasBg={bg}
+                stageWidth={stageMeasure.width}
+                stageHeight={stageMeasure.height}
+                knownWidth={oldKnownW}
+                knownHeight={oldKnownH}
+                zoom={zoom}
+                pan={pan}
+                pixelated={pixelated && zoom >= 2}
+                showTrimBox={showTrimBox}
+                showCrosshair={showCenterGuide}
+                paddingPx={36}
               />
             </div>
 
@@ -738,12 +816,21 @@ export const VisualDiffCanvas: React.FC<Props> = ({
               style={{ clipPath: `inset(0 0 0 ${swipePct}%)` }}
               className="absolute inset-0 flex items-center justify-center pointer-events-none"
             >
-              <img
+              <SliceCanvasBox
                 src={newUrl}
                 alt="new"
-                draggable={false}
-                style={imgStyle}
-                className="max-w-[88%] max-h-[88%] object-contain"
+                canvasBg={bg}
+                stageWidth={stageMeasure.width}
+                stageHeight={stageMeasure.height}
+                knownWidth={newKnownW}
+                knownHeight={newKnownH}
+                zoom={zoom}
+                pan={pan}
+                pixelated={pixelated && zoom >= 2}
+                showTrimBox={showTrimBox}
+                showCrosshair={showCenterGuide}
+                paddingPx={36}
+                onBoundsReady={setActiveBounds}
               />
             </div>
 
@@ -766,23 +853,43 @@ export const VisualDiffCanvas: React.FC<Props> = ({
         {/* Mode 3: Onion-Skin Overlay */}
         {canCompareImages && mode === "overlay" && oldUrl && newUrl && (
           <div className="relative w-full h-full flex items-center justify-center">
-            <img
-              src={oldUrl}
-              alt="old"
-              draggable={false}
-              style={imgStyle}
-              className="absolute max-w-[88%] max-h-[88%] object-contain pointer-events-none"
-            />
-            <img
-              src={newUrl}
-              alt="new"
-              draggable={false}
-              style={{
-                ...imgStyle,
-                opacity: spaceFlashOld ? 0 : overlayOpacity / 100,
-              }}
-              className="absolute max-w-[88%] max-h-[88%] object-contain pointer-events-none transition-opacity duration-75"
-            />
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <SliceCanvasBox
+                src={oldUrl}
+                alt="old"
+                canvasBg={bg}
+                stageWidth={stageMeasure.width}
+                stageHeight={stageMeasure.height}
+                knownWidth={oldKnownW}
+                knownHeight={oldKnownH}
+                zoom={zoom}
+                pan={pan}
+                pixelated={pixelated && zoom >= 2}
+                showTrimBox={false}
+                showCrosshair={false}
+                paddingPx={36}
+              />
+            </div>
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <SliceCanvasBox
+                src={newUrl}
+                alt="new"
+                canvasBg={bg}
+                stageWidth={stageMeasure.width}
+                stageHeight={stageMeasure.height}
+                knownWidth={newKnownW}
+                knownHeight={newKnownH}
+                zoom={zoom}
+                pan={pan}
+                pixelated={pixelated && zoom >= 2}
+                showTrimBox={showTrimBox}
+                showCrosshair={showCenterGuide}
+                opacity={spaceFlashOld ? 0 : overlayOpacity / 100}
+                paddingPx={36}
+                onBoundsReady={setActiveBounds}
+                className="transition-opacity duration-75"
+              />
+            </div>
           </div>
         )}
 
@@ -799,12 +906,20 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 像素对比失败: {pixelError}
               </div>
             ) : pixelDiff ? (
-              <img
+              <SliceCanvasBox
                 src={`data:image/png;base64,${pixelDiff.png_base64}`}
                 alt="pixel diff"
-                draggable={false}
-                style={imgStyle}
-                className="max-w-[88%] max-h-[88%] object-contain pointer-events-none"
+                canvasBg={bg}
+                stageWidth={stageMeasure.width}
+                stageHeight={stageMeasure.height}
+                knownWidth={Math.max(oldKnownW ?? 0, newKnownW ?? 0) || null}
+                knownHeight={Math.max(oldKnownH ?? 0, newKnownH ?? 0) || null}
+                zoom={zoom}
+                pan={pan}
+                pixelated={pixelated && zoom >= 2}
+                showTrimBox={false}
+                showCrosshair={showCenterGuide}
+                paddingPx={36}
               />
             ) : null}
           </div>
@@ -813,16 +928,34 @@ export const VisualDiffCanvas: React.FC<Props> = ({
         {/* Single Image View (Added / Deleted / Renamed) */}
         {canShowSingleImage && (
           <div className="relative w-full h-full flex items-center justify-center">
-            <img
+            <SliceCanvasBox
               src={(newUrl ?? oldUrl)!}
               alt={item.rel_path}
-              draggable={false}
-              style={imgStyle}
-              className={`max-w-[88%] max-h-[88%] object-contain pointer-events-none ${
-                item.change_type === "deleted" ? "opacity-75" : ""
-              }`}
+              canvasBg={bg}
+              stageWidth={stageMeasure.width}
+              stageHeight={stageMeasure.height}
+              knownWidth={newUrl ? newKnownW : oldKnownW}
+              knownHeight={newUrl ? newKnownH : oldKnownH}
+              zoom={zoom}
+              pan={pan}
+              pixelated={pixelated && zoom >= 2}
+              showTrimBox={showTrimBox}
+              showCrosshair={showCenterGuide}
+              opacity={item.change_type === "deleted" ? 0.75 : 1}
+              paddingPx={36}
+              onBoundsReady={setActiveBounds}
             />
           </div>
+        )}
+
+        {/* Bottom-left Slice Dimensions & Trim Metrics HUD */}
+        {(canCompareImages || canShowSingleImage) && mode !== "pixel" && (
+          <SliceMetricsHud
+            width={newUrl ? newKnownW : oldKnownW}
+            height={newUrl ? newKnownH : oldKnownH}
+            bounds={activeBounds}
+            showTrimBox={showTrimBox}
+          />
         )}
       </div>
     </div>

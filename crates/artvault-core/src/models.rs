@@ -47,6 +47,7 @@ pub struct LintRulesConfig {
     pub check_dimension_change: bool,
     pub check_even_dimensions: bool,
     pub check_multiple_of_4: bool,
+    pub skip_lint_globs: Vec<String>,
     pub align_exempt_globs: Vec<String>,
     pub check_max_resolution: bool,
     pub max_resolution_px: u32,
@@ -64,6 +65,7 @@ impl Default for LintRulesConfig {
             check_dimension_change: true,
             check_even_dimensions: true,
             check_multiple_of_4: true,
+            skip_lint_globs: Vec::new(),
             align_exempt_globs: Vec::new(),
             check_max_resolution: true,
             max_resolution_px: 2048,
@@ -356,6 +358,54 @@ pub struct AgentReviewRecord {
     pub applied_status: Option<ReviewStatus>,
     pub duration_ms: u64,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectoryAgentReviewRecord {
+    pub id: i64,
+    pub project_id: String,
+    pub revision_id: String,
+    pub dir_path: String,
+    pub include_subdirs: bool,
+    pub tool: String,
+    pub model: String,
+    pub overall_verdict: AgentVerdict,
+    pub overall_risk: AgentRiskLevel,
+    pub summary: String,
+    pub missing_assets: Vec<String>,
+    pub consistency_issues: Vec<String>,
+    pub recommendations: Vec<String>,
+    pub art_feedback: String,
+    pub extra_instruction: String,
+    pub item_count: usize,
+    pub reviewed_count: usize,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+    pub duration_ms: u64,
+    pub created_at: i64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectoryReviewRequest {
+    pub project_id: String,
+    pub revision_selector: String,
+    pub dir_path: String,
+    #[serde(default = "default_true")]
+    pub include_subdirs: bool,
+    #[serde(default = "default_true")]
+    pub exclude_noise: bool,
+    #[serde(default = "default_true")]
+    pub skip_already_reviewed: bool,
+    #[serde(default)]
+    pub extra_instruction: String,
+    #[serde(default)]
+    pub override_tool: Option<AgentToolKind>,
+    #[serde(default)]
+    pub override_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

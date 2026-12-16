@@ -13,6 +13,9 @@ import type {
   AuditLogEntry,
   CliInfo,
   DiffResult,
+  DirectoryAgentReviewRecord,
+  DirectoryReviewRequest,
+  DirectoryReviewRunResult,
   ExportResult,
   GlobalConfig,
   PixelDiffSummary,
@@ -269,6 +272,16 @@ export const api = {
       overrideConfig: overrideConfig ?? null,
     }),
   cancelAgentBatchReview: () => invoke<void>("cancel_agent_batch_review"),
+  listDirectoryAgentReviews: (projectId: string) =>
+    invoke<DirectoryAgentReviewRecord[]>("list_directory_agent_reviews", { projectId }),
+  getDirectoryAgentReviewHistory: (projectId: string, dirPath: string, limit = 10) =>
+    invoke<DirectoryAgentReviewRecord[]>("get_directory_agent_review_history", {
+      projectId,
+      dirPath,
+      limit,
+    }),
+  runAgentReviewDirectory: (req: DirectoryReviewRequest) =>
+    invoke<DirectoryReviewRunResult>("run_agent_review_directory", { req }),
   revealInExplorer: (targetPath: string, selectFile = false) =>
     invoke<void>("reveal_in_explorer", { targetPath, selectFile }),
 };

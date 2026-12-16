@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Bot,
+  BoxSelect,
   CheckCheck,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Copy,
+  Crosshair,
   Database,
   Download,
   DownloadCloud,
@@ -44,7 +46,6 @@ import type {
 } from "../types";
 import { buildFullNasPath, copyImageUrlToClipboard, openContextMenu } from "./ContextMenu";
 import {
-  canvasBgClass,
   type CanvasBgMode,
   getFileName,
   isFontAsset,
@@ -52,6 +53,15 @@ import {
   isTextPreviewable,
   reviewStatusBadge,
 } from "./assetBrowserUtils";
+import {
+  type AlphaBounds,
+  loadBoolPref,
+  saveBoolPref,
+  SLICE_PREF_KEYS,
+  SliceCanvasBox,
+  SliceMetricsHud,
+  useMeasuredStage,
+} from "./SliceInspectFrame";
 
 interface AssetPreviewPanelProps {
   entry: RevisionEntry | null;
@@ -309,6 +319,30 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const dragOriginRef = useRef({ x: 0, y: 0, px: 0, py: 0 });
+  const stageMeasure = useMeasuredStage();
+  const lbStageMeasure = useMeasuredStage();
+  const [showTrimBox, setShowTrimBox] = useState<boolean>(() =>
+    loadBoolPref(SLICE_PREF_KEYS.trim, true),
+  );
+  const [showCrosshair, setShowCrosshair] = useState<boolean>(() =>
+    loadBoolPref(SLICE_PREF_KEYS.crosshair, false),
+  );
+  const [sliceBounds, setSliceBounds] = useState<AlphaBounds | null>(null);
+
+  const toggleTrimBox = () => {
+    setShowTrimBox((prev) => {
+      const next = !prev;
+      saveBoolPref(SLICE_PREF_KEYS.trim, next);
+      return next;
+    });
+  };
+  const toggleCrosshair = () => {
+    setShowCrosshair((prev) => {
+      const next = !prev;
+      saveBoolPref(SLICE_PREF_KEYS.crosshair, next);
+      return next;
+    });
+  };
 
   const [pulling, setPulling] = useState(false);
   const [exportingHistory, setExportingHistory] = useState(false);
@@ -704,14 +738,39 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 </button>
               </div>
 
-              {/* 4 canvas background swatches */}
-              <div className="flex items-center gap-1">
+              {/* Slice guides + 4 canvas background swatches */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={toggleTrimBox}
+                  title="显示非透明实体包围盒与四周透明留白像素"
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                    showTrimBox
+                      ? "bg-amber-500/18 border-amber-400/50 text-amber-300"
+                      : "bg-bg-elevated border-border-subtle text-text-muted hover:text-text-primary"
+                  }`}
+                >
+                  <BoxSelect className="w-3 h-3" />
+                  实体框
+                </button>
+                <button
+                  onClick={toggleCrosshair}
+                  title="显示切图中心十字准星（检查图标是否居中）"
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                    showCrosshair
+                      ? "bg-sky-500/18 border-sky-400/50 text-sky-300"
+                      : "bg-bg-elevated border-border-subtle text-text-muted hover:text-text-primary"
+                  }`}
+                >
+                  <Crosshair className="w-3 h-3" />
+                  十字线
+                </button>
+                <div className="h-3.5 w-px bg-border-subtle mx-0.5" />
                 {(
                   [
-                    ["checker", "棋盘格", "checkerboard-bg"],
-                    ["dark", "纯黑底", "bg-neutral-950"],
-                    ["gray", "中灰底", "bg-neutral-500"],
-                    ["light", "纯白底", "bg-white"],
+                    ["checker", "切图内棋盘格", "checkerboard-bg"],
+                    ["dark", "切图内纯黑底", "bg-neutral-950"],
+                    ["gray", "切图内中灰底", "bg-neutral-500"],
+                    ["light", "切图内纯白底", "bg-white"],
                   ] as [CanvasBgMode, string, string][]
                 ).map(([bg, label, cls]) => (
                   <button
@@ -731,6 +790,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
 
           {imgUrl ? (
             <div
+              ref={stageMeasure.ref}
               onWheel={handleWheel}
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
@@ -739,19 +799,31 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               onDoubleClick={() => onSetLightboxOpen(true)}
               onContextMenu={(e) => onContextMenu(e, entry)}
               title="滚轮缩放 · 拖拽平移 · 双击或按 Space 全屏看图"
-              className={`flex-1 flex items-center justify-center overflow-hidden p-3 ${canvasBgClass(
-                canvasBg,
-              )} ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
+              className={`relative flex-1 flex items-center justify-center overflow-hidden p-4 bg-[#101219] ${
+                dragging ? "cursor-grabbing" : "cursor-grab"
+              }`}
             >
-              <img
+              <SliceCanvasBox
                 src={imgUrl}
                 alt={entry.rel_path}
-                draggable={false}
-                style={{
-                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                  imageRendering: zoom >= 2 ? "pixelated" : "auto",
-                }}
-                className="max-w-full max-h-full object-contain transition-transform duration-75"
+                canvasBg={canvasBg}
+                stageWidth={stageMeasure.width}
+                stageHeight={stageMeasure.height}
+                knownWidth={imgMeta?.width ?? entry.meta.psd?.width}
+                knownHeight={imgMeta?.height ?? entry.meta.psd?.height}
+                zoom={zoom}
+                pan={pan}
+                pixelated={zoom >= 2}
+                showTrimBox={showTrimBox}
+                showCrosshair={showCrosshair}
+                paddingPx={26}
+                onBoundsReady={setSliceBounds}
+              />
+              <SliceMetricsHud
+                width={imgMeta?.width ?? entry.meta.psd?.width}
+                height={imgMeta?.height ?? entry.meta.psd?.height}
+                bounds={sliceBounds}
+                showTrimBox={showTrimBox}
               />
             </div>
           ) : isFont ? (
@@ -1291,6 +1363,31 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 </button>
               </div>
 
+              <button
+                onClick={toggleTrimBox}
+                title="显示非透明实体包围盒与四周透明留白"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                  showTrimBox
+                    ? "bg-amber-500/20 border-amber-400/50 text-amber-300"
+                    : "bg-white/10 border-white/15 text-white/75 hover:text-white"
+                }`}
+              >
+                <BoxSelect className="w-3.5 h-3.5" />
+                实体框
+              </button>
+              <button
+                onClick={toggleCrosshair}
+                title="显示中心十字准星"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                  showCrosshair
+                    ? "bg-sky-500/20 border-sky-400/50 text-sky-300"
+                    : "bg-white/10 border-white/15 text-white/75 hover:text-white"
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                十字线
+              </button>
+
               {(
                 [
                   ["checker", "checkerboard-bg"],
@@ -1320,6 +1417,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
 
           {/* Center Image Stage */}
           <div
+            ref={lbStageMeasure.ref}
             onClick={(e) => e.stopPropagation()}
             onWheel={(e) => {
               e.preventDefault();
@@ -1340,9 +1438,9 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
             }}
             onMouseUp={() => setLbDragging(false)}
             onMouseLeave={() => setLbDragging(false)}
-            className={`relative flex-1 flex items-center justify-center overflow-hidden p-8 ${canvasBgClass(
-              canvasBg,
-            )} ${lbDragging ? "cursor-grabbing" : "cursor-grab"}`}
+            className={`relative flex-1 flex items-center justify-center overflow-hidden p-10 bg-[#101219] ${
+              lbDragging ? "cursor-grabbing" : "cursor-grab"
+            }`}
           >
             <button
               onClick={(e) => {
@@ -1355,15 +1453,28 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               <ChevronLeft className="w-5 h-5" />
             </button>
 
-            <img
+            <SliceCanvasBox
               src={imgUrl}
               alt={entry.rel_path}
-              draggable={false}
-              style={{
-                transform: `translate(${lbPan.x}px, ${lbPan.y}px) scale(${lbZoom})`,
-                imageRendering: lbZoom >= 2 ? "pixelated" : "auto",
-              }}
-              className="max-w-full max-h-full object-contain transition-transform duration-75"
+              canvasBg={canvasBg}
+              stageWidth={lbStageMeasure.width}
+              stageHeight={lbStageMeasure.height}
+              knownWidth={imgMeta?.width ?? entry.meta.psd?.width}
+              knownHeight={imgMeta?.height ?? entry.meta.psd?.height}
+              zoom={lbZoom}
+              pan={lbPan}
+              pixelated={lbZoom >= 2}
+              showTrimBox={showTrimBox}
+              showCrosshair={showCrosshair}
+              paddingPx={48}
+              onBoundsReady={setSliceBounds}
+            />
+
+            <SliceMetricsHud
+              width={imgMeta?.width ?? entry.meta.psd?.width}
+              height={imgMeta?.height ?? entry.meta.psd?.height}
+              bounds={sliceBounds}
+              showTrimBox={showTrimBox}
             />
 
             <button

@@ -7,7 +7,7 @@ use image::{ImageFormat, Rgba, RgbaImage};
 
 use crate::error::Result;
 use crate::handler::ImageHandler;
-use crate::lint::evaluate_lint_rules;
+use crate::lint::CompiledLintRules;
 use crate::models::{
     AgentReviewRecord, ChangeType, DiffItem, DiffStats, LintRulesConfig, PixelDiffSummary,
     ReviewProgress, ReviewStateRecord, ReviewStatus, RevisionEntry,
@@ -180,6 +180,7 @@ pub fn enrich_diff_items(
 ) -> (Vec<DiffItem>, DiffStats) {
     let mut stats = DiffStats::default();
     let mut items = Vec::with_capacity(pairs.len());
+    let compiled_lint = CompiledLintRules::new(lint_rules);
 
     for pair in pairs {
         let fingerprint = content_fingerprint_for_pair(&pair);
@@ -193,8 +194,11 @@ pub fn enrich_diff_items(
             ),
         };
 
+        let skip_lint = compiled_lint.is_skipped(&pair.rel_path);
+
         let dimension_changed = if pair.change_type == ChangeType::Modified
             && lint_rules.check_dimension_change
+            && !skip_lint
         {
             match (
                 pair.old_entry.as_ref().and_then(|e| e.meta.image.as_ref()),
@@ -208,7 +212,7 @@ pub fn enrich_diff_items(
         };
 
         let lint_warnings = match &pair.new_entry {
-            Some(ne) => evaluate_lint_rules(&ne.rel_path, ne.size, ne.asset_kind, &ne.meta, lint_rules),
+            Some(ne) => compiled_lint.evaluate(&ne.rel_path, ne.size, ne.asset_kind, &ne.meta),
             None => Vec::new(),
         };
 

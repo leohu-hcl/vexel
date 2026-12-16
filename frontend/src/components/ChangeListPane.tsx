@@ -243,6 +243,24 @@ export const ChangeListPane: React.FC = () => {
         disabled: !!agentBatchState,
         onClick: () => runAgentReviewSingle(item),
       },
+      ...(() => {
+        const dirIdx = item.rel_path.lastIndexOf("/");
+        const itemDir = dirIdx > 0 ? item.rel_path.slice(0, dirIdx) : "";
+        const sameDirItems = diffResult.items.filter((it) => {
+          const i = it.rel_path.lastIndexOf("/");
+          const d = i > 0 ? it.rel_path.slice(0, i) : "";
+          return d === itemDir;
+        });
+        if (sameDirItems.length <= 1) return [];
+        return [
+          {
+            label: `使用 ${activeTool} 联合审核同目录变更 (${itemDir || "/"} · ${sameDirItems.length} 项)`,
+            icon: <Bot className="w-3.5 h-3.5 text-indigo-400" />,
+            disabled: !!agentBatchState,
+            onClick: () => runAgentReviewBatch(sameDirItems),
+          },
+        ];
+      })(),
       ...(ai && (ai.verdict === "approve" || ai.verdict === "ignore")
         ? [
             {
