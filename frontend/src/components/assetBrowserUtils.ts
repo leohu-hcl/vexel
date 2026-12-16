@@ -1,6 +1,15 @@
 import type { RevisionEntry, ReviewStatus } from "../types";
+import { REVIEW_STATUS_TOKENS } from "./statusTokens";
 
-export type BrowserAssetCategory = "all" | "image" | "psd" | "font" | "spine" | "other";
+export type BrowserAssetCategory =
+  | "all"
+  | "image"
+  | "psd"
+  | "audio"
+  | "video"
+  | "font"
+  | "spine"
+  | "other";
 export type BrowserSortKey =
   | "path_asc"
   | "name_asc"
@@ -25,6 +34,8 @@ const NOISE_EXTENSIONS = new Set([
 
 const FONT_EXTENSIONS = new Set(["ttf", "otf", "woff", "woff2", "ttc"]);
 const SPINE_EXTENSIONS = new Set(["spine", "skel", "atlas"]);
+const AUDIO_EXTENSIONS = new Set(["wav", "mp3", "ogg", "flac", "m4a", "aac"]);
+const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "mov"]);
 const TEXT_PREVIEW_EXTENSIONS = new Set([
   "json",
   "txt",
@@ -71,6 +82,14 @@ export function isFontAsset(relPath: string): boolean {
   return FONT_EXTENSIONS.has(getExtension(relPath));
 }
 
+export function isAudioAsset(relPath: string): boolean {
+  return AUDIO_EXTENSIONS.has(getExtension(relPath));
+}
+
+export function isVideoAsset(relPath: string): boolean {
+  return VIDEO_EXTENSIONS.has(getExtension(relPath));
+}
+
 export function isPsdAsset(entry: RevisionEntry): boolean {
   if (entry.asset_kind === "psd") return true;
   const ext = getExtension(entry.rel_path);
@@ -95,6 +114,8 @@ export function isTextPreviewable(entry: RevisionEntry): boolean {
 export function classifyAssetCategory(entry: RevisionEntry): Exclude<BrowserAssetCategory, "all"> {
   if (isPsdAsset(entry)) return "psd";
   if (entry.asset_kind === "image") return "image";
+  if (entry.asset_kind === "audio" || isAudioAsset(entry.rel_path)) return "audio";
+  if (isVideoAsset(entry.rel_path)) return "video";
   if (entry.asset_kind === "font" || isFontAsset(entry.rel_path)) return "font";
   if (isSpineAsset(entry)) return "spine";
   return "other";
@@ -118,32 +139,12 @@ export function reviewStatusBadge(status?: ReviewStatus | null): {
   className: string;
   dotClass: string;
 } | null {
-  switch (status) {
-    case "approved":
-      return {
-        label: "已放行",
-        className: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
-        dotClass: "bg-emerald-400",
-      };
-    case "synced":
-      return {
-        label: "已同步",
-        className: "bg-sky-500/20 text-sky-300 border-sky-500/40",
-        dotClass: "bg-sky-400",
-      };
-    case "pending":
-      return {
-        label: "待审",
-        className: "bg-amber-500/20 text-amber-300 border-amber-500/40",
-        dotClass: "bg-amber-400",
-      };
-    case "ignored":
-      return {
-        label: "已忽略",
-        className: "bg-slate-500/20 text-slate-300 border-slate-500/40",
-        dotClass: "bg-slate-400",
-      };
-    default:
-      return null;
-  }
+  if (!status) return null;
+  const tok = REVIEW_STATUS_TOKENS[status];
+  if (!tok) return null;
+  return {
+    label: tok.shortLabel,
+    className: tok.badgeClass,
+    dotClass: tok.dotClass,
+  };
 }

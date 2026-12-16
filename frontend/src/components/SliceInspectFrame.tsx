@@ -1,6 +1,29 @@
 import React, { useEffect, useState } from "react";
 import { canvasBgClass, type CanvasBgMode } from "./assetBrowserUtils";
 
+export type SliceAnchorAlign = "center" | "top-left" | "bottom-center";
+
+export type NineSliceSymmetry = "hv" | "all" | "free";
+
+export interface NineSliceGuides {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export type NineSliceEdge = keyof NineSliceGuides;
+
+export interface PixelSample {
+  x: number;
+  y: number;
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+  hex: string;
+}
+
 export interface AlphaBounds {
   width: number;
   height: number;
@@ -16,17 +39,28 @@ export interface AlphaBounds {
   padLeft: number;
   padRight: number;
   hasTransparency: boolean;
+  /** Number of faint ghost pixels with 1 <= alpha <= 15 (often accidental Photoshop edge bleed) */
+  faintNoisePixels: number;
 }
 
 const MAX_BOUNDS_CACHE = 64;
 const boundsCache = new Map<string, AlphaBounds>();
 
-function cacheBounds(key: string, val: AlphaBounds) {
-  if (boundsCache.has(key)) boundsCache.delete(key);
-  boundsCache.set(key, val);
-  if (boundsCache.size > MAX_BOUNDS_CACHE) {
-    const oldest = boundsCache.keys().next().value;
-    if (oldest !== undefined) boundsCache.delete(oldest);
+const MAX_ALPHA_MAP_CACHE = 24;
+const alphaMapCache = new Map<string, string>();
+
+const MAX_PIXEL_BUF_CACHE = 8;
+const pixelBufCache = new Map<
+  string,
+  { width: number; height: number; natW: number; natH: number; data: Uint8ClampedArray }
+>();
+
+function cacheLru<V>(map: Map<string, V>, max: number, key: string, val: V) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  if (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
   }
 }
 
@@ -35,8 +69,40 @@ export function getCachedAlphaBounds(srcKey: string): AlphaBounds | null {
 }
 
 /**
+ * Compute new pan offset so zooming from `prevZoom` to `nextZoom` keeps the pixel
+ * directly under `(clientX, clientY)` stationary inside `stageRect`.
+ */
+export function zoomAroundCursor(
+  prevZoom: number,
+  nextZoom: number,
+  prevPan: { x: number; y: number },
+  clientX: number,
+  clientY: number,
+  stageRect: DOMRect,
+): { x: number; y: number } {
+  if (prevZoom <= 0 || nextZoom === prevZoom) return prevPan;
+  const dx = clientX - (stageRect.left + stageRect.width / 2);
+  const dy = clientY - (stageRect.top + stageRect.height / 2);
+  const ratio = nextZoom / prevZoom;
+  return {
+    x: Number((dx - (dx - prevPan.x) * ratio).toFixed(1)),
+    y: Number((dy - (dy - prevPan.y) * ratio).toFixed(1)),
+  };
+}
+
+function toHex2(n: number): string {
+  return n.toString(16).padStart(2, "0").toUpperCase();
+}
+
+export function formatPixelHex(r: number, g: number, b: number, a: number): string {
+  return a < 255
+    ? `#${toHex2(r)}${toHex2(g)}${toHex2(b)}${toHex2(a)}`
+    : `#${toHex2(r)}${toHex2(g)}${toHex2(b)}`;
+}
+
+/**
  * Measure exact non-transparent bounding box (Trim Box) & 4-side padding from a loaded HTMLImageElement.
- * Immediately frees the transient offscreen canvas to avoid retaining GPU/RAM buffers.
+ * Aligned with backend `handler.rs` threshold (`alpha > 2`) and additionally tracks faint ghost pixels (`1 <= alpha <= 15`).
  */
 export function measureAlphaBounds(
   img: HTMLImageElement,
@@ -49,7 +115,6 @@ export function measureAlphaBounds(
   const natH = img.naturalHeight;
   if (!natW || !natH) return null;
 
-  // Cap scan resolution at 2048px per side for ultra-large textures while keeping small/normal UI slices 1:1 exact
   const maxDim = Math.max(natW, natH);
   const scale = maxDim > 2048 ? 2048 / maxDim : 1;
   const scanW = Math.max(1, Math.round(natW * scale));
@@ -75,13 +140,15 @@ export function measureAlphaBounds(
     let maxX = -1;
     let maxY = -1;
     let hasTransparency = false;
+    let faintNoisePixels = 0;
 
     for (let y = 0; y < scanH; y++) {
       const rowOffset = y * scanW * 4;
       for (let x = 0; x < scanW; x++) {
         const a = data[rowOffset + x * 4 + 3];
         if (a < 255) hasTransparency = true;
-        if (a > 0) {
+        if (a >= 1 && a <= 15) faintNoisePixels++;
+        if (a > 2) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
@@ -107,6 +174,7 @@ export function measureAlphaBounds(
         padLeft: natW,
         padRight: 0,
         hasTransparency: true,
+        faintNoisePixels,
       };
     } else {
       const rMinX = scale === 1 ? minX : Math.min(natW - 1, Math.floor(minX / scale));
@@ -130,11 +198,105 @@ export function measureAlphaBounds(
         padLeft: rMinX,
         padRight: Math.max(0, natW - 1 - rMaxX),
         hasTransparency,
+        faintNoisePixels,
       };
     }
 
-    cacheBounds(srcKey, result);
+    cacheLru(boundsCache, MAX_BOUNDS_CACHE, srcKey, result);
     return result;
+  } catch {
+    return null;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * Render an Alpha Channel + Faint-Noise Heatmap image:
+ * - `alpha === 0`: solid dark `#090a0e`
+ * - `1 <= alpha <= 15`: bright neon red `#ff2850` (immediately reveals dirty ghost alpha pixels!)
+ * - `alpha > 15`: grayscale `[a, a, a]`
+ */
+export function buildAlphaInspectDataUrl(
+  img: HTMLImageElement,
+  srcKey: string,
+): string | null {
+  const cached = alphaMapCache.get(srcKey);
+  if (cached) return cached;
+
+  const natW = img.naturalWidth;
+  const natH = img.naturalHeight;
+  if (!natW || !natH) return null;
+
+  const maxDim = Math.max(natW, natH);
+  const scale = maxDim > 1536 ? 1536 / maxDim : 1;
+  const w = Math.max(1, Math.round(natW * scale));
+  const h = Math.max(1, Math.round(natH * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+
+  try {
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3];
+      if (a === 0) {
+        d[i] = 9;
+        d[i + 1] = 10;
+        d[i + 2] = 14;
+        d[i + 3] = 255;
+      } else if (a <= 15) {
+        d[i] = 255;
+        d[i + 1] = 40;
+        d[i + 2] = 80;
+        d[i + 3] = 255;
+      } else {
+        d[i] = a;
+        d[i + 1] = a;
+        d[i + 2] = a;
+        d[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    const url = canvas.toDataURL("image/png");
+    cacheLru(alphaMapCache, MAX_ALPHA_MAP_CACHE, srcKey, url);
+    return url;
+  } catch {
+    return null;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+export function getOrCapturePixelBuffer(img: HTMLImageElement, srcKey: string) {
+  const existing = pixelBufCache.get(srcKey);
+  if (existing) return existing;
+  const natW = img.naturalWidth;
+  const natH = img.naturalHeight;
+  if (!natW || !natH) return null;
+  const maxDim = Math.max(natW, natH);
+  const scale = maxDim > 2048 ? 2048 / maxDim : 1;
+  const w = Math.max(1, Math.round(natW * scale));
+  const h = Math.max(1, Math.round(natH * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  try {
+    ctx.drawImage(img, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const entry = { width: w, height: h, natW, natH, data };
+    cacheLru(pixelBufCache, MAX_PIXEL_BUF_CACHE, srcKey, entry);
+    return entry;
   } catch {
     return null;
   } finally {
@@ -237,11 +399,24 @@ interface SliceCanvasBoxProps {
   stageHeight: number;
   knownWidth?: number | null;
   knownHeight?: number | null;
+  /** Optional shared fitScale so two differently-sized images in Swipe/Overlay compare at identical pixel scale */
+  forcedFitScale?: number | null;
+  /** Reference box dimensions (in CSS px after forcedFitScale) for anchor alignment */
+  anchorRefBox?: { width: number; height: number } | null;
+  anchorAlign?: SliceAnchorAlign;
   zoom: number;
   pan: { x: number; y: number };
   pixelated?: boolean;
   showTrimBox?: boolean;
   showCrosshair?: boolean;
+  alphaInspectMode?: boolean;
+  nineSlice?: NineSliceGuides | null;
+  nineSliceSymmetry?: NineSliceSymmetry;
+  onNineSliceChange?: (next: NineSliceGuides) => void;
+  onImageReady?: (img: HTMLImageElement) => void;
+  eyedropperActive?: boolean;
+  onPixelHover?: (sample: PixelSample | null) => void;
+  onPixelClick?: (sample: PixelSample) => void;
   opacity?: number;
   paddingPx?: number;
   onBoundsReady?: (bounds: AlphaBounds | null) => void;
@@ -257,34 +432,89 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
   stageHeight,
   knownWidth,
   knownHeight,
+  forcedFitScale = null,
+  anchorRefBox = null,
+  anchorAlign = "center",
   zoom,
   pan,
   pixelated = false,
   showTrimBox = true,
   showCrosshair = false,
+  alphaInspectMode = false,
+  nineSlice = null,
+  nineSliceSymmetry = "hv",
+  onNineSliceChange,
+  onImageReady,
+  eyedropperActive = false,
+  onPixelHover,
+  onPixelClick,
   opacity = 1,
   paddingPx = 28,
   onBoundsReady,
   onNaturalSize,
   className = "",
 }) => {
+  const boxRef = React.useRef<HTMLDivElement | null>(null);
+  const imgRef = React.useRef<HTMLImageElement | null>(null);
   const [natSize, setNatSize] = useState<{ w: number; h: number }>({
     w: knownWidth ?? 0,
     h: knownHeight ?? 0,
   });
   const [bounds, setBounds] = useState<AlphaBounds | null>(() => getCachedAlphaBounds(src));
+  const [alphaMapUrl, setAlphaMapUrl] = useState<string | null>(
+    () => alphaMapCache.get(src) ?? null,
+  );
+  const [draggingEdge, setDraggingEdge] = useState<NineSliceEdge | null>(null);
+  const [hoverEdge, setHoverEdge] = useState<NineSliceEdge | null>(null);
+  const nineSliceRef = React.useRef<NineSliceGuides | null>(nineSlice);
+  nineSliceRef.current = nineSlice;
+  const symmetryRef = React.useRef<NineSliceSymmetry>(nineSliceSymmetry);
+  symmetryRef.current = nineSliceSymmetry;
+  const onNineSliceChangeRef = React.useRef(onNineSliceChange);
+  onNineSliceChangeRef.current = onNineSliceChange;
 
   useEffect(() => {
     setNatSize({ w: knownWidth ?? 0, h: knownHeight ?? 0 });
     const cached = getCachedAlphaBounds(src);
     setBounds(cached);
+    setAlphaMapUrl(alphaMapCache.get(src) ?? null);
     onBoundsReady?.(cached);
+    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      onImageReady?.(imgRef.current);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src, knownWidth, knownHeight]);
 
+  useEffect(() => {
+    if (!alphaInspectMode || alphaMapUrl || !imgRef.current?.complete) return;
+    if (imgRef.current.naturalWidth > 0) {
+      setAlphaMapUrl(buildAlphaInspectDataUrl(imgRef.current, src));
+    }
+  }, [alphaInspectMode, alphaMapUrl, src]);
+
   const effectiveW = natSize.w || knownWidth || 0;
   const effectiveH = natSize.h || knownHeight || 0;
-  const fitted = computeFittedSliceBox(stageWidth, stageHeight, effectiveW, effectiveH, paddingPx);
+  const fitted =
+    forcedFitScale && effectiveW > 0 && effectiveH > 0
+      ? {
+          width: Math.max(1, Math.round(effectiveW * forcedFitScale)),
+          height: Math.max(1, Math.round(effectiveH * forcedFitScale)),
+          fitScale: forcedFitScale,
+        }
+      : computeFittedSliceBox(stageWidth, stageHeight, effectiveW, effectiveH, paddingPx);
+
+  // Anchor offset relative to shared reference box center (applied in unzoomed image space)
+  let anchorDx = 0;
+  let anchorDy = 0;
+  if (fitted && anchorRefBox && anchorAlign !== "center") {
+    if (anchorAlign === "top-left") {
+      anchorDx = -(anchorRefBox.width - fitted.width) / 2;
+      anchorDy = -(anchorRefBox.height - fitted.height) / 2;
+    } else if (anchorAlign === "bottom-center") {
+      anchorDx = 0;
+      anchorDy = (anchorRefBox.height - fitted.height) / 2;
+    }
+  }
 
   const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget;
@@ -294,9 +524,40 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
       setNatSize({ w, h });
       onNaturalSize?.(w, h);
     }
+    onImageReady?.(img);
     const measured = measureAlphaBounds(img, src);
     setBounds(measured);
     onBoundsReady?.(measured);
+    if (alphaInspectMode) {
+      setAlphaMapUrl(buildAlphaInspectDataUrl(img, src));
+    }
+  };
+
+  const sampleAtEvent = (e: React.MouseEvent<HTMLDivElement>): PixelSample | null => {
+    const img = imgRef.current;
+    if (!img || !img.complete || img.naturalWidth === 0) return null;
+    const buf = getOrCapturePixelBuffer(img, src);
+    if (!buf) return null;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const nx = Math.max(0, Math.min(0.99999, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(0.99999, (e.clientY - rect.top) / rect.height));
+    const sx = Math.min(buf.width - 1, Math.floor(nx * buf.width));
+    const sy = Math.min(buf.height - 1, Math.floor(ny * buf.height));
+    const idx = (sy * buf.width + sx) * 4;
+    const r = buf.data[idx];
+    const g = buf.data[idx + 1];
+    const b = buf.data[idx + 2];
+    const a = buf.data[idx + 3];
+    return {
+      x: Math.min(buf.natW - 1, Math.floor(nx * buf.natW)),
+      y: Math.min(buf.natH - 1, Math.floor(ny * buf.natH)),
+      r,
+      g,
+      b,
+      a,
+      hex: formatPixelHex(r, g, b, a),
+    };
   };
 
   const hasTrim =
@@ -307,21 +568,140 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
     effectiveH > 0 &&
     (bounds.padTop > 0 || bounds.padBottom > 0 || bounds.padLeft > 0 || bounds.padRight > 0);
 
+  const startNineSliceEdgeDrag = (edge: NineSliceEdge, e: React.MouseEvent) => {
+    if (!onNineSliceChangeRef.current || !boxRef.current || effectiveW <= 0 || effectiveH <= 0) {
+      return;
+    }
+    e.stopPropagation();
+    e.preventDefault();
+    setDraggingEdge(edge);
+
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor =
+      edge === "left" || edge === "right" ? "ew-resize" : "ns-resize";
+
+    const updateFromClient = (clientX: number, clientY: number, altKey: boolean, shiftKey: boolean) => {
+      const box = boxRef.current;
+      const cur = nineSliceRef.current;
+      const emit = onNineSliceChangeRef.current;
+      if (!box || !cur || !emit) return;
+      const rect = box.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      // Alt temporarily breaks symmetry (single-edge fine tune); Shift temporarily enables symmetry in free mode
+      let sym = symmetryRef.current;
+      if (altKey) sym = "free";
+      else if (shiftKey && sym === "free") sym = "hv";
+
+      let rawVal = 0;
+      if (edge === "left") {
+        rawVal = Math.round(((clientX - rect.left) / rect.width) * effectiveW);
+      } else if (edge === "right") {
+        rawVal = Math.round(((rect.right - clientX) / rect.width) * effectiveW);
+      } else if (edge === "top") {
+        rawVal = Math.round(((clientY - rect.top) / rect.height) * effectiveH);
+      } else {
+        rawVal = Math.round(((rect.bottom - clientY) / rect.height) * effectiveH);
+      }
+
+      const next: NineSliceGuides = { ...cur };
+      if (sym === "all") {
+        const cap = Math.max(0, Math.floor((Math.min(effectiveW, effectiveH) - 1) / 2));
+        const v = Math.max(0, Math.min(cap, rawVal));
+        next.left = v;
+        next.right = v;
+        next.top = v;
+        next.bottom = v;
+      } else if (sym === "hv") {
+        if (edge === "left" || edge === "right") {
+          const cap = Math.max(0, Math.floor((effectiveW - 1) / 2));
+          const v = Math.max(0, Math.min(cap, rawVal));
+          next.left = v;
+          next.right = v;
+        } else {
+          const cap = Math.max(0, Math.floor((effectiveH - 1) / 2));
+          const v = Math.max(0, Math.min(cap, rawVal));
+          next.top = v;
+          next.bottom = v;
+        }
+      } else {
+        if (edge === "left") {
+          next.left = Math.max(0, Math.min(Math.max(0, effectiveW - 1 - cur.right), rawVal));
+        } else if (edge === "right") {
+          next.right = Math.max(0, Math.min(Math.max(0, effectiveW - 1 - cur.left), rawVal));
+        } else if (edge === "top") {
+          next.top = Math.max(0, Math.min(Math.max(0, effectiveH - 1 - cur.bottom), rawVal));
+        } else {
+          next.bottom = Math.max(0, Math.min(Math.max(0, effectiveH - 1 - cur.top), rawVal));
+        }
+      }
+
+      if (
+        next.left !== cur.left ||
+        next.right !== cur.right ||
+        next.top !== cur.top ||
+        next.bottom !== cur.bottom
+      ) {
+        emit(next);
+      }
+    };
+
+    const onMove = (ev: MouseEvent) => {
+      updateFromClient(ev.clientX, ev.clientY, ev.altKey, ev.shiftKey);
+    };
+    const onUp = () => {
+      document.body.style.cursor = prevCursor;
+      setDraggingEdge(null);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   return (
     <div
+      ref={boxRef}
+      onMouseMove={
+        eyedropperActive && onPixelHover
+          ? (e) => {
+              onPixelHover(sampleAtEvent(e));
+            }
+          : undefined
+      }
+      onMouseLeave={
+        eyedropperActive && onPixelHover
+          ? () => {
+              onPixelHover(null);
+            }
+          : undefined
+      }
+      onMouseDown={
+        eyedropperActive && onPixelClick
+          ? (e) => {
+              if (e.button === 0) {
+                e.stopPropagation();
+                const s = sampleAtEvent(e);
+                if (s) onPixelClick(s);
+              }
+            }
+          : undefined
+      }
       style={{
         width: fitted ? `${fitted.width}px` : undefined,
         height: fitted ? `${fitted.height}px` : undefined,
-        transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+        transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) translate(${anchorDx}px, ${anchorDy}px)`,
         opacity,
       }}
-      className={`relative shrink-0 transition-transform duration-75 ${canvasBgClass(
-        canvasBg,
+      className={`relative shrink-0 ${canvasBgClass(
+        alphaInspectMode ? "dark" : canvasBg,
       )} ring-1 ring-indigo-400/80 shadow-[0_0_0_1px_rgba(0,0,0,0.75),0_10px_28px_rgba(0,0,0,0.55)] ${
-        fitted ? "" : "max-w-full max-h-full inline-flex"
-      } ${className}`}
+        eyedropperActive ? "pointer-events-auto cursor-crosshair" : ""
+      } ${fitted ? "" : "max-w-full max-h-full inline-flex"} ${className}`}
     >
+      {/* Hidden source img ensures measurement & alpha extraction stay active even when alpha heatmap is shown */}
       <img
+        ref={imgRef}
         src={src}
         alt={alt}
         crossOrigin="anonymous"
@@ -331,11 +711,29 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
           imageRendering: pixelated ? "pixelated" : "auto",
         }}
         className={
-          fitted
-            ? "w-full h-full block select-none pointer-events-none"
-            : "max-w-full max-h-full object-contain block select-none pointer-events-none"
+          alphaInspectMode && alphaMapUrl
+            ? "hidden"
+            : fitted
+              ? "w-full h-full block select-none pointer-events-none"
+              : "max-w-full max-h-full object-contain block select-none pointer-events-none"
         }
       />
+
+      {alphaInspectMode && alphaMapUrl && (
+        <img
+          src={alphaMapUrl}
+          alt={`${alt} (Alpha)`}
+          draggable={false}
+          style={{
+            imageRendering: pixelated ? "pixelated" : "auto",
+          }}
+          className={
+            fitted
+              ? "w-full h-full block select-none pointer-events-none"
+              : "max-w-full max-h-full object-contain block select-none pointer-events-none"
+          }
+        />
+      )}
 
       {/* Center Crosshair */}
       {showCrosshair && effectiveW > 0 && effectiveH > 0 && (
@@ -345,6 +743,194 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
           <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-sky-400 ring-1 ring-black/70" />
         </div>
       )}
+
+      {/* Interactive 9-Slice Guides (Directly Draggable on Canvas when onNineSliceChange is provided) */}
+      {nineSlice && effectiveW > 0 && effectiveH > 0 && (() => {
+        const interactive = Boolean(onNineSliceChange) && !eyedropperActive;
+        const leftPct = Math.max(0, Math.min(100, (nineSlice.left / effectiveW) * 100));
+        const rightPct = Math.max(0, Math.min(100, (nineSlice.right / effectiveW) * 100));
+        const topPct = Math.max(0, Math.min(100, (nineSlice.top / effectiveH) * 100));
+        const bottomPct = Math.max(0, Math.min(100, (nineSlice.bottom / effectiveH) * 100));
+        const invScale = 1 / Math.max(0.25, zoom);
+        const centerW = Math.max(0, effectiveW - nineSlice.left - nineSlice.right);
+        const centerH = Math.max(0, effectiveH - nineSlice.top - nineSlice.bottom);
+        const showZoneTint = draggingEdge !== null;
+
+        const isEdgeActive = (edge: NineSliceEdge) =>
+          draggingEdge === edge || hoverEdge === edge;
+
+        return (
+          <div className="absolute inset-0 pointer-events-none z-10">
+            {/* Subtle center stretch zone highlight while actively dragging */}
+            {showZoneTint && centerW > 0 && centerH > 0 && (
+              <div
+                style={{
+                  left: `${leftPct}%`,
+                  right: `${rightPct}%`,
+                  top: `${topPct}%`,
+                  bottom: `${bottomPct}%`,
+                }}
+                className="absolute bg-emerald-400/15 border border-emerald-300/40 pointer-events-none flex items-center justify-center"
+              >
+                <span
+                  style={{ transform: `scale(${invScale})` }}
+                  className="px-1.5 py-0.5 rounded bg-black/80 text-emerald-300 font-mono text-[10px] whitespace-nowrap shadow-md border border-emerald-400/40"
+                >
+                  拉伸区 {centerW}×{centerH}
+                </span>
+              </div>
+            )}
+
+            {/* TOP edge */}
+            <div
+              onMouseDown={interactive ? (e) => startNineSliceEdgeDrag("top", e) : undefined}
+              onMouseEnter={interactive ? () => setHoverEdge("top") : undefined}
+              onMouseLeave={interactive ? () => setHoverEdge((h) => (h === "top" ? null : h)) : undefined}
+              onDoubleClick={interactive ? (e) => e.stopPropagation() : undefined}
+              style={{
+                top: `${topPct}%`,
+                height: `${Math.max(10, Math.round(12 * invScale))}px`,
+                transform: "translateY(-50%)",
+              }}
+              title={interactive ? `拖动调整上边距 (${nineSlice.top}px)，按住 Alt 单边微调` : undefined}
+              className={`absolute left-0 right-0 flex items-center ${
+                interactive ? "pointer-events-auto cursor-ns-resize" : "pointer-events-none"
+              }`}
+            >
+              <div
+                className={`w-full transition-colors ${
+                  isEdgeActive("top")
+                    ? "border-t-2 border-emerald-300 shadow-[0_0_6px_rgba(16,185,129,0.95)]"
+                    : "border-t border-emerald-400/95 shadow-[0_0_2px_rgba(0,0,0,0.95)]"
+                }`}
+              />
+              {interactive && (
+                <span
+                  style={{ transform: `scale(${invScale})`, transformOrigin: "center" }}
+                  className={`absolute left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded-full font-mono text-[9.5px] leading-tight whitespace-nowrap border shadow-md transition ${
+                    isEdgeActive("top")
+                      ? "bg-emerald-500 text-slate-950 border-white font-bold"
+                      : "bg-black/80 text-emerald-300 border-emerald-400/60 hover:bg-emerald-500 hover:text-slate-950"
+                  }`}
+                >
+                  T {nineSlice.top}
+                </span>
+              )}
+            </div>
+
+            {/* BOTTOM edge */}
+            <div
+              onMouseDown={interactive ? (e) => startNineSliceEdgeDrag("bottom", e) : undefined}
+              onMouseEnter={interactive ? () => setHoverEdge("bottom") : undefined}
+              onMouseLeave={interactive ? () => setHoverEdge((h) => (h === "bottom" ? null : h)) : undefined}
+              onDoubleClick={interactive ? (e) => e.stopPropagation() : undefined}
+              style={{
+                bottom: `${bottomPct}%`,
+                height: `${Math.max(10, Math.round(12 * invScale))}px`,
+                transform: "translateY(50%)",
+              }}
+              title={interactive ? `拖动调整下边距 (${nineSlice.bottom}px)，按住 Alt 单边微调` : undefined}
+              className={`absolute left-0 right-0 flex items-center ${
+                interactive ? "pointer-events-auto cursor-ns-resize" : "pointer-events-none"
+              }`}
+            >
+              <div
+                className={`w-full transition-colors ${
+                  isEdgeActive("bottom")
+                    ? "border-t-2 border-emerald-300 shadow-[0_0_6px_rgba(16,185,129,0.95)]"
+                    : "border-t border-emerald-400/95 shadow-[0_0_2px_rgba(0,0,0,0.95)]"
+                }`}
+              />
+              {interactive && (
+                <span
+                  style={{ transform: `scale(${invScale})`, transformOrigin: "center" }}
+                  className={`absolute left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded-full font-mono text-[9.5px] leading-tight whitespace-nowrap border shadow-md transition ${
+                    isEdgeActive("bottom")
+                      ? "bg-emerald-500 text-slate-950 border-white font-bold"
+                      : "bg-black/80 text-emerald-300 border-emerald-400/60 hover:bg-emerald-500 hover:text-slate-950"
+                  }`}
+                >
+                  B {nineSlice.bottom}
+                </span>
+              )}
+            </div>
+
+            {/* LEFT edge */}
+            <div
+              onMouseDown={interactive ? (e) => startNineSliceEdgeDrag("left", e) : undefined}
+              onMouseEnter={interactive ? () => setHoverEdge("left") : undefined}
+              onMouseLeave={interactive ? () => setHoverEdge((h) => (h === "left" ? null : h)) : undefined}
+              onDoubleClick={interactive ? (e) => e.stopPropagation() : undefined}
+              style={{
+                left: `${leftPct}%`,
+                width: `${Math.max(10, Math.round(12 * invScale))}px`,
+                transform: "translateX(-50%)",
+              }}
+              title={interactive ? `拖动调整左边距 (${nineSlice.left}px)，按住 Alt 单边微调` : undefined}
+              className={`absolute top-0 bottom-0 flex justify-center ${
+                interactive ? "pointer-events-auto cursor-ew-resize" : "pointer-events-none"
+              }`}
+            >
+              <div
+                className={`h-full transition-colors ${
+                  isEdgeActive("left")
+                    ? "border-l-2 border-emerald-300 shadow-[0_0_6px_rgba(16,185,129,0.95)]"
+                    : "border-l border-emerald-400/95 shadow-[0_0_2px_rgba(0,0,0,0.95)]"
+                }`}
+              />
+              {interactive && (
+                <span
+                  style={{ transform: `scale(${invScale})`, transformOrigin: "center" }}
+                  className={`absolute top-1/2 -translate-y-1/2 px-1.5 py-0.2 rounded-full font-mono text-[9.5px] leading-tight whitespace-nowrap border shadow-md transition ${
+                    isEdgeActive("left")
+                      ? "bg-emerald-500 text-slate-950 border-white font-bold"
+                      : "bg-black/80 text-emerald-300 border-emerald-400/60 hover:bg-emerald-500 hover:text-slate-950"
+                  }`}
+                >
+                  L {nineSlice.left}
+                </span>
+              )}
+            </div>
+
+            {/* RIGHT edge */}
+            <div
+              onMouseDown={interactive ? (e) => startNineSliceEdgeDrag("right", e) : undefined}
+              onMouseEnter={interactive ? () => setHoverEdge("right") : undefined}
+              onMouseLeave={interactive ? () => setHoverEdge((h) => (h === "right" ? null : h)) : undefined}
+              onDoubleClick={interactive ? (e) => e.stopPropagation() : undefined}
+              style={{
+                right: `${rightPct}%`,
+                width: `${Math.max(10, Math.round(12 * invScale))}px`,
+                transform: "translateX(50%)",
+              }}
+              title={interactive ? `拖动调整右边距 (${nineSlice.right}px)，按住 Alt 单边微调` : undefined}
+              className={`absolute top-0 bottom-0 flex justify-center ${
+                interactive ? "pointer-events-auto cursor-ew-resize" : "pointer-events-none"
+              }`}
+            >
+              <div
+                className={`h-full transition-colors ${
+                  isEdgeActive("right")
+                    ? "border-l-2 border-emerald-300 shadow-[0_0_6px_rgba(16,185,129,0.95)]"
+                    : "border-l border-emerald-400/95 shadow-[0_0_2px_rgba(0,0,0,0.95)]"
+                }`}
+              />
+              {interactive && (
+                <span
+                  style={{ transform: `scale(${invScale})`, transformOrigin: "center" }}
+                  className={`absolute top-1/2 -translate-y-1/2 px-1.5 py-0.2 rounded-full font-mono text-[9.5px] leading-tight whitespace-nowrap border shadow-md transition ${
+                    isEdgeActive("right")
+                      ? "bg-emerald-500 text-slate-950 border-white font-bold"
+                      : "bg-black/80 text-emerald-300 border-emerald-400/60 hover:bg-emerald-500 hover:text-slate-950"
+                  }`}
+                >
+                  R {nineSlice.right}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Non-transparent Content Trim Box */}
       {hasTrim && bounds && (
@@ -367,6 +953,8 @@ interface SliceMetricsHudProps {
   height?: number | null;
   bounds: AlphaBounds | null;
   showTrimBox: boolean;
+  pixelSample?: PixelSample | null;
+  alphaInspectMode?: boolean;
 }
 
 export const SliceMetricsHud: React.FC<SliceMetricsHudProps> = ({
@@ -374,6 +962,8 @@ export const SliceMetricsHud: React.FC<SliceMetricsHudProps> = ({
   height,
   bounds,
   showTrimBox,
+  pixelSample = null,
+  alphaInspectMode = false,
 }) => {
   const w = bounds?.width || width || 0;
   const h = bounds?.height || height || 0;
@@ -400,7 +990,7 @@ export const SliceMetricsHud: React.FC<SliceMetricsHudProps> = ({
   }
 
   return (
-    <div className="absolute bottom-2 left-2 right-2 z-10 pointer-events-none flex flex-wrap items-center gap-1.5">
+    <div className="absolute bottom-2 left-2 right-2 z-20 pointer-events-none flex flex-wrap items-center justify-between gap-1.5">
       <div className="px-2 py-0.5 rounded-md bg-black/75 border border-white/12 backdrop-blur-sm text-[10px] font-mono text-white/90 flex flex-wrap items-center gap-x-2 gap-y-0.5 shadow-lg">
         <span className="text-indigo-300 font-semibold">画布 {w}×{h}</span>
         {showTrimBox && bounds && (
@@ -420,7 +1010,36 @@ export const SliceMetricsHud: React.FC<SliceMetricsHudProps> = ({
             </>
           )
         )}
+        {bounds && bounds.faintNoisePixels > 0 && (
+          <span
+            className="text-rose-300"
+            title="检测到 Alpha 在 1~15 之间的极微弱半透明残影像素（可开启「Alpha」查看红色热力点）"
+          >
+            微透明噪点 {bounds.faintNoisePixels}px
+          </span>
+        )}
+        {alphaInspectMode && (
+          <span className="text-pink-300">Alpha视图（红=微透明噪点 1~15）</span>
+        )}
       </div>
+
+      {pixelSample && (
+        <div className="px-2 py-0.5 rounded-md bg-black/82 border border-white/15 backdrop-blur-sm text-[10px] font-mono text-white/95 flex items-center gap-1.5 shadow-lg">
+          <span
+            className="w-3 h-3 rounded-xs border border-white/40 shrink-0"
+            style={{
+              backgroundColor: `rgba(${pixelSample.r}, ${pixelSample.g}, ${pixelSample.b}, ${(pixelSample.a / 255).toFixed(2)})`,
+            }}
+          />
+          <span className="text-white/65">
+            ({pixelSample.x},{pixelSample.y})
+          </span>
+          <span className="text-cyan-300 font-semibold">{pixelSample.hex}</span>
+          <span className="text-white/70">
+            rgba({pixelSample.r},{pixelSample.g},{pixelSample.b},{pixelSample.a})
+          </span>
+        </div>
+      )}
     </div>
   );
 };

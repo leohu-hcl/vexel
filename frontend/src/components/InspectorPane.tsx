@@ -4,10 +4,13 @@ import {
   Bot,
   CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Download,
   FolderOpen,
+  GripHorizontal,
   History,
   Info,
   Layers,
@@ -23,6 +26,7 @@ import {
 import { api, formatBytes, formatDateTime, pickDirectory } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
 import type { DiffItem, ReviewStatus } from "../types";
+import { formatUnityNineSliceTag, mergeNineSliceIntoNote } from "./NineSliceTools";
 import { VisualDiffCanvas } from "./VisualDiffCanvas";
 
 export const InspectorPane: React.FC = () => {
@@ -53,10 +57,51 @@ export const InspectorPane: React.FC = () => {
   const [layersOpen, setLayersOpen] = useState(false);
   const [pulling, setPulling] = useState(false);
   const [refreshingPsd, setRefreshingPsd] = useState(false);
+  const [rawOutputOpen, setRawOutputOpen] = useState(false);
+  const [rawOutputText, setRawOutputText] = useState<string | null>(null);
+  const [rawOutputLoading, setRawOutputLoading] = useState(false);
+  const [bottomCollapsed, setBottomCollapsed] = useState(false);
+  const [bottomHeight, setBottomHeight] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("artvault_inspector_bottom_height"));
+      if (Number.isFinite(saved) && saved >= 130 && saved <= 520) return saved;
+    } catch {
+      // ignore
+    }
+    return 240;
+  });
+  const [resizingBottom, setResizingBottom] = useState(false);
+
+  const startResizeBottom = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = bottomHeight;
+    let latestH = startH;
+    setBottomCollapsed(false);
+    setResizingBottom(true);
+    const onMove = (ev: MouseEvent) => {
+      latestH = Math.max(130, Math.min(520, startH + (startY - ev.clientY)));
+      setBottomHeight(latestH);
+    };
+    const onUp = () => {
+      setResizingBottom(false);
+      try {
+        localStorage.setItem("artvault_inspector_bottom_height", String(latestH));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => {
     setHumanNote(item?.human_note ?? "");
     setConsumerNote(item?.consumer_note ?? "");
+    setRawOutputOpen(false);
+    setRawOutputText(null);
   }, [item?.rel_path, item?.content_fingerprint, item?.human_note, item?.consumer_note]);
 
   if (!item || !diffResult || !activeProject) {
@@ -297,9 +342,100 @@ export const InspectorPane: React.FC = () => {
             : undefined
         }
         onOpenNas={handleOpenInNas}
+        onApplyNineSliceNote={(guides) => {
+          const merged = mergeNineSliceIntoNote(humanNote, guides);
+          setHumanNote(merged);
+          updateItemReview(item, { human_note: merged });
+          showToast("success", `已写入九宫格参数至审核备注：${formatUnityNineSliceTag(guides)}`);
+        }}
         onToast={showToast}
       />
 
+      {/* Resizable & Collapsible Bottom Drawer (PSD Layers + Lint + AI Review + Review Gate) */}
+      <div
+        onMouseDown={startResizeBottom}
+        onDoubleClick={() => setBottomCollapsed((c) => !c)}
+        title="上下拖拽调整底部审核抽屉高度（双击折叠/展开）"
+        className={`h-3 shrink-0 border-t border-border-subtle bg-bg-surface/90 hover:bg-indigo-500/15 flex items-center justify-between px-3 cursor-row-resize select-none transition-colors ${
+          resizingBottom ? "bg-indigo-500/25" : ""
+        }`}
+      >
+        <div className="flex items-center gap-2 text-[10px] text-text-muted">
+          {item.lint_warnings.length > 0 && (
+            <span className="inline-flex items-center gap-0.5 text-amber-400 font-medium">
+              <ShieldAlert className="w-2.5 h-2.5" />
+              {item.lint_warnings.length} 告警
+            </span>
+          )}
+          {aiReview && (
+            <span className="inline-flex items-center gap-0.5 text-indigo-400 font-medium">
+              <Bot className="w-2.5 h-2.5" />
+              AI:{aiReview.verdict === "approve" ? "放行" : aiReview.verdict === "ignore" ? "忽略" : "复核"}
+            </span>
+          )}
+        </div>
+        <GripHorizontal className="w-3.5 h-3.5 text-text-muted/70" />
+        <button
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={() => setBottomCollapsed((c) => !c)}
+          title={bottomCollapsed ? "展开审核与详情抽屉" : "收起抽屉以最大化画布"}
+          className="inline-flex items-center gap-0.5 text-[10px] text-text-muted hover:text-text-primary cursor-pointer"
+        >
+          {bottomCollapsed ? (
+            <>
+              <ChevronUp className="w-3 h-3" />
+              展开
+            </>
+          ) : (
+            <>
+              <ChevronDown className="w-3 h-3" />
+              收起
+            </>
+          )}
+        </button>
+      </div>
+
+      {bottomCollapsed ? (
+        <div className="shrink-0 bg-bg-surface px-3.5 py-2 flex flex-wrap items-center gap-1.5 border-t border-border-subtle/50">
+          <span className="text-[11px] text-text-muted mr-1">快捷门禁:</span>
+          {(
+            [
+              ["pending", "待审", "bg-zinc-600 text-white"],
+              ["approved", "放行 (A)", "bg-sky-600 text-white"],
+              ["synced", "已同步 (S)", "bg-emerald-600 text-white"],
+              ["ignored", "忽略 (I)", "bg-zinc-700 text-zinc-100"],
+            ] as const
+          ).map(([st, label, activeCls]) => (
+            <button
+              key={st}
+              onClick={() => handleStatusChange(st)}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                item.review_status === st
+                  ? activeCls
+                  : "bg-bg-elevated hover:bg-bg-hover text-text-secondary border border-border-subtle"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            onClick={() => runAgentReviewSingle(item)}
+            disabled={isThisReviewing || !!agentBatchState}
+            className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-medium cursor-pointer"
+          >
+            {isThisReviewing ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Sparkles className="w-3 h-3" />
+            )}
+            Agent 审核
+          </button>
+        </div>
+      ) : (
+      <div
+        style={{ height: bottomHeight }}
+        className="shrink-0 max-h-[60%] overflow-y-auto bg-bg-surface flex flex-col"
+      >
       {/* PSD Layer Info & Diff Panel */}
       {(newPsd || oldPsd) && ((newPsd?.layer_count ?? 0) > 0 || (oldPsd?.layer_count ?? 0) > 0) && (
         <div className="border-t border-sky-500/25 bg-sky-500/6 px-4 py-2">
@@ -509,6 +645,49 @@ export const InspectorPane: React.FC = () => {
               ))}
             </ul>
           )}
+          {(aiReview.has_raw_output || aiReview.raw_output) && (
+            <div className="pt-1">
+              <button
+                onClick={async () => {
+                  if (rawOutputOpen) {
+                    setRawOutputOpen(false);
+                    return;
+                  }
+                  setRawOutputOpen(true);
+                  if (aiReview.raw_output) {
+                    setRawOutputText(aiReview.raw_output);
+                    return;
+                  }
+                  setRawOutputLoading(true);
+                  try {
+                    const txt = await api.getAgentReviewRawOutput(aiReview.id);
+                    setRawOutputText(txt);
+                  } catch (e) {
+                    setRawOutputText(`读取失败: ${String(e)}`);
+                  } finally {
+                    setRawOutputLoading(false);
+                  }
+                }}
+                className="text-[10.5px] text-indigo-400 hover:text-indigo-300 cursor-pointer"
+              >
+                {rawOutputOpen ? "收起原始模型输出" : "查看原始模型输出（诊断排障）"}
+              </button>
+              {rawOutputOpen && (
+                <div className="mt-1.5 relative">
+                  {rawOutputLoading ? (
+                    <div className="text-[11px] text-text-muted flex items-center gap-1.5 py-1">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      正在加载原始输出...
+                    </div>
+                  ) : (
+                    <pre className="max-h-36 overflow-auto rounded-lg bg-bg-base/90 border border-border-subtle p-2 text-[10.5px] font-mono text-text-secondary whitespace-pre-wrap break-all select-text">
+                      {rawOutputText || "(无原始输出)"}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -639,6 +818,8 @@ export const InspectorPane: React.FC = () => {
           </div>
         </div>
       </div>
+      </div>
+      )}
     </section>
   );
 };

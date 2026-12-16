@@ -2,6 +2,7 @@ mod commands;
 mod watcher;
 
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 
 use tauri::http::{Response, StatusCode};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -10,7 +11,7 @@ use tauri::{Manager, WindowEvent};
 
 use artvault_core::handler::{extension_lower, guess_mime};
 use artvault_core::models::ScanTriggerMode;
-use artvault_core::storage::{blob_path, preview_path, thumb_path};
+use artvault_core::storage::{blob_path, existing_preview_path, thumb_path};
 use artvault_core::VaultEngine;
 
 use crate::commands::AppState;
@@ -51,7 +52,22 @@ fn handle_artvault_protocol(
 
     let (file_path, mime) = match kind {
         "thumb" => (thumb_path(&root, sha), "image/png".to_string()),
-        "preview" => (preview_path(&root, sha), "image/png".to_string()),
+        "preview" => match existing_preview_path(&root, sha) {
+            Some(p) => {
+                let m = if p.extension().and_then(|s| s.to_str()) == Some("jpg") {
+                    "image/jpeg".to_string()
+                } else {
+                    "image/png".to_string()
+                };
+                (p, m)
+            }
+            None => {
+                return Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .body(Vec::new())
+                    .unwrap();
+            }
+        },
         "blob" => {
             let ext_hint = parts.get(2).copied().unwrap_or("");
             let ext = extension_lower(ext_hint);
@@ -77,10 +93,65 @@ fn handle_artvault_protocol(
         "no-store"
     };
 
+    // Support HTTP Range requests (206 Partial Content) for smooth audio/video streaming
+    // without loading multi-hundred-MB MP4/WAV blobs into memory at once.
+    let range_header = req
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    if let Some(range_str) = range_header {
+        let mut file = match fs::File::open(&file_path) {
+            Ok(f) => f,
+            Err(_) => {
+                return Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .body(Vec::new())
+                    .unwrap();
+            }
+        };
+        let file_len = match file.metadata() {
+            Ok(m) => m.len(),
+            Err(_) => {
+                return Response::builder()
+                    .status(StatusCode::INTERNAL_SERVER_ERROR)
+                    .body(Vec::new())
+                    .unwrap();
+            }
+        };
+
+        if let Some((start, end)) = parse_http_byte_range(&range_str, file_len) {
+            let chunk_len = (end - start + 1) as usize;
+            let mut buf = vec![0u8; chunk_len];
+            if file.seek(SeekFrom::Start(start)).is_ok() && file.read_exact(&mut buf).is_ok() {
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header("Content-Type", mime)
+                    .header("Accept-Ranges", "bytes")
+                    .header("Content-Range", format!("bytes {}-{}/{}", start, end, file_len))
+                    .header("Content-Length", chunk_len.to_string())
+                    .header("Cache-Control", cache_control)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(buf)
+                    .unwrap();
+            }
+        }
+
+        return Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header("Content-Range", format!("bytes */{}", file_len))
+            .header("Access-Control-Allow-Origin", "*")
+            .body(Vec::new())
+            .unwrap();
+    }
+
     match fs::read(&file_path) {
         Ok(bytes) => Response::builder()
             .status(StatusCode::OK)
             .header("Content-Type", mime)
+            .header("Accept-Ranges", "bytes")
+            .header("Content-Length", bytes.len().to_string())
             .header("Cache-Control", cache_control)
             .header("Access-Control-Allow-Origin", "*")
             .body(bytes)
@@ -90,6 +161,40 @@ fn handle_artvault_protocol(
             .body(Vec::new())
             .unwrap(),
     }
+}
+
+/// Parse single byte-range header like `bytes=0-`, `bytes=0-1048575`, or `bytes=-4096`.
+/// Caps open-ended chunks at 4 MiB so `<video>`/`<audio>` streaming stays memory-lean.
+fn parse_http_byte_range(header: &str, file_len: u64) -> Option<(u64, u64)> {
+    if file_len == 0 {
+        return None;
+    }
+    let spec = header.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (start_s, end_s) = first.split_once('-')?;
+    const MAX_OPEN_CHUNK: u64 = 4 * 1024 * 1024;
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = file_len.saturating_sub(suffix);
+        return Some((start, file_len - 1));
+    }
+    let start: u64 = start_s.parse().ok()?;
+    if start >= file_len {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        (start + MAX_OPEN_CHUNK - 1).min(file_len - 1)
+    } else {
+        let parsed_end: u64 = end_s.parse().ok()?;
+        parsed_end.min(file_len - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
 }
 
 #[cfg(windows)]
@@ -311,10 +416,12 @@ pub fn run() {
             commands::delete_project,
             commands::set_baseline,
             commands::list_revisions,
+            commands::delete_revision,
             commands::update_revision_meta,
             commands::get_revision_entries,
             commands::get_asset_history,
             commands::scan_preview,
+            commands::cancel_scan_operation,
             commands::ingest_snapshot,
             commands::pull_metadata_blob,
             commands::refresh_psd_previews,
@@ -323,9 +430,12 @@ pub fn run() {
             commands::update_review,
             commands::batch_update_review,
             commands::list_audit_logs,
+            commands::get_agent_review_raw_output,
             commands::export_files,
             commands::generate_report,
             commands::get_storage_stats,
+            commands::run_gc,
+            commands::verify_vault,
             commands::get_default_agent_base_prompt,
             commands::detect_agent_tools,
             commands::fetch_agent_models,

@@ -4,11 +4,15 @@ import {
   ChevronDown,
   FileBarChart2,
   FolderPlus,
+  FolderTree,
+  History,
   Layers,
   Pin,
   Radar,
   RefreshCw,
+  Search,
   Settings,
+  ShieldAlert,
   SlidersHorizontal,
   Wifi,
   WifiOff,
@@ -21,22 +25,29 @@ export const HeaderBar: React.FC = () => {
   const {
     projects,
     activeProjectId,
+    activeTab,
     sourceOnline,
     revisions,
+    revisionEntries,
+    auditLogs,
+    browserRevSelector,
     fromSelector,
     toSelector,
     nasNotices,
     selectProject,
     checkActiveSource,
     setCompareRange,
+    selectBrowserRevision,
     setScanModalOpen,
     setProjectModalMode,
     setSettingsModalOpen,
     setReportModalOpen,
+    setCommandPaletteOpen,
   } = useVaultStore();
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const notice = activeProjectId ? nasNotices[activeProjectId] : undefined;
+  const lintWarnCount = revisionEntries.filter((e) => e.lint_warnings.length > 0).length;
 
   const isBaselineToLatest =
     fromSelector === "baseline" && toSelector === "latest";
@@ -129,8 +140,8 @@ export const HeaderBar: React.FC = () => {
         )}
       </div>
 
-      {/* Center: Revision Comparison Controls */}
-      {activeProject && revisions.length > 0 && (
+      {/* Center: Contextual Controls per Active Tab */}
+      {activeProject && revisions.length > 0 && activeTab === "diff" && (
         <div className="flex items-center gap-1.5 bg-bg-base/80 border border-border-subtle rounded-lg px-2 py-1">
           <span className="text-[11px] text-text-muted px-1">对比</span>
           <select
@@ -178,7 +189,7 @@ export const HeaderBar: React.FC = () => {
               <button
                 onClick={() => setCompareRange("baseline", "latest")}
                 title="一键合并对比当前 UI 基线至最新版本"
-                className={`ml-1 flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                className={`ml-1 flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
                   isBaselineToLatest
                     ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
                     : "bg-bg-elevated hover:bg-bg-hover text-text-secondary border border-border-subtle"
@@ -188,6 +199,47 @@ export const HeaderBar: React.FC = () => {
                 基线→最新
               </button>
             )}
+        </div>
+      )}
+
+      {activeProject &&
+        revisions.length > 0 &&
+        (activeTab === "browser" || activeTab === "lint") && (
+          <div className="flex items-center gap-2 bg-bg-base/80 border border-border-subtle rounded-lg px-2.5 py-1 text-xs">
+            <span className="inline-flex items-center gap-1 text-[11px] text-text-muted">
+              {activeTab === "lint" ? (
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <FolderTree className="w-3.5 h-3.5 text-indigo-400" />
+              )}
+              {activeTab === "lint" ? "体检快照" : "浏览快照"}
+            </span>
+            <select
+              value={browserRevSelector}
+              onChange={(e) => selectBrowserRevision(e.target.value)}
+              className="bg-bg-elevated border border-border-subtle rounded-md px-2 py-1 text-xs text-text-primary focus:outline-none focus:border-indigo-500 cursor-pointer"
+            >
+              <option value="latest">最新 ({formatRevSeq(revisions[0].seq_no)})</option>
+              {revisions.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {formatRevSeq(r.seq_no)}
+                  {r.is_baseline ? " 📌" : ""}
+                  {r.note ? ` · ${r.note.slice(0, 12)}` : ""}
+                </option>
+              ))}
+            </select>
+            <span className="text-[11px] text-text-muted font-mono">
+              {activeTab === "lint"
+                ? `${lintWarnCount} 项告警 / ${revisionEntries.length} 资源`
+                : `${revisionEntries.length} 项资产`}
+            </span>
+          </div>
+        )}
+
+      {activeProject && activeTab === "audit" && (
+        <div className="hidden md:flex items-center gap-1.5 bg-bg-base/80 border border-border-subtle rounded-lg px-3 py-1 text-[11px] text-text-secondary">
+          <History className="w-3.5 h-3.5 text-indigo-400" />
+          <span>审核与同步审计中心 · 已加载 {auditLogs.length} 条记录</span>
         </div>
       )}
 
@@ -222,6 +274,15 @@ export const HeaderBar: React.FC = () => {
         <div className="h-5 w-px bg-border-subtle mx-0.5" />
 
         <AgentQuickSwitcher />
+
+        <button
+          onClick={() => setCommandPaletteOpen(true)}
+          title="全局命令与资产快搜 (Ctrl+K)，按 ? 查看快捷键"
+          className="hidden md:inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[11px] text-text-muted hover:text-text-primary transition cursor-pointer"
+        >
+          <Search className="w-3.5 h-3.5" />
+          <kbd className="font-mono text-[10px]">Ctrl+K</kbd>
+        </button>
 
         <button
           onClick={() => setSettingsModalOpen(true, "general")}

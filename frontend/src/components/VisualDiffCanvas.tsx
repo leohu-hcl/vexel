@@ -7,32 +7,55 @@ import {
   Database,
   Download,
   DownloadCloud,
+  Eye,
   FileQuestion,
   FolderOpen,
   Grid,
+  Grid3X3,
   Layers,
   Loader2,
   Maximize2,
   MoveHorizontal,
+  Music,
   Palette,
+  Pipette,
   RotateCcw,
   ScanEye,
   Sparkles,
+  Video,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { api, blobUrl, formatBytes, previewUrl } from "../api/tauri";
+import { useVaultStore } from "../store/useVaultStore";
 import type { DiffItem, PixelDiffSummary } from "../types";
 import { copyImageUrlToClipboard, openContextMenu } from "./ContextMenu";
 import {
   type AlphaBounds,
+  computeFittedSliceBox,
   loadBoolPref,
+  type NineSliceGuides,
+  type NineSliceSymmetry,
+  type PixelSample,
   saveBoolPref,
   SLICE_PREF_KEYS,
+  type SliceAnchorAlign,
   SliceCanvasBox,
   SliceMetricsHud,
   useMeasuredStage,
+  zoomAroundCursor,
 } from "./SliceInspectFrame";
+import {
+  autoDetectNineSlice,
+  clampNineSlice,
+  defaultNineSliceForSize,
+  formatUnityNineSliceCopy,
+  loadSavedNineSlice,
+  NineSliceControlBar,
+  NineSliceStretchPreview,
+  parseNineSliceFromNote,
+  saveNineSlicePreset,
+} from "./NineSliceTools";
 
 export type DiffViewMode = "side" | "swipe" | "overlay" | "pixel";
 export type CanvasBg = "checker" | "dark" | "light" | "gray";
@@ -47,6 +70,7 @@ interface Props {
   onExportNew?: () => void;
   onExportOld?: () => void;
   onOpenNas?: () => void;
+  onApplyNineSliceNote?: (guides: NineSliceGuides) => void;
   onToast?: (kind: "success" | "info" | "error", text: string) => void;
 }
 
@@ -60,6 +84,7 @@ export const VisualDiffCanvas: React.FC<Props> = ({
   onExportNew,
   onExportOld,
   onOpenNas,
+  onApplyNineSliceNote,
   onToast,
 }) => {
   const isPsdFile =
@@ -101,6 +126,23 @@ export const VisualDiffCanvas: React.FC<Props> = ({
     loadBoolPref(SLICE_PREF_KEYS.crosshair, false),
   );
   const [activeBounds, setActiveBounds] = useState<AlphaBounds | null>(null);
+  const [anchorAlign, setAnchorAlign] = useState<SliceAnchorAlign>("center");
+  const [alphaInspectMode, setAlphaInspectMode] = useState<boolean>(false);
+  const [eyedropperOn, setEyedropperOn] = useState<boolean>(false);
+  const [altHeld, setAltHeld] = useState<boolean>(false);
+  const [pixelSample, setPixelSample] = useState<PixelSample | null>(null);
+  const [nineSliceOpen, setNineSliceOpen] = useState<boolean>(false);
+  const [nineSliceSymmetry, setNineSliceSymmetry] = useState<NineSliceSymmetry>("hv");
+  const [nineSlicePreviewOpen, setNineSlicePreviewOpen] = useState<boolean>(true);
+  const [primaryImgEl, setPrimaryImgEl] = useState<HTMLImageElement | null>(null);
+  const [nineSlice, setNineSlice] = useState<NineSliceGuides>({
+    top: 16,
+    right: 16,
+    bottom: 16,
+    left: 16,
+  });
+
+  const eyedropperActive = eyedropperOn || (altHeld && !nineSliceOpen);
 
   const toggleTrimBox = () => {
     setShowTrimBox((p) => {
@@ -146,18 +188,96 @@ export const VisualDiffCanvas: React.FC<Props> = ({
   const newKnownW = item.new_meta?.image?.width ?? item.new_meta?.psd?.width ?? null;
   const newKnownH = item.new_meta?.image?.height ?? item.new_meta?.psd?.height ?? null;
 
-  // Reset pan/zoom and pixel diff cache when switching item
+  // Compute unified shared fitScale for Swipe/Overlay so differently sized images stay pixel-scale locked
+  const refMaxW = Math.max(oldKnownW ?? 0, newKnownW ?? 0);
+  const refMaxH = Math.max(oldKnownH ?? 0, newKnownH ?? 0);
+  const sharedFitted = computeFittedSliceBox(
+    stageMeasure.width,
+    stageMeasure.height,
+    refMaxW,
+    refMaxH,
+    36,
+  );
+  const primaryW = newUrl ? newKnownW : oldKnownW;
+  const primaryH = newUrl ? newKnownH : oldKnownH;
+  const primaryFitScale =
+    (canCompareImages && (mode === "swipe" || mode === "overlay")
+      ? sharedFitted?.fitScale
+      : computeFittedSliceBox(
+          mode === "side" ? Math.max(80, Math.floor(stageMeasure.width / 2)) : stageMeasure.width,
+          stageMeasure.height,
+          primaryW ?? 0,
+          primaryH ?? 0,
+          mode === "side" ? 32 : 36,
+        )?.fitScale) ?? 1;
+  const actualPixelPct = Math.round(zoom * primaryFitScale * 100);
+  const hasDimDiff =
+    canCompareImages &&
+    oldKnownW !== null &&
+    newKnownW !== null &&
+    (oldKnownW !== newKnownW || oldKnownH !== newKnownH);
+
+  // Reset pan/zoom, pixel diff cache, and restore saved/note 9-slice guides when switching item
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setSwipePct(50);
     setPixelDiff(null);
     setPixelError(null);
-  }, [item.rel_path, item.content_fingerprint]);
+    setPixelSample(null);
+    setPrimaryImgEl(null);
+    const fromNote = parseNineSliceFromNote(item.human_note);
+    const fromSaved = loadSavedNineSlice(item.rel_path);
+    const initial =
+      fromNote ?? fromSaved ?? defaultNineSliceForSize(primaryW, primaryH);
+    setNineSlice(
+      primaryW && primaryH ? clampNineSlice(initial, primaryW, primaryH) : initial,
+    );
+  }, [item.rel_path, item.content_fingerprint, item.human_note, primaryW, primaryH]);
 
-  // Keyboard shortcuts: 1/2/3/4 switch mode, Space flash-compare old image
+  const handleNineSliceChange = React.useCallback(
+    (next: NineSliceGuides) => {
+      setNineSlice(next);
+      saveNineSlicePreset(item.rel_path, next);
+    },
+    [item.rel_path],
+  );
+
+  const handleAutoDetectNineSlice = React.useCallback(() => {
+    const activeSrc = newUrl ?? oldUrl;
+    if (!primaryImgEl || !activeSrc) {
+      onToast?.("info", "图片尚未加载完成，请稍后再试");
+      return;
+    }
+    const detected = autoDetectNineSlice(primaryImgEl, activeSrc);
+    if (!detected) {
+      onToast?.("error", "无法读取图片像素数据");
+      return;
+    }
+    handleNineSliceChange(detected.guides);
+    const g = detected.guides;
+    onToast?.(
+      "success",
+      detected.confident
+        ? `已智能定位九宫格：L ${g.left} · B ${g.bottom} · R ${g.right} · T ${g.top}`
+        : `未检测到纯平拉伸带，已按经验比例预置：L ${g.left} · B ${g.bottom} · R ${g.right} · T ${g.top}（可直接拖动绿线微调）`,
+    );
+  }, [primaryImgEl, newUrl, oldUrl, handleNineSliceChange, onToast]);
+
+  const handleCopyUnityNineSlice = React.useCallback(() => {
+    const txt = formatUnityNineSliceCopy(nineSlice);
+    navigator.clipboard.writeText(txt).catch(() => {});
+    onToast?.("success", `已复制 Unity Sprite Border：${txt}`);
+  }, [nineSlice, onToast]);
+
+  // Keyboard shortcuts: 1/2/3/4 switch mode, Space flash-compare old image, Alt temp eyedropper
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (useVaultStore.getState().hasAnyModalOpen()) return;
+      if (e.key === "Alt") {
+        setAltHeld(true);
+        return;
+      }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (canCompareImages) {
@@ -175,12 +295,22 @@ export const VisualDiffCanvas: React.FC<Props> = ({
       if (e.code === "Space") {
         setSpaceFlashOld(false);
       }
+      if (e.key === "Alt") {
+        setAltHeld(false);
+        setPixelSample(null);
+      }
+    };
+    const onBlur = () => {
+      setSpaceFlashOld(false);
+      setAltHeld(false);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
   }, [canCompareImages]);
 
@@ -224,7 +354,21 @@ export const VisualDiffCanvas: React.FC<Props> = ({
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
-    setZoom((z) => Math.max(0.15, Math.min(16, Number((z * factor).toFixed(2)))));
+    const nextZoom = Math.max(0.15, Math.min(16, Number((zoom * factor).toFixed(3))));
+    if (stageRef.current && mode !== "side") {
+      const rect = stageRef.current.getBoundingClientRect();
+      setPan((p) => zoomAroundCursor(zoom, nextZoom, p, e.clientX, e.clientY, rect));
+    }
+    setZoom(nextZoom);
+  };
+
+  const handlePixelClick = (sample: PixelSample) => {
+    const txt =
+      sample.a < 255
+        ? `${sample.hex} / rgba(${sample.r}, ${sample.g}, ${sample.b}, ${(sample.a / 255).toFixed(2)})`
+        : sample.hex;
+    navigator.clipboard.writeText(sample.hex).catch(() => {});
+    onToast?.("info", `已复制像素色值 ${txt} @ (${sample.x}, ${sample.y})`);
   };
 
   const startPan = (e: React.MouseEvent) => {
@@ -455,6 +599,106 @@ export const VisualDiffCanvas: React.FC<Props> = ({
     );
   }
 
+  // Inline Audio / Video playback diff for non-image media assets
+  const isAudioFile =
+    item.asset_kind === "audio" || /\.(wav|mp3|ogg|flac|m4a|aac)$/i.test(item.rel_path);
+  const isVideoFile = /\.(mp4|webm|mov)$/i.test(item.rel_path);
+  const oldMediaUrl =
+    (isAudioFile || isVideoFile) &&
+    item.old_sha256 &&
+    item.old_storage_state !== "metadata_only"
+      ? blobUrl(item.old_sha256, item.old_path ?? item.rel_path)
+      : null;
+  const newMediaUrl =
+    (isAudioFile || isVideoFile) &&
+    item.new_sha256 &&
+    item.new_storage_state !== "metadata_only"
+      ? blobUrl(item.new_sha256, item.rel_path)
+      : null;
+
+  if (!canCompareImages && !canShowSingleImage && (oldMediaUrl || newMediaUrl)) {
+    const oldAud = item.old_meta?.audio;
+    const newAud = item.new_meta?.audio;
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-bg-base/40 gap-4 overflow-y-auto">
+        <div className="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          {isVideoFile ? (
+            <Video className="w-5 h-5 text-sky-400" />
+          ) : (
+            <Music className="w-5 h-5 text-indigo-400" />
+          )}
+          <span>{isVideoFile ? "视频资源对比预览" : "音频资源对比试听"}</span>
+        </div>
+
+        <div
+          className={`w-full max-w-4xl grid gap-4 ${
+            oldMediaUrl && newMediaUrl ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1 max-w-xl"
+          }`}
+        >
+          {oldMediaUrl && (
+            <div className="rounded-xl border border-border-subtle bg-bg-surface p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-amber-300">旧版 (Before)</span>
+                <span className="font-mono text-[11px] text-text-muted">
+                  {formatBytes(item.old_size ?? 0)}
+                  {oldAud?.duration_secs != null ? ` · ${oldAud.duration_secs.toFixed(2)}s` : ""}
+                  {oldAud?.sample_rate ? ` · ${oldAud.sample_rate}Hz` : ""}
+                </span>
+              </div>
+              {isVideoFile ? (
+                <video
+                  key={`old-${item.old_sha256}`}
+                  controls
+                  preload="metadata"
+                  src={oldMediaUrl}
+                  className="w-full max-h-72 rounded-lg bg-black object-contain"
+                />
+              ) : (
+                <audio
+                  key={`old-${item.old_sha256}`}
+                  controls
+                  preload="metadata"
+                  src={oldMediaUrl}
+                  className="w-full"
+                />
+              )}
+            </div>
+          )}
+
+          {newMediaUrl && (
+            <div className="rounded-xl border border-indigo-500/35 bg-bg-surface p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-emerald-300">新版 (After)</span>
+                <span className="font-mono text-[11px] text-text-muted">
+                  {formatBytes(item.new_size ?? 0)}
+                  {newAud?.duration_secs != null ? ` · ${newAud.duration_secs.toFixed(2)}s` : ""}
+                  {newAud?.sample_rate ? ` · ${newAud.sample_rate}Hz` : ""}
+                </span>
+              </div>
+              {isVideoFile ? (
+                <video
+                  key={`new-${item.new_sha256}`}
+                  controls
+                  preload="metadata"
+                  src={newMediaUrl}
+                  className="w-full max-h-72 rounded-lg bg-black object-contain"
+                />
+              ) : (
+                <audio
+                  key={`new-${item.new_sha256}`}
+                  controls
+                  preload="metadata"
+                  src={newMediaUrl}
+                  className="w-full"
+                />
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   // Generic non-image asset fallback
   if (!canCompareImages && !canShowSingleImage) {
     return (
@@ -559,12 +803,12 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 : "合成预览 · 补拉原文件"}
             </button>
           )}
-          {/* Slice Guides */}
-          <div className="flex items-center gap-1">
+          {/* Slice Guides + Alpha + Eyedropper + 9-Slice */}
+          <div className="flex items-center gap-1 flex-wrap">
             <button
               onClick={toggleTrimBox}
               title="显示非透明实体包围盒与四周透明留白像素"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
                 showTrimBox
                   ? "bg-amber-500/18 border-amber-400/50 text-amber-300"
                   : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
@@ -576,7 +820,7 @@ export const VisualDiffCanvas: React.FC<Props> = ({
             <button
               onClick={toggleCenterGuide}
               title="显示切图中心十字准星"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
                 showCenterGuide
                   ? "bg-sky-500/18 border-sky-400/50 text-sky-300"
                   : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
@@ -584,6 +828,45 @@ export const VisualDiffCanvas: React.FC<Props> = ({
             >
               <Crosshair className="w-3 h-3" />
               十字线
+            </button>
+            <button
+              onClick={() => setAlphaInspectMode((v) => !v)}
+              title="Alpha 通道与微透明噪点热力图（高亮 Alpha 1~15 残影像素）"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
+                alphaInspectMode
+                  ? "bg-pink-500/20 border-pink-400/55 text-pink-300"
+                  : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <Eye className="w-3 h-3" />
+              Alpha
+            </button>
+            <button
+              onClick={() => {
+                setEyedropperOn((v) => !v);
+                setPixelSample(null);
+              }}
+              title="像素吸管取色（也可随时按住 Alt 悬停取色，左键点击复制 HEX）"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
+                eyedropperActive
+                  ? "bg-cyan-500/20 border-cyan-400/55 text-cyan-300"
+                  : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <Pipette className="w-3 h-3" />
+              吸管
+            </button>
+            <button
+              onClick={() => setNineSliceOpen((v) => !v)}
+              title="开启/关闭交互式 UI 九宫格（9-Slice）编辑器：支持画布拖拽、智能识别、实时拉伸预览与写入备注"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
+                nineSliceOpen
+                  ? "bg-emerald-500/20 border-emerald-400/55 text-emerald-300"
+                  : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <Grid3X3 className="w-3 h-3" />
+              九宫格
             </button>
           </div>
 
@@ -623,9 +906,24 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 setPan({ x: 0, y: 0 });
               }}
               className="px-1.5 font-mono text-text-primary hover:bg-bg-hover rounded cursor-pointer"
-              title="重置缩放与居中"
+              title={`点击适配窗口（当前实际像素比例 ${actualPixelPct}%）`}
             >
-              {Math.round(zoom * 100)}%
+              {actualPixelPct}%
+            </button>
+            <button
+              onClick={() => {
+                const oneToOne = Math.max(0.15, Math.min(16, Number((1 / Math.max(0.05, primaryFitScale)).toFixed(3))));
+                setZoom(oneToOne);
+                setPan({ x: 0, y: 0 });
+              }}
+              className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
+                Math.abs(actualPixelPct - 100) <= 1
+                  ? "bg-indigo-600/25 text-indigo-300 font-semibold"
+                  : "text-text-muted hover:text-text-primary hover:bg-bg-hover"
+              }`}
+              title="切换为真实 1:1 物理像素大小"
+            >
+              1:1
             </button>
             <button
               onClick={() => setZoom((z) => Math.min(16, Number((z * 1.25).toFixed(2))))}
@@ -656,6 +954,56 @@ export const VisualDiffCanvas: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {/* Anchor Alignment Sub-toolbar for Swipe/Overlay when dimensions differ */}
+      {canCompareImages && (mode === "swipe" || mode === "overlay") && hasDimDiff && (
+        <div className="px-3 py-1 border-b border-border-subtle bg-rose-500/6 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span className="text-rose-300 font-medium">
+            已锁定新旧图同比例渲染（{oldKnownW}×{oldKnownH} vs {newKnownW}×{newKnownH}）
+          </span>
+          <div className="flex items-center gap-1">
+            <span className="text-text-muted">对齐锚点:</span>
+            {(
+              [
+                ["center", "居中"],
+                ["top-left", "左上角"],
+                ["bottom-center", "底边居中"],
+              ] as [SliceAnchorAlign, string][]
+            ).map(([val, lbl]) => (
+              <button
+                key={val}
+                onClick={() => setAnchorAlign(val)}
+                className={`px-2 py-0.5 rounded border text-[10.5px] cursor-pointer transition ${
+                  anchorAlign === val
+                    ? "bg-indigo-600/25 border-indigo-500/50 text-indigo-200 font-medium"
+                    : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Interactive 9-Slice Control Sub-toolbar */}
+      {nineSliceOpen && (
+        <NineSliceControlBar
+          guides={nineSlice}
+          width={primaryW ?? primaryImgEl?.naturalWidth ?? 0}
+          height={primaryH ?? primaryImgEl?.naturalHeight ?? 0}
+          symmetry={nineSliceSymmetry}
+          previewOpen={nineSlicePreviewOpen}
+          onSymmetryChange={setNineSliceSymmetry}
+          onChange={handleNineSliceChange}
+          onAutoDetect={handleAutoDetectNineSlice}
+          onTogglePreview={() => setNineSlicePreviewOpen((v) => !v)}
+          onCopyUnity={handleCopyUnityNineSlice}
+          onApplyToNote={
+            onApplyNineSliceNote ? () => onApplyNineSliceNote(nineSlice) : undefined
+          }
+        />
+      )}
 
       {/* Mode-specific Sub-toolbar */}
       {canCompareImages && mode === "overlay" && (
@@ -720,12 +1068,19 @@ export const VisualDiffCanvas: React.FC<Props> = ({
         onMouseDown={startPan}
         onMouseMove={moveStage}
         onMouseUp={endDrag}
+        onDoubleClick={() => {
+          setZoom(1);
+          setPan({ x: 0, y: 0 });
+        }}
         onContextMenu={handleStageContextMenu}
         onMouseLeave={() => {
           endDrag();
           setCrosshair(null);
+          setPixelSample(null);
         }}
-        className="relative flex-1 min-h-0 overflow-hidden bg-[#101219] cursor-grab active:cursor-grabbing"
+        className={`relative flex-1 min-h-0 overflow-hidden bg-[#101219] ${
+          eyedropperActive ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
+        }`}
       >
         {/* Mode 1: Side by Side */}
         {canCompareImages && mode === "side" && oldUrl && newUrl && (
@@ -759,9 +1114,17 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                   knownHeight={panel.h}
                   zoom={zoom}
                   pan={pan}
-                  pixelated={pixelated && zoom >= 2}
+                  pixelated={pixelated && zoom * primaryFitScale >= 2}
                   showTrimBox={showTrimBox}
                   showCrosshair={showCenterGuide}
+                  alphaInspectMode={alphaInspectMode}
+                  nineSlice={nineSliceOpen ? nineSlice : null}
+                  nineSliceSymmetry={nineSliceSymmetry}
+                  onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
+                  onImageReady={panel.isNew ? setPrimaryImgEl : undefined}
+                  eyedropperActive={eyedropperActive}
+                  onPixelHover={setPixelSample}
+                  onPixelClick={handlePixelClick}
                   paddingPx={32}
                   onBoundsReady={panel.isNew ? setActiveBounds : undefined}
                 />
@@ -802,11 +1165,18 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 stageHeight={stageMeasure.height}
                 knownWidth={oldKnownW}
                 knownHeight={oldKnownH}
+                forcedFitScale={sharedFitted?.fitScale ?? null}
+                anchorRefBox={sharedFitted ? { width: sharedFitted.width, height: sharedFitted.height } : null}
+                anchorAlign={anchorAlign}
                 zoom={zoom}
                 pan={pan}
-                pixelated={pixelated && zoom >= 2}
+                pixelated={pixelated && zoom * primaryFitScale >= 2}
                 showTrimBox={showTrimBox}
                 showCrosshair={showCenterGuide}
+                alphaInspectMode={alphaInspectMode}
+                nineSlice={nineSliceOpen ? nineSlice : null}
+                nineSliceSymmetry={nineSliceSymmetry}
+                onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
                 paddingPx={36}
               />
             </div>
@@ -824,11 +1194,22 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 stageHeight={stageMeasure.height}
                 knownWidth={newKnownW}
                 knownHeight={newKnownH}
+                forcedFitScale={sharedFitted?.fitScale ?? null}
+                anchorRefBox={sharedFitted ? { width: sharedFitted.width, height: sharedFitted.height } : null}
+                anchorAlign={anchorAlign}
                 zoom={zoom}
                 pan={pan}
-                pixelated={pixelated && zoom >= 2}
+                pixelated={pixelated && zoom * primaryFitScale >= 2}
                 showTrimBox={showTrimBox}
                 showCrosshair={showCenterGuide}
+                alphaInspectMode={alphaInspectMode}
+                nineSlice={nineSliceOpen ? nineSlice : null}
+                nineSliceSymmetry={nineSliceSymmetry}
+                onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
+                onImageReady={setPrimaryImgEl}
+                eyedropperActive={eyedropperActive}
+                onPixelHover={setPixelSample}
+                onPixelClick={handlePixelClick}
                 paddingPx={36}
                 onBoundsReady={setActiveBounds}
               />
@@ -862,11 +1243,15 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 stageHeight={stageMeasure.height}
                 knownWidth={oldKnownW}
                 knownHeight={oldKnownH}
+                forcedFitScale={sharedFitted?.fitScale ?? null}
+                anchorRefBox={sharedFitted ? { width: sharedFitted.width, height: sharedFitted.height } : null}
+                anchorAlign={anchorAlign}
                 zoom={zoom}
                 pan={pan}
-                pixelated={pixelated && zoom >= 2}
+                pixelated={pixelated && zoom * primaryFitScale >= 2}
                 showTrimBox={false}
                 showCrosshair={false}
+                alphaInspectMode={alphaInspectMode}
                 paddingPx={36}
               />
             </div>
@@ -879,11 +1264,22 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 stageHeight={stageMeasure.height}
                 knownWidth={newKnownW}
                 knownHeight={newKnownH}
+                forcedFitScale={sharedFitted?.fitScale ?? null}
+                anchorRefBox={sharedFitted ? { width: sharedFitted.width, height: sharedFitted.height } : null}
+                anchorAlign={anchorAlign}
                 zoom={zoom}
                 pan={pan}
-                pixelated={pixelated && zoom >= 2}
+                pixelated={pixelated && zoom * primaryFitScale >= 2}
                 showTrimBox={showTrimBox}
                 showCrosshair={showCenterGuide}
+                alphaInspectMode={alphaInspectMode}
+                nineSlice={nineSliceOpen ? nineSlice : null}
+                nineSliceSymmetry={nineSliceSymmetry}
+                onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
+                onImageReady={setPrimaryImgEl}
+                eyedropperActive={eyedropperActive}
+                onPixelHover={setPixelSample}
+                onPixelClick={handlePixelClick}
                 opacity={spaceFlashOld ? 0 : overlayOpacity / 100}
                 paddingPx={36}
                 onBoundsReady={setActiveBounds}
@@ -938,9 +1334,17 @@ export const VisualDiffCanvas: React.FC<Props> = ({
               knownHeight={newUrl ? newKnownH : oldKnownH}
               zoom={zoom}
               pan={pan}
-              pixelated={pixelated && zoom >= 2}
+              pixelated={pixelated && zoom * primaryFitScale >= 2}
               showTrimBox={showTrimBox}
               showCrosshair={showCenterGuide}
+              alphaInspectMode={alphaInspectMode}
+              nineSlice={nineSliceOpen ? nineSlice : null}
+              nineSliceSymmetry={nineSliceSymmetry}
+              onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
+              onImageReady={setPrimaryImgEl}
+              eyedropperActive={eyedropperActive}
+              onPixelHover={setPixelSample}
+              onPixelClick={handlePixelClick}
               opacity={item.change_type === "deleted" ? 0.75 : 1}
               paddingPx={36}
               onBoundsReady={setActiveBounds}
@@ -948,13 +1352,29 @@ export const VisualDiffCanvas: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Bottom-left Slice Dimensions & Trim Metrics HUD */}
+        {/* Live 9-Patch Stretch Preview PiP */}
+        {nineSliceOpen &&
+          nineSlicePreviewOpen &&
+          primaryImgEl &&
+          (canCompareImages || canShowSingleImage) &&
+          mode !== "pixel" && (
+            <NineSliceStretchPreview
+              image={primaryImgEl}
+              guides={nineSlice}
+              canvasBg={bg}
+              onClose={() => setNineSlicePreviewOpen(false)}
+            />
+          )}
+
+        {/* Bottom-left Slice Dimensions & Trim Metrics HUD + Bottom-right Pixel Sample */}
         {(canCompareImages || canShowSingleImage) && mode !== "pixel" && (
           <SliceMetricsHud
             width={newUrl ? newKnownW : oldKnownW}
             height={newUrl ? newKnownH : oldKnownH}
             bounds={activeBounds}
             showTrimBox={showTrimBox}
+            pixelSample={pixelSample}
+            alphaInspectMode={alphaInspectMode}
           />
         )}
       </div>

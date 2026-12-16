@@ -174,6 +174,24 @@ fn save_png_atomic(img: &DynamicImage, out: &Path) -> bool {
     false
 }
 
+fn save_jpeg_atomic(img: &DynamicImage, out: &Path) -> bool {
+    if let Some(parent) = out.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = out.with_extension("jpg.tmp");
+    let rgb = img.to_rgb8();
+    let mut buf = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90);
+    if encoder.encode_image(&rgb).is_ok() && fs::write(&tmp, &buf).is_ok() {
+        if fs::rename(&tmp, out).is_ok() || out.exists() {
+            let _ = fs::remove_file(&tmp);
+            return true;
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+    false
+}
+
 impl PsdHandler {
     pub fn is_supported_ext(ext: &str) -> bool {
         matches!(ext, "psd" | "psb")
@@ -237,17 +255,30 @@ impl PsdHandler {
             }
         }
 
+        let preview_jpg_out = preview_out.with_extension("jpg");
         let mut has_thumb = thumb_out.exists();
-        let mut has_preview = preview_out.exists();
+        let mut has_preview = preview_out.exists() || preview_jpg_out.exists();
 
         if let Some(img) = rendered_img {
-            // Write high-res preview PNG (cap at MAX_PREVIEW_EDGE_PX to keep cache crisp yet light)
+            // Write high-res preview (cap at MAX_PREVIEW_EDGE_PX).
+            // Use compact high-quality JPEG for opaque previews (embedded_thumb or opaque RGB PSDs)
+            // so 2048px PSD previews shrink from ~5MB PNG to ~250KB JPEG while keeping transparent PSDs as PNG.
             let preview_img = if img.width() > MAX_PREVIEW_EDGE_PX || img.height() > MAX_PREVIEW_EDGE_PX {
                 img.resize(MAX_PREVIEW_EDGE_PX, MAX_PREVIEW_EDGE_PX, FilterType::Triangle)
             } else {
                 img.clone()
             };
-            if save_png_atomic(&preview_img, preview_out) {
+            let img_has_transparency = preview_img.color().has_alpha()
+                && preview_img.to_rgba8().pixels().any(|p| p[3] < 255);
+            let use_jpg_preview = !img_has_transparency && preview_out.extension().and_then(|s| s.to_str()) == Some("png")
+                && preview_out.file_stem().and_then(|s| s.to_str()).map(|s| s.len() == 64).unwrap_or(false);
+            if use_jpg_preview {
+                if save_jpeg_atomic(&preview_img, &preview_jpg_out) {
+                    let _ = fs::remove_file(preview_out);
+                    has_preview = true;
+                }
+            } else if save_png_atomic(&preview_img, preview_out) {
+                let _ = fs::remove_file(&preview_jpg_out);
                 has_preview = true;
             }
 
@@ -276,6 +307,7 @@ impl PsdHandler {
                     color_type: format!("{} {}-bit ({}ch)", color_mode, header.depth, header.channels),
                     format: ext,
                     transparent_margin_pct: None,
+                    has_preview: false,
                 }),
                 psd: Some(PsdMeta {
                     width: header.width,
@@ -288,6 +320,8 @@ impl PsdHandler {
                     preview_source,
                     has_preview,
                 }),
+                audio: None,
+                spine: None,
             },
             has_thumb,
             has_preview,

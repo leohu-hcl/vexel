@@ -1,11 +1,14 @@
 import React, { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { FolderPlus, Loader2 } from "lucide-react";
+import { Copy, FolderPlus, Loader2, X } from "lucide-react";
 import { formatRevSeq } from "./api/tauri";
 import { AssetBrowserPane } from "./components/AssetBrowserPane";
 import { AuditLogPane } from "./components/AuditLogPane";
 import { ChangeListPane } from "./components/ChangeListPane";
+import { CommandPalette } from "./components/CommandPalette";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ContextMenuHost, useContextMenuStore } from "./components/ContextMenu";
+import { filterDiffItems } from "./components/diffFilterUtils";
 import { DirectoryReportModal } from "./components/DirectoryReportModal";
 import { DirectoryReviewModal } from "./components/DirectoryReviewModal";
 import { HeaderBar } from "./components/HeaderBar";
@@ -29,16 +32,27 @@ export default function App() {
     activeTab,
     diffResult,
     selectedDiffPath,
-    toast,
+    searchQuery,
+    filterChangeType,
+    filterReviewStatus,
+    onlyDimChanged,
+    onlyLint,
+    onlyMetadataOnly,
+    toasts,
     bootstrap,
     refreshActiveProject,
     setSelectedDiffPath,
     updateItemReview,
+    undoLastReview,
     setProjectModalMode,
+    setCommandPaletteOpen,
+    setShortcutsModalOpen,
     setNasNotice,
     handleAgentBatchProgress,
     showToast,
     clearToast,
+    pauseToast,
+    resumeToast,
   } = useVaultStore();
 
   // Suppress default browser context menu globally except inside editable inputs or highlighted text
@@ -121,15 +135,48 @@ export default function App() {
     };
   }, [refreshActiveProject, setNasNotice, handleAgentBatchProgress, showToast]);
 
-  // Fast keyboard review workflow in Diff tab (J/K or ArrowUp/Down navigate, A approve, S sync, I ignore)
+  // Fast keyboard review workflow in Diff tab (J/K or ArrowUp/Down navigate VISIBLE filtered list,
+  // A approve, S sync, I ignore, Ctrl+Z undo) + Global Ctrl+K Command Palette & ? Shortcuts Cheatsheet.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (activeTab !== "diff" || !diffResult || diffResult.items.length === 0) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const st = useVaultStore.getState();
+        setCommandPaletteOpen(!st.commandPaletteOpen);
+        return;
+      }
+
+      if (useVaultStore.getState().hasAnyModalOpen()) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "?") {
+        e.preventDefault();
+        setShortcutsModalOpen(true);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "z") {
+        if (useVaultStore.getState().reviewUndoStack.length > 0) {
+          e.preventDefault();
+          undoLastReview();
+        }
+        return;
+      }
+
+      if (activeTab !== "diff" || !diffResult || diffResult.items.length === 0) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-      const items = diffResult.items;
+      const items = filterDiffItems(diffResult.items, {
+        searchQuery,
+        filterChangeType,
+        filterReviewStatus,
+        onlyDimChanged,
+        onlyLint,
+        onlyMetadataOnly,
+      });
+      if (items.length === 0) return;
+
       const curIdx = items.findIndex((i) => i.rel_path === selectedDiffPath);
       const curItem = curIdx >= 0 ? items[curIdx] : null;
 
@@ -139,7 +186,7 @@ export default function App() {
         if (next) setSelectedDiffPath(next.rel_path);
       } else if (e.key === "k" || e.key === "K" || e.key === "ArrowUp") {
         e.preventDefault();
-        const prev = items[Math.max(0, curIdx - 1)];
+        const prev = items[Math.max(0, curIdx <= 0 ? 0 : curIdx - 1)];
         if (prev) setSelectedDiffPath(prev.rel_path);
       } else if (curItem && (e.key === "a" || e.key === "A")) {
         e.preventDefault();
@@ -154,7 +201,22 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTab, diffResult, selectedDiffPath, setSelectedDiffPath, updateItemReview]);
+  }, [
+    activeTab,
+    diffResult,
+    selectedDiffPath,
+    searchQuery,
+    filterChangeType,
+    filterReviewStatus,
+    onlyDimChanged,
+    onlyLint,
+    onlyMetadataOnly,
+    setSelectedDiffPath,
+    updateItemReview,
+    undoLastReview,
+    setCommandPaletteOpen,
+    setShortcutsModalOpen,
+  ]);
 
   if (loading) {
     return (
@@ -208,21 +270,47 @@ export default function App() {
       <ReportModal />
       <DirectoryReviewModal />
       <DirectoryReportModal />
+      <ConfirmDialog />
+      <CommandPalette />
       <ContextMenuHost />
 
-      {/* Floating Toast */}
-      {toast && (
-        <div
-          onClick={clearToast}
-          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl border shadow-xl text-xs font-medium cursor-pointer max-w-md ${
-            toast.kind === "success"
-              ? "bg-emerald-950/95 border-emerald-500/40 text-emerald-200"
-              : toast.kind === "error"
-                ? "bg-rose-950/95 border-rose-500/40 text-rose-200"
-                : "bg-bg-elevated border-indigo-500/40 text-text-primary"
-          }`}
-        >
-          {toast.text}
+      {/* Stacked Floating Toasts (hover pauses auto-dismiss, errors support copy) */}
+      {toasts.length > 0 && (
+        <div className="fixed bottom-5 right-5 z-[95] flex flex-col gap-2 max-w-md pointer-events-none">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              onMouseEnter={() => pauseToast(t.id)}
+              onMouseLeave={() => resumeToast(t.id)}
+              className={`pointer-events-auto flex items-start gap-2 px-3.5 py-2.5 rounded-xl border shadow-xl text-xs font-medium backdrop-blur-sm ${
+                t.kind === "success"
+                  ? "bg-emerald-950/95 border-emerald-500/45 text-emerald-100"
+                  : t.kind === "error"
+                    ? "bg-rose-950/95 border-rose-500/45 text-rose-100"
+                    : "bg-bg-elevated/95 border-indigo-500/45 text-text-primary"
+              }`}
+            >
+              <span className="flex-1 break-words leading-relaxed select-text">{t.text}</span>
+              <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                {t.kind === "error" && (
+                  <button
+                    onClick={() => navigator.clipboard.writeText(t.text).catch(() => {})}
+                    title="复制错误详情"
+                    className="p-0.5 rounded hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                )}
+                <button
+                  onClick={() => clearToast(t.id)}
+                  title="关闭"
+                  className="p-0.5 rounded hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

@@ -1,14 +1,16 @@
 import React, { useMemo, useState } from "react";
 import {
   CheckCircle2,
+  ClipboardList,
   Copy,
+  EyeOff,
   FolderOpen,
   FolderTree,
   Search,
   ShieldAlert,
   SlidersHorizontal,
 } from "lucide-react";
-import { api, formatBytes, thumbUrl } from "../api/tauri";
+import { api, formatBytes, formatRevSeq, thumbUrl } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
 import type { RevisionEntry } from "../types";
 import { buildFullNasPath, openContextMenu } from "./ContextMenu";
@@ -17,17 +19,67 @@ export const LintCenterPane: React.FC = () => {
   const {
     projects,
     activeProjectId,
+    revisions,
+    browserRevSelector,
     revisionEntries,
     diffResult,
     setActiveTab,
     setSelectedDiffPath,
     setFilters,
+    selectBrowserRevision,
     setProjectModalMode,
     locateInAssetBrowser,
+    refreshActiveProject,
     showToast,
   } = useVaultStore();
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+  const activeRev =
+    browserRevSelector === "latest"
+      ? revisions[0] ?? null
+      : revisions.find((r) => r.id === browserRevSelector) ?? revisions[0] ?? null;
+  const activeRevLabel = activeRev
+    ? `${activeRev.id === revisions[0]?.id ? "最新 " : ""}${formatRevSeq(activeRev.seq_no)}`
+    : "当前快照";
   const [ruleFilter, setRuleFilter] = useState<string>("all");
+  const [dirFilter, setDirFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+
+  const handleJumpToEntry = (entry: RevisionEntry) => {
+    if (diffResult?.items.some((i) => i.rel_path === entry.rel_path)) {
+      setActiveTab("diff");
+      setSelectedDiffPath(entry.rel_path);
+    } else {
+      locateInAssetBrowser(entry.rel_path);
+    }
+  };
+
+  const handleAddSkipGlob = async (globPattern: string) => {
+    if (!activeProject) return;
+    const existing = activeProject.config.lint_rules.skip_lint_globs ?? [];
+    if (existing.includes(globPattern)) {
+      showToast("info", `路径已在跳过规则中：${globPattern}`);
+      return;
+    }
+    const nextConfig = {
+      ...activeProject.config,
+      lint_rules: {
+        ...activeProject.config.lint_rules,
+        skip_lint_globs: [...existing, globPattern],
+      },
+    };
+    try {
+      await api.updateProject(
+        activeProject.id,
+        activeProject.name,
+        activeProject.source_path,
+        nextConfig,
+      );
+      showToast("success", `已加入体检白名单并重算：${globPattern}`);
+      await refreshActiveProject();
+    } catch (e) {
+      showToast("error", `更新体检跳过规则失败: ${String(e)}`);
+    }
+  };
 
   const handleCardContextMenu = (e: React.MouseEvent, entry: RevisionEntry) => {
     if (!activeProject) return;
@@ -91,6 +143,23 @@ export const LintCenterPane: React.FC = () => {
       },
       { type: "separator" },
       {
+        label: "跳过此文件的切图体检",
+        icon: <EyeOff className="w-3.5 h-3.5 text-amber-400" />,
+        onClick: () => handleAddSkipGlob(entry.rel_path),
+      },
+      ...(() => {
+        const idx = entry.rel_path.lastIndexOf("/");
+        if (idx <= 0) return [];
+        const dirGlob = `${entry.rel_path.slice(0, idx)}/**`;
+        return [
+          {
+            label: `跳过同目录体检 (${dirGlob})`,
+            icon: <EyeOff className="w-3.5 h-3.5" />,
+            onClick: () => handleAddSkipGlob(dirGlob),
+          },
+        ];
+      })(),
+      {
         label: "调整切图体检规则...",
         icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
         onClick: () => setProjectModalMode("edit"),
@@ -113,10 +182,64 @@ export const LintCenterPane: React.FC = () => {
     return Array.from(map.entries());
   }, [warnedEntries]);
 
+  const dirOptions = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const e of warnedEntries) {
+      const idx = e.rel_path.lastIndexOf("/");
+      const dir = idx > 0 ? e.rel_path.slice(0, idx) : "(根目录)";
+      map.set(dir, (map.get(dir) ?? 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-Hans-CN"));
+  }, [warnedEntries]);
+
   const filtered = useMemo(() => {
-    if (ruleFilter === "all") return warnedEntries;
-    return warnedEntries.filter((e) => e.lint_warnings.some((w) => w.code === ruleFilter));
-  }, [warnedEntries, ruleFilter]);
+    const q = searchQuery.trim().toLowerCase();
+    return warnedEntries.filter((e) => {
+      if (ruleFilter !== "all" && !e.lint_warnings.some((w) => w.code === ruleFilter)) {
+        return false;
+      }
+      if (dirFilter !== "all") {
+        const idx = e.rel_path.lastIndexOf("/");
+        const dir = idx > 0 ? e.rel_path.slice(0, idx) : "(根目录)";
+        if (dir !== dirFilter) return false;
+      }
+      if (q) {
+        const hitPath = e.rel_path.toLowerCase().includes(q);
+        const hitWarn = e.lint_warnings.some(
+          (w) => w.code.toLowerCase().includes(q) || w.message.toLowerCase().includes(q),
+        );
+        if (!hitPath && !hitWarn) return false;
+      }
+      return true;
+    });
+  }, [warnedEntries, ruleFilter, dirFilter, searchQuery]);
+
+  const handleCopyAllChecklist = () => {
+    if (filtered.length === 0) return;
+    const grouped = new Map<string, RevisionEntry[]>();
+    for (const e of filtered) {
+      const idx = e.rel_path.lastIndexOf("/");
+      const dir = idx > 0 ? e.rel_path.slice(0, idx) : "(根目录)";
+      const list = grouped.get(dir) ?? [];
+      list.push(e);
+      grouped.set(dir, list);
+    }
+    const lines: string[] = [
+      `【切图规范整改清单】${activeProject?.name ?? ""} · ${activeRevLabel}（共 ${filtered.length} 项）`,
+      "",
+    ];
+    for (const [dir, entries] of grouped.entries()) {
+      lines.push(`■ ${dir} (${entries.length})`);
+      for (const e of entries) {
+        const dim = e.meta.image ? `${e.meta.image.width}×${e.meta.image.height}, ` : "";
+        const msgs = e.lint_warnings.map((w) => `[${w.code}] ${w.message}`).join("；");
+        lines.push(`  - ${e.rel_path} (${dim}${formatBytes(e.size)}): ${msgs}`);
+      }
+      lines.push("");
+    }
+    navigator.clipboard.writeText(lines.join("\n"));
+    showToast("success", `已复制 ${filtered.length} 项整改清单（按目录分组），可直接发给美术`);
+  };
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-bg-base/40">
@@ -124,19 +247,72 @@ export const LintCenterPane: React.FC = () => {
         <div>
           <h2 className="text-sm font-semibold text-text-primary flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-amber-400" />
-            切图规范体检中心（最新版本共 {warnedEntries.length} 个告警资源）
+            切图规范体检中心（{activeRevLabel} 共 {warnedEntries.length} 个告警资源）
           </h2>
           <p className="text-xs text-text-muted mt-0.5">
             规则修改后会即时对全部快照重新评估，无需重新拉取 NAS。
           </p>
         </div>
-        <button
-          onClick={() => setProjectModalMode("edit")}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-xs text-text-primary cursor-pointer"
-        >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
-          调整体检规则与阈值
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-text-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索路径或告警..."
+              className="w-44 bg-bg-base border border-border-subtle rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+          {dirOptions.length > 1 && (
+            <select
+              value={dirFilter}
+              onChange={(e) => setDirFilter(e.target.value)}
+              title="按目录筛选告警"
+              className="max-w-[190px] bg-bg-base border border-border-subtle rounded-lg px-2.5 py-1.5 text-xs text-text-primary cursor-pointer"
+            >
+              <option value="all">全部目录 ({dirOptions.length})</option>
+              {dirOptions.map(([dir, cnt]) => (
+                <option key={dir} value={dir}>
+                  {dir} ({cnt})
+                </option>
+              ))}
+            </select>
+          )}
+          {revisions.length > 0 && (
+            <select
+              value={browserRevSelector}
+              onChange={(e) => selectBrowserRevision(e.target.value)}
+              title="切换体检的目标快照版本"
+              className="bg-bg-base border border-border-subtle rounded-lg px-2.5 py-1.5 text-xs text-text-primary cursor-pointer"
+            >
+              <option value="latest">最新 ({formatRevSeq(revisions[0].seq_no)})</option>
+              {revisions.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {formatRevSeq(r.seq_no)}
+                  {r.is_baseline ? " 📌" : ""}
+                  {r.note ? ` · ${r.note.slice(0, 12)}` : ""}
+                </option>
+              ))}
+            </select>
+          )}
+          {filtered.length > 0 && (
+            <button
+              onClick={handleCopyAllChecklist}
+              title="按目录分组导出当前告警为可直接粘贴发给美术的整改清单"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-medium text-amber-300 cursor-pointer"
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              复制整改单 ({filtered.length})
+            </button>
+          )}
+          <button
+            onClick={() => setProjectModalMode("edit")}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-xs text-text-primary cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            调整规则
+          </button>
+        </div>
       </div>
 
       {/* Rule Filter Pills */}
@@ -179,9 +355,11 @@ export const LintCenterPane: React.FC = () => {
             {filtered.map((entry) => (
               <div
                 key={entry.rel_path}
+                onClick={() => handleJumpToEntry(entry)}
                 onContextMenu={(e) => handleCardContextMenu(e, entry)}
                 style={{ contentVisibility: "auto", containIntrinsicSize: "96px" }}
-                className="bg-bg-surface border border-border-subtle hover:border-border-strong rounded-xl p-3 flex gap-3 transition"
+                title="点击直达查看该资源，右键复制整改话术或跳过体检"
+                className="group bg-bg-surface border border-border-subtle hover:border-indigo-500/45 rounded-xl p-3 flex gap-3 transition cursor-pointer"
               >
                 <div className="w-16 h-16 rounded-lg checkerboard-bg border border-border-subtle shrink-0 flex items-center justify-center overflow-hidden">
                   {entry.thumb_key && (
@@ -195,8 +373,21 @@ export const LintCenterPane: React.FC = () => {
                   )}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs font-mono font-semibold text-text-primary truncate" title={entry.rel_path}>
-                    {entry.rel_path}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-mono font-semibold text-text-primary truncate" title={entry.rel_path}>
+                      {entry.rel_path}
+                    </div>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleAddSkipGlob(entry.rel_path);
+                      }}
+                      title="将该文件加入体检跳过白名单"
+                      className="opacity-0 group-hover:opacity-100 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[10px] text-text-muted hover:text-text-primary shrink-0 transition cursor-pointer"
+                    >
+                      <EyeOff className="w-2.5 h-2.5" />
+                      跳过
+                    </button>
                   </div>
                   <div className="text-[11px] text-text-muted font-mono mt-0.5">
                     {entry.meta.image

@@ -1,6 +1,7 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -16,9 +17,9 @@ use artvault_core::models::{
     AgentModelOption, AgentProfileConfig, AgentReviewConfig, AgentReviewRecord, AgentRiskLevel,
     AgentTestResult, AgentToolKind, AgentToolStatus, AgentVerdict, AssetHistoryPoint,
     AuditLogEntry, DiffResult, DirectoryAgentReviewRecord, DirectoryReviewRequest, ExportResult,
-    GlobalConfig, PixelDiffSummary, Project, ProjectConfig, ReviewStateRecord, ReviewStatus,
-    ReviewUpdateRequest, Revision, RevisionEntry, ScanPreviewResult, SourceCheckResult,
-    StorageStats,
+    GcReport, GlobalConfig, PixelDiffSummary, Project, ProjectConfig, ReviewStateRecord,
+    ReviewStatus, ReviewUpdateRequest, Revision, RevisionEntry, ScanPreviewResult,
+    SourceCheckResult, StorageStats, VaultVerifyReport,
 };
 use artvault_core::storage::{check_source_accessible, normalize_source_path};
 use artvault_core::VaultEngine;
@@ -26,6 +27,14 @@ use artvault_core::VaultEngine;
 pub struct AppState {
     pub vault_root: RwLock<Option<PathBuf>>,
     pub agent_batch_cancel: Arc<AtomicBool>,
+    pub scan_cancel: Arc<AtomicBool>,
+    pub project_ingest_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Persistent reusable VaultEngine for fast DB IPC calls & 3-second WAL marker checks.
+    pub engine_cache: Arc<Mutex<Option<(PathBuf, VaultEngine)>>>,
+    /// Vault roots already initialized & migrated in this process (allows `VaultEngine::open_fast`).
+    pub migrated_roots: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Last DB change marker written by this desktop process (suppresses redundant self-reload loops).
+    pub last_self_marker: Arc<Mutex<Option<String>>>,
 }
 
 impl AppState {
@@ -38,7 +47,22 @@ impl AppState {
         Self {
             vault_root: RwLock::new(initial),
             agent_batch_cancel: Arc::new(AtomicBool::new(false)),
+            scan_cancel: Arc::new(AtomicBool::new(false)),
+            project_ingest_locks: Mutex::new(HashMap::new()),
+            engine_cache: Arc::new(Mutex::new(None)),
+            migrated_roots: Arc::new(Mutex::new(HashSet::new())),
+            last_self_marker: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn project_ingest_lock(&self, project_id: &str) -> Arc<Mutex<()>> {
+        let mut map = self
+            .project_ingest_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.entry(project_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     pub fn current_root(&self) -> Result<PathBuf, String> {
@@ -47,6 +71,60 @@ impl AppState {
             .map_err(|e| e.to_string())?
             .clone()
             .ok_or_else(|| "本地仓库尚未配置，请先选择存储目录".to_string())
+    }
+
+    /// Borrow the cached persistent `VaultEngine` for fast DB queries/writes without reopening SQLite.
+    pub fn with_cached_engine<T, F>(
+        cache: &Mutex<Option<(PathBuf, VaultEngine)>>,
+        migrated: &Mutex<HashSet<PathBuf>>,
+        root: &PathBuf,
+        f: F,
+    ) -> Result<T, String>
+    where
+        F: FnOnce(&mut VaultEngine) -> Result<T, String>,
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_open = match guard.as_ref() {
+            Some((cached_root, _)) => cached_root != root,
+            None => true,
+        };
+        if needs_open {
+            let engine = VaultEngine::open(root).map_err(|e| e.to_string())?;
+            migrated
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(root.clone());
+            *guard = Some((root.clone(), engine));
+        }
+        let (_, engine) = guard.as_mut().unwrap();
+        f(engine)
+    }
+
+    /// Open a dedicated `VaultEngine` for long-running NAS / AI tasks so the fast UI connection is never blocked.
+    pub fn open_dedicated(
+        migrated: &Mutex<HashSet<PathBuf>>,
+        root: &PathBuf,
+    ) -> Result<VaultEngine, String> {
+        let already = migrated
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(root);
+        if already {
+            VaultEngine::open_fast(root).map_err(|e| e.to_string())
+        } else {
+            let engine = VaultEngine::open(root).map_err(|e| e.to_string())?;
+            migrated
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(root.clone());
+            Ok(engine)
+        }
+    }
+
+    pub fn note_self_marker(self_marker: &Mutex<Option<String>>, engine: &VaultEngine) {
+        if let Ok(m) = engine.db_change_marker() {
+            *self_marker.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
+        }
     }
 }
 
@@ -132,9 +210,12 @@ pub async fn check_source_path(source_path: String) -> Result<SourceCheckResult,
 #[tauri::command]
 pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine.list_projects().map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine.list_projects().map_err(|e| e.to_string())
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -148,11 +229,17 @@ pub async fn create_project(
     config: Option<ProjectConfig>,
 ) -> Result<Project, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine
-            .create_project(&name, &source_path, config)
-            .map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            let res = engine
+                .create_project(&name, &source_path, config)
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(res)
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -167,11 +254,17 @@ pub async fn update_project(
     config: ProjectConfig,
 ) -> Result<Project, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine
-            .update_project(&project_id, &name, &source_path, config)
-            .map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            let res = engine
+                .update_project(&project_id, &name, &source_path, config)
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(res)
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -183,9 +276,15 @@ pub async fn delete_project(
     project_id: String,
 ) -> Result<(), String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine.delete_project(&project_id).map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine.delete_project(&project_id).map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(())
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -198,11 +297,17 @@ pub async fn set_baseline(
     revision_selector: String,
 ) -> Result<Project, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine
-            .set_baseline(&project_id, &revision_selector)
-            .map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            let res = engine
+                .set_baseline(&project_id, &revision_selector)
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(res)
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -214,9 +319,35 @@ pub async fn list_revisions(
     project_id: String,
 ) -> Result<Vec<Revision>, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine.list_revisions(&project_id).map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine.list_revisions(&project_id).map_err(|e| e.to_string())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn delete_revision(
+    state: State<'_, AppState>,
+    project_id: String,
+    revision_selector: String,
+) -> Result<(), String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    tokio::task::spawn_blocking(move || {
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .delete_revision(&project_id, &revision_selector)
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(())
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -230,11 +361,17 @@ pub async fn update_revision_meta(
     tags: Vec<String>,
 ) -> Result<(), String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine
-            .update_revision_meta(&revision_id, &note, &tags)
-            .map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .update_revision_meta(&revision_id, &note, &tags)
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(())
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -247,11 +384,14 @@ pub async fn get_revision_entries(
     revision_selector: String,
 ) -> Result<Vec<RevisionEntry>, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine
-            .get_revision_entries(&project_id, &revision_selector)
-            .map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .get_revision_entries(&project_id, &revision_selector)
+                .map_err(|e| e.to_string())
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -264,27 +404,43 @@ pub async fn get_asset_history(
     rel_path: String,
 ) -> Result<Vec<AssetHistoryPoint>, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine
-            .get_asset_history(&project_id, &rel_path)
-            .map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .get_asset_history(&project_id, &rel_path)
+                .map_err(|e| e.to_string())
+        })
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
+pub async fn cancel_scan_operation(state: State<'_, AppState>) -> Result<(), String> {
+    state.scan_cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn scan_preview(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     force_strict: bool,
 ) -> Result<ScanPreviewResult, String> {
     let root = state.current_root()?;
+    let migrated = state.migrated_roots.clone();
+    let cancel = state.scan_cancel.clone();
+    cancel.store(false, Ordering::SeqCst);
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let engine = AppState::open_dedicated(&migrated, &root)?;
+        let on_progress = |ev: artvault_core::models::ScanProgressEvent| {
+            let _ = app.emit("vault:scan-progress", ev);
+        };
         engine
-            .scan_preview(&project_id, force_strict)
+            .scan_preview_with_hooks(&project_id, force_strict, Some(&cancel), Some(&on_progress))
             .map_err(|e| e.to_string())
     })
     .await
@@ -302,11 +458,32 @@ pub async fn ingest_snapshot(
     allow_empty: bool,
 ) -> Result<Option<Revision>, String> {
     let root = state.current_root()?;
+    let lock = state.project_ingest_lock(&project_id);
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    let cancel = state.scan_cancel.clone();
+    cancel.store(false, Ordering::SeqCst);
+    let app_for_cb = app.clone();
     let rev = tokio::task::spawn_blocking(move || {
-        let mut engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine
-            .ingest(&project_id, "manual", &note, &tags, force_strict, allow_empty)
-            .map_err(|e| e.to_string())
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut engine = AppState::open_dedicated(&migrated, &root)?;
+        let on_progress = |ev: artvault_core::models::ScanProgressEvent| {
+            let _ = app_for_cb.emit("vault:scan-progress", ev);
+        };
+        let res = engine
+            .ingest_with_hooks(
+                &project_id,
+                "manual",
+                &note,
+                &tags,
+                force_strict,
+                allow_empty,
+                Some(&cancel),
+                Some(&on_progress),
+            )
+            .map_err(|e| e.to_string())?;
+        AppState::note_self_marker(&self_marker, &engine);
+        Ok::<_, String>(res)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -320,12 +497,18 @@ pub async fn pull_metadata_blob(
     project_id: String,
     revision_selector: String,
     rel_path: String,
+    force: Option<bool>,
 ) -> Result<String, String> {
     let root = state.current_root()?;
     tokio::task::spawn_blocking(move || {
         let mut engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
         engine
-            .pull_metadata_blob(&project_id, &revision_selector, &rel_path)
+            .pull_metadata_blob_with_options(
+                &project_id,
+                &revision_selector,
+                &rel_path,
+                force.unwrap_or(false),
+            )
             .map_err(|e| e.to_string())
     })
     .await
@@ -371,11 +554,14 @@ pub async fn compute_diff(
     status_filter: Option<ReviewStatus>,
 ) -> Result<DiffResult, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine
-            .diff(&project_id, from_selector.as_deref(), &to_selector, status_filter)
-            .map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .diff(&project_id, from_selector.as_deref(), &to_selector, status_filter)
+                .map_err(|e| e.to_string())
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -391,8 +577,9 @@ pub async fn compute_pixel_diff(
     threshold: u8,
 ) -> Result<PixelDiffSummary, String> {
     let root = state.current_root()?;
+    let migrated = state.migrated_roots.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let engine = AppState::open_dedicated(&migrated, &root)?;
         engine
             .compute_pixel_diff_by_sha(&old_rel_path, &old_sha256, &new_rel_path, &new_sha256, threshold)
             .map_err(|e| e.to_string())
@@ -407,9 +594,15 @@ pub async fn update_review(
     req: ReviewUpdateRequest,
 ) -> Result<ReviewStateRecord, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine.update_review(&req).map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            let res = engine.update_review(&req).map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(res)
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -421,13 +614,17 @@ pub async fn batch_update_review(
     requests: Vec<ReviewUpdateRequest>,
 ) -> Result<Vec<ReviewStateRecord>, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        let mut results = Vec::with_capacity(requests.len());
-        for r in &requests {
-            results.push(engine.update_review(r).map_err(|e| e.to_string())?);
-        }
-        Ok::<_, String>(results)
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            let res = engine
+                .batch_update_reviews(&requests)
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(res)
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -440,11 +637,68 @@ pub async fn list_audit_logs(
     limit: Option<usize>,
 ) -> Result<Vec<AuditLogEntry>, String> {
     let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
     tokio::task::spawn_blocking(move || {
-        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
-        engine
-            .list_audit_logs(&project_id, limit.unwrap_or(200))
-            .map_err(|e| e.to_string())
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .list_audit_logs(&project_id, limit.unwrap_or(200))
+                .map_err(|e| e.to_string())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_agent_review_raw_output(
+    state: State<'_, AppState>,
+    review_id: i64,
+) -> Result<String, String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    tokio::task::spawn_blocking(move || {
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .get_agent_review_raw_output(review_id)
+                .map_err(|e| e.to_string())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn run_gc(
+    state: State<'_, AppState>,
+    dry_run: bool,
+) -> Result<GcReport, String> {
+    let root = state.current_root()?;
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut engine = AppState::open_dedicated(&migrated, &root)?;
+        let report = engine.run_gc(dry_run).map_err(|e| e.to_string())?;
+        if !dry_run {
+            AppState::note_self_marker(&self_marker, &engine);
+        }
+        Ok::<_, String>(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn verify_vault(
+    state: State<'_, AppState>,
+    full_hash: bool,
+) -> Result<VaultVerifyReport, String> {
+    let root = state.current_root()?;
+    let migrated = state.migrated_roots.clone();
+    tokio::task::spawn_blocking(move || {
+        let engine = AppState::open_dedicated(&migrated, &root)?;
+        engine.verify_vault(full_hash).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -638,10 +892,12 @@ pub async fn run_agent_review_batch(
     cancel_flag.store(false, Ordering::SeqCst);
 
     tokio::task::spawn_blocking(move || {
-        let cfg = override_config.unwrap_or_else(|| load_global_config().unwrap_or_default().agent_review);
+        let base_cfg = override_config.unwrap_or_else(|| load_global_config().unwrap_or_default().agent_review);
         let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let project = engine.get_project(&project_id).map_err(|e| e.to_string())?;
+        let cfg = base_cfg.merged_with_project(&project.config);
         let diff = engine
-            .diff(&project_id, from_selector.as_deref(), &to_selector, None)
+            .diff(&project.id, from_selector.as_deref(), &to_selector, None)
             .map_err(|e| e.to_string())?;
         let to_entries = engine
             .get_revision_entries(&diff.project_id, &diff.to_revision.id)
@@ -841,11 +1097,12 @@ pub async fn run_agent_review_directory(
     cancel_flag.store(false, Ordering::SeqCst);
 
     tokio::task::spawn_blocking(move || {
-        let cfg = load_global_config().unwrap_or_default().agent_review;
+        let base_cfg = load_global_config().unwrap_or_default().agent_review;
         let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
         let project = engine
             .get_project(&req.project_id)
             .map_err(|e| e.to_string())?;
+        let cfg = base_cfg.merged_with_project(&project.config);
         let all_entries = engine
             .get_revision_entries(&project.id, &req.revision_selector)
             .map_err(|e| e.to_string())?;

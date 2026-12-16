@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
+import { filterDiffItems } from "../components/diffFilterUtils";
 import type {
   AgentBatchProgressEvent,
   AgentBatchSummary,
@@ -29,6 +30,38 @@ export interface ToastMessage {
   id: number;
   kind: "success" | "info" | "error";
   text: string;
+}
+
+export interface ConfirmDialogOptions {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+}
+
+export interface ReviewUndoSnapshot {
+  projectId: string;
+  label: string;
+  entries: {
+    rel_path: string;
+    content_fingerprint: string;
+    prev_status: ReviewStatus;
+    prev_human_note: string;
+    prev_consumer_note: string;
+  }[];
+}
+
+const AUTO_ADVANCE_STORAGE_KEY = "artvault_auto_advance_review";
+function loadAutoAdvancePref(): boolean {
+  try {
+    const v = localStorage.getItem(AUTO_ADVANCE_STORAGE_KEY);
+    if (v === "0") return false;
+    if (v === "1") return true;
+  } catch {
+    // ignore
+  }
+  return true;
 }
 
 interface VaultState {
@@ -74,8 +107,14 @@ interface VaultState {
   settingsModalOpen: boolean;
   settingsInitialTab: SettingsTab;
   reportModalOpen: boolean;
+  commandPaletteOpen: boolean;
+  shortcutsModalOpen: boolean;
   nasNotices: Record<string, NasChangeNotice>;
+  toasts: ToastMessage[];
   toast: ToastMessage | null;
+  confirmDialog: ConfirmDialogOptions | null;
+  autoAdvanceOnReview: boolean;
+  reviewUndoStack: ReviewUndoSnapshot[];
 
   // Agent Review live state
   agentReviewingPath: string | null;
@@ -96,7 +135,14 @@ interface VaultState {
 
   // Actions
   showToast: (kind: ToastMessage["kind"], text: string) => void;
-  clearToast: () => void;
+  clearToast: (id?: number) => void;
+  pauseToast: (id: number) => void;
+  resumeToast: (id: number) => void;
+  askConfirm: (options: ConfirmDialogOptions) => Promise<boolean>;
+  resolveConfirm: (accepted: boolean) => void;
+  hasAnyModalOpen: () => boolean;
+  setAutoAdvanceOnReview: (enabled: boolean) => void;
+  undoLastReview: () => Promise<void>;
   setActiveTab: (tab: ActiveTab) => void;
   setFilters: (patch: Partial<Pick<
     VaultState,
@@ -120,6 +166,8 @@ interface VaultState {
   setProjectModalMode: (mode: null | "create" | "edit") => void;
   setSettingsModalOpen: (open: boolean, initialTab?: SettingsTab) => void;
   setReportModalOpen: (open: boolean) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setShortcutsModalOpen: (open: boolean) => void;
   setNasNotice: (notice: NasChangeNotice) => void;
   clearNasNotice: (projectId: string) => void;
   runAgentReviewSingle: (item: DiffItem) => Promise<void>;
@@ -161,10 +209,31 @@ interface VaultState {
     },
   ) => Promise<void>;
   batchUpdateStatus: (items: DiffItem[], status: ReviewStatus) => Promise<void>;
+  adoptAiSuggestions: (
+    targets: { item: DiffItem; status: ReviewStatus; note?: string }[],
+  ) => Promise<void>;
   applyTheme: (theme: string) => void;
 }
 
 let toastSeq = 1;
+const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+let confirmResolver: ((accepted: boolean) => void) | null = null;
+
+function scheduleToastDismiss(
+  id: number,
+  ms: number,
+  dismiss: (id: number) => void,
+) {
+  const prev = toastTimers.get(id);
+  if (prev) clearTimeout(prev);
+  toastTimers.set(
+    id,
+    setTimeout(() => {
+      toastTimers.delete(id);
+      dismiss(id);
+    }, ms),
+  );
+}
 
 export const useVaultStore = create<VaultState>((set, get) => ({
   loading: true,
@@ -207,8 +276,14 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   settingsModalOpen: false,
   settingsInitialTab: "general",
   reportModalOpen: false,
+  commandPaletteOpen: false,
+  shortcutsModalOpen: false,
   nasNotices: {},
+  toasts: [],
   toast: null,
+  confirmDialog: null,
+  autoAdvanceOnReview: loadAutoAdvancePref(),
+  reviewUndoStack: [],
   agentReviewingPath: null,
   agentSingleError: null,
   agentBatchState: null,
@@ -219,15 +294,121 @@ export const useVaultStore = create<VaultState>((set, get) => ({
 
   showToast: (kind, text) => {
     const id = ++toastSeq;
-    set({ toast: { id, kind, text } });
-    setTimeout(() => {
-      if (get().toast?.id === id) {
-        set({ toast: null });
-      }
-    }, 3600);
+    const msg: ToastMessage = { id, kind, text };
+    set((s) => {
+      const next = [...s.toasts, msg].slice(-3);
+      return { toasts: next, toast: msg };
+    });
+    const duration = kind === "error" ? 6500 : 3800;
+    scheduleToastDismiss(id, duration, (tid) => get().clearToast(tid));
   },
 
-  clearToast: () => set({ toast: null }),
+  clearToast: (id) => {
+    if (id === undefined) {
+      for (const t of toastTimers.values()) clearTimeout(t);
+      toastTimers.clear();
+      set({ toasts: [], toast: null });
+      return;
+    }
+    const timer = toastTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimers.delete(id);
+    }
+    set((s) => {
+      const next = s.toasts.filter((t) => t.id !== id);
+      return { toasts: next, toast: next[next.length - 1] ?? null };
+    });
+  },
+
+  pauseToast: (id) => {
+    const timer = toastTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimers.delete(id);
+    }
+  },
+
+  resumeToast: (id) => {
+    const found = get().toasts.find((t) => t.id === id);
+    if (!found) return;
+    scheduleToastDismiss(id, found.kind === "error" ? 4500 : 2500, (tid) => get().clearToast(tid));
+  },
+
+  askConfirm: (options) => {
+    if (confirmResolver) {
+      confirmResolver(false);
+      confirmResolver = null;
+    }
+    return new Promise<boolean>((resolve) => {
+      confirmResolver = resolve;
+      set({ confirmDialog: options });
+    });
+  },
+
+  resolveConfirm: (accepted) => {
+    const fn = confirmResolver;
+    confirmResolver = null;
+    set({ confirmDialog: null });
+    fn?.(accepted);
+  },
+
+  hasAnyModalOpen: () => {
+    const s = get();
+    return Boolean(
+      s.needsOnboarding ||
+        s.scanModalOpen ||
+        s.projectModalMode !== null ||
+        s.settingsModalOpen ||
+        s.reportModalOpen ||
+        s.directoryReviewModalTarget !== null ||
+        s.directoryReportModalDir !== null ||
+        s.confirmDialog !== null ||
+        s.commandPaletteOpen ||
+        s.shortcutsModalOpen,
+    );
+  },
+
+  setCommandPaletteOpen: (open) =>
+    set({ commandPaletteOpen: open, ...(open ? { shortcutsModalOpen: false } : {}) }),
+  setShortcutsModalOpen: (open) =>
+    set({ shortcutsModalOpen: open, ...(open ? { commandPaletteOpen: false } : {}) }),
+
+  setAutoAdvanceOnReview: (enabled) => {
+    try {
+      localStorage.setItem(AUTO_ADVANCE_STORAGE_KEY, enabled ? "1" : "0");
+    } catch {
+      // ignore
+    }
+    set({ autoAdvanceOnReview: enabled });
+  },
+
+  undoLastReview: async () => {
+    const stack = get().reviewUndoStack;
+    if (stack.length === 0) return;
+    const snap = stack[stack.length - 1];
+    set({ reviewUndoStack: stack.slice(0, -1) });
+    try {
+      await api.batchUpdateReview(
+        snap.entries.map((e) => ({
+          project_id: snap.projectId,
+          rel_path: e.rel_path,
+          content_fingerprint: e.content_fingerprint,
+          status: e.prev_status,
+          human_note: e.prev_human_note,
+          consumer_note: e.prev_consumer_note,
+          actor: "human",
+        })),
+      );
+      await get().refreshActiveProject();
+      if (snap.entries.length === 1) {
+        set({ selectedDiffPath: snap.entries[0].rel_path });
+      }
+      get().showToast("info", `已撤销：${snap.label}`);
+    } catch (e) {
+      get().showToast("error", `撤销失败: ${String(e)}`);
+    }
+  },
 
   setActiveTab: (tab) => {
     set({ activeTab: tab });
@@ -342,9 +523,6 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     if (!activeProjectId || items.length === 0) return;
     set({
       agentLastBatchSummary: null,
-  directoryReviews: {},
-  directoryReviewModalTarget: null,
-  directoryReportModalDir: null,
       agentBatchState: {
         current: 0,
         total: items.length,
@@ -678,6 +856,22 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   updateEntryReview: async (entry, patch) => {
     const pid = get().activeProjectId;
     if (!pid) return;
+    const prevSnapshot: ReviewUndoSnapshot | null =
+      patch.status !== undefined
+        ? {
+            projectId: pid,
+            label: `${entry.rel_path.split("/").pop() || entry.rel_path} 状态变更`,
+            entries: [
+              {
+                rel_path: entry.rel_path,
+                content_fingerprint: entry.sha256,
+                prev_status: entry.review_status ?? "pending",
+                prev_human_note: entry.human_note ?? "",
+                prev_consumer_note: entry.consumer_note ?? "",
+              },
+            ],
+          }
+        : null;
     try {
       const rec = await api.updateReview({
         project_id: pid,
@@ -688,6 +882,11 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         consumer_note: patch.consumer_note ?? null,
         actor: "human",
       });
+      if (prevSnapshot) {
+        set((s) => ({
+          reviewUndoStack: [...s.reviewUndoStack.slice(-29), prevSnapshot],
+        }));
+      }
       set((state) => ({
         revisionEntries: state.revisionEntries.map((e) =>
           e.rel_path === entry.rel_path && e.sha256 === entry.sha256
@@ -761,6 +960,30 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   updateItemReview: async (item, patch) => {
     const pid = get().activeProjectId;
     if (!pid) return;
+    const statusChanging = patch.status !== undefined && patch.status !== item.review_status;
+    const prevSnapshot: ReviewUndoSnapshot | null = statusChanging
+      ? {
+          projectId: pid,
+          label: `${item.rel_path.split("/").pop() || item.rel_path} 状态变更`,
+          entries: [
+            {
+              rel_path: item.rel_path,
+              content_fingerprint: item.content_fingerprint,
+              prev_status: item.review_status,
+              prev_human_note: item.human_note,
+              prev_consumer_note: item.consumer_note,
+            },
+          ],
+        }
+      : null;
+
+    // Capture current visible list order BEFORE mutating status so auto-advance steps smoothly
+    const preState = get();
+    const visibleBefore = preState.diffResult
+      ? filterDiffItems(preState.diffResult.items, preState)
+      : [];
+    const curVisibleIdx = visibleBefore.findIndex((i) => i.rel_path === item.rel_path);
+
     try {
       const rec = await api.updateReview({
         project_id: pid,
@@ -788,13 +1011,52 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         );
         const rp = { total: items.length, pending: 0, approved: 0, synced: 0, ignored: 0 };
         for (const it of items) rp[it.review_status]++;
-        set({
+
+        // Auto-advance to next pending visible item when reviewing from Diff tab
+        let nextSelected = get().selectedDiffPath;
+        if (
+          statusChanging &&
+          patch.status !== "pending" &&
+          get().activeTab === "diff" &&
+          get().autoAdvanceOnReview &&
+          get().selectedDiffPath === item.rel_path
+        ) {
+          const updatedMap = new Map(items.map((it) => [it.rel_path, it]));
+          const afterPool = visibleBefore
+            .slice(curVisibleIdx + 1)
+            .map((x) => updatedMap.get(x.rel_path))
+            .filter((x): x is DiffItem => Boolean(x));
+          const beforePool = visibleBefore
+            .slice(0, Math.max(0, curVisibleIdx))
+            .map((x) => updatedMap.get(x.rel_path))
+            .filter((x): x is DiffItem => Boolean(x));
+
+          const nextPending =
+            afterPool.find((x) => x.review_status === "pending") ??
+            beforePool.find((x) => x.review_status === "pending");
+          if (nextPending) {
+            nextSelected = nextPending.rel_path;
+          } else {
+            const visibleAfter = filterDiffItems(items, get());
+            if (!visibleAfter.some((x) => x.rel_path === item.rel_path)) {
+              const fallback =
+                visibleAfter[Math.min(Math.max(0, curVisibleIdx), visibleAfter.length - 1)];
+              nextSelected = fallback?.rel_path ?? null;
+            }
+          }
+        }
+
+        set((s) => ({
           diffResult: {
             ...cur,
             items,
             stats: { ...cur.stats, review_progress: rp },
           },
-        });
+          selectedDiffPath: nextSelected,
+          reviewUndoStack: prevSnapshot
+            ? [...s.reviewUndoStack.slice(-29), prevSnapshot]
+            : s.reviewUndoStack,
+        }));
       }
       api.listRevisions(pid).then((revs) => set({ revisions: revs })).catch(() => {});
       if (get().activeTab === "audit") {
@@ -808,6 +1070,17 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   batchUpdateStatus: async (items, status) => {
     const pid = get().activeProjectId;
     if (!pid || items.length === 0) return;
+    const prevSnapshot: ReviewUndoSnapshot = {
+      projectId: pid,
+      label: `批量修改 ${items.length} 项状态`,
+      entries: items.map((item) => ({
+        rel_path: item.rel_path,
+        content_fingerprint: item.content_fingerprint,
+        prev_status: item.review_status,
+        prev_human_note: item.human_note,
+        prev_consumer_note: item.consumer_note,
+      })),
+    };
     try {
       await api.batchUpdateReview(
         items.map((item) => ({
@@ -820,11 +1093,51 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           actor: "human",
         })),
       );
-      set({ checkedPaths: [] });
+      set((s) => ({
+        checkedPaths: [],
+        reviewUndoStack: [...s.reviewUndoStack.slice(-29), prevSnapshot],
+      }));
       await get().refreshActiveProject();
-      get().showToast("success", `已批量更新 ${items.length} 项状态`);
+      get().showToast("success", `已批量更新 ${items.length} 项状态（可 Ctrl+Z 撤销）`);
     } catch (e) {
       get().showToast("error", `批量更新失败: ${String(e)}`);
+    }
+  },
+
+  adoptAiSuggestions: async (targets) => {
+    const pid = get().activeProjectId;
+    if (!pid || targets.length === 0) return;
+    const prevSnapshot: ReviewUndoSnapshot = {
+      projectId: pid,
+      label: `批量采纳 ${targets.length} 条 AI 建议`,
+      entries: targets.map(({ item }) => ({
+        rel_path: item.rel_path,
+        content_fingerprint: item.content_fingerprint,
+        prev_status: item.review_status,
+        prev_human_note: item.human_note,
+        prev_consumer_note: item.consumer_note,
+      })),
+    };
+    try {
+      await api.batchUpdateReview(
+        targets.map(({ item, status, note }) => ({
+          project_id: pid,
+          rel_path: item.rel_path,
+          content_fingerprint: item.content_fingerprint,
+          status,
+          human_note: !item.human_note && note ? note : null,
+          consumer_note: null,
+          actor: "human",
+        })),
+      );
+      set((s) => ({
+        checkedPaths: [],
+        reviewUndoStack: [...s.reviewUndoStack.slice(-29), prevSnapshot],
+      }));
+      await get().refreshActiveProject();
+      get().showToast("success", `已一键采纳 ${targets.length} 条 AI 建议（可 Ctrl+Z 撤销）`);
+    } catch (e) {
+      get().showToast("error", `采纳 AI 建议失败: ${String(e)}`);
     }
   },
 }));

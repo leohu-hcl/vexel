@@ -210,6 +210,7 @@ mod tests {
                 color_type: "Rgba8".into(),
                 has_alpha: true,
                 transparent_margin_pct: Some(50.0),
+                has_preview: false,
             }),
             ..Default::default()
         }

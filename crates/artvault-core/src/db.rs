@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::error::{Result, VaultError};
 use crate::models::{
@@ -32,6 +32,17 @@ impl Database {
         let db = Self { conn };
         db.migrate()?;
         Ok(db)
+    }
+
+    /// Open an already-migrated SQLite vault database without re-running DDL migrations.
+    pub fn open_fast(db_path: &Path) -> Result<Self> {
+        let conn = Connection::open(db_path)?;
+        conn.execute_batch(
+            "PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )?;
+        Ok(Self { conn })
     }
 
     pub fn conn(&self) -> &Connection {
@@ -160,8 +171,38 @@ impl Database {
                 duration_ms INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_dir_agent_reviews_lookup ON directory_agent_reviews(project_id, dir_path, id DESC);",
+            CREATE INDEX IF NOT EXISTS idx_dir_agent_reviews_lookup ON directory_agent_reviews(project_id, dir_path, id DESC);
+
+            CREATE TABLE IF NOT EXISTS revision_deltas (
+                revision_id TEXT NOT NULL REFERENCES revisions(id) ON DELETE CASCADE,
+                rel_path TEXT NOT NULL,
+                old_path TEXT,
+                change_type TEXT NOT NULL,
+                content_fingerprint TEXT NOT NULL,
+                dimension_changed INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (revision_id, rel_path)
+            );
+            CREATE INDEX IF NOT EXISTS idx_rev_deltas_rev ON revision_deltas(revision_id);",
         )?;
+
+        // Backwards-compatible additive column migration for incremental delta cache
+        let mut has_deltas_col = false;
+        {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(revisions)")?;
+            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            for c in cols.flatten() {
+                if c == "deltas_populated" {
+                    has_deltas_col = true;
+                    break;
+                }
+            }
+        }
+        if !has_deltas_col {
+            self.conn.execute(
+                "ALTER TABLE revisions ADD COLUMN deltas_populated INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -178,7 +219,16 @@ impl Database {
         let proj_max: i64 = self
             .conn
             .query_row("SELECT COALESCE(MAX(updated_at), 0) FROM projects", [], |r| r.get(0))?;
-        Ok(format!("{}:{}:{}:{}", rev_cnt, rev_max, hist_max, proj_max))
+        let ar_max: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM agent_reviews", [], |r| r.get(0))?;
+        let dar_max: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM directory_agent_reviews", [], |r| r.get(0))?;
+        Ok(format!(
+            "{}:{}:{}:{}:{}:{}",
+            rev_cnt, rev_max, hist_max, proj_max, ar_max, dar_max
+        ))
     }
 
     pub fn create_project(
@@ -262,10 +312,38 @@ impl Database {
     }
 
     pub fn get_project(&self, project_id_or_name: &str) -> Result<Project> {
-        let all = self.list_projects()?;
-        all.into_iter()
-            .find(|p| p.id == project_id_or_name || p.name == project_id_or_name)
-            .ok_or_else(|| VaultError::NotFound(format!("Project not found: {}", project_id_or_name)))
+        let row = self
+            .conn
+            .query_row(
+                "SELECT p.id, p.name, p.source_path, p.baseline_revision_id, p.config_json, p.created_at, p.updated_at,
+                        (SELECT seq_no FROM revisions r WHERE r.id = p.baseline_revision_id) AS baseline_seq,
+                        (SELECT id FROM revisions r WHERE r.project_id = p.id ORDER BY seq_no DESC LIMIT 1) AS latest_id,
+                        (SELECT seq_no FROM revisions r WHERE r.project_id = p.id ORDER BY seq_no DESC LIMIT 1) AS latest_seq,
+                        (SELECT COUNT(*) FROM revisions r WHERE r.project_id = p.id) AS rev_count
+                 FROM projects p
+                 WHERE p.id = ?1 OR p.name = ?1
+                 LIMIT 1",
+                params![project_id_or_name],
+                |row| {
+                    let cfg_str: String = row.get(4)?;
+                    let config: ProjectConfig = serde_json::from_str(&cfg_str).unwrap_or_default();
+                    Ok(Project {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        source_path: row.get(2)?,
+                        baseline_revision_id: row.get(3)?,
+                        baseline_seq: row.get(7)?,
+                        latest_revision_id: row.get(8)?,
+                        latest_seq: row.get(9)?,
+                        revision_count: row.get::<_, i64>(10)? as usize,
+                        config,
+                        created_at: row.get(5)?,
+                        updated_at: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?;
+        row.ok_or_else(|| VaultError::NotFound(format!("Project not found: {}", project_id_or_name)))
     }
 
     pub fn set_baseline(&self, project_id: &str, revision_id: Option<&str>) -> Result<Project> {
@@ -399,7 +477,7 @@ impl Database {
             let lint_warnings: Vec<LintWarning> =
                 serde_json::from_str(&lint_str).unwrap_or_default();
             let cache_key = blob_cache_key(&sha256);
-            let has_preview = meta.psd.as_ref().map(|p| p.has_preview).unwrap_or(false);
+            let has_preview = meta.has_rendered_preview();
             Ok(RevisionEntry {
                 revision_id: row.get(0)?,
                 rel_path: row.get(1)?,
@@ -488,7 +566,7 @@ impl Database {
             match (prev_sha.as_deref(), by_rev.get(rev_id)) {
                 (None, Some((sha, size, st, meta, has_thumb))) => {
                     let cache_key = blob_cache_key(sha);
-                    let has_preview = meta.psd.as_ref().map(|p| p.has_preview).unwrap_or(false);
+                    let has_preview = meta.has_rendered_preview();
                     points.push(crate::models::AssetHistoryPoint {
                         revision_id: rev_id.clone(),
                         seq_no: *seq_no,
@@ -510,7 +588,7 @@ impl Database {
                 (Some(old_sha), Some((sha, size, st, meta, has_thumb))) => {
                     if old_sha != sha {
                         let cache_key = blob_cache_key(sha);
-                        let has_preview = meta.psd.as_ref().map(|p| p.has_preview).unwrap_or(false);
+                        let has_preview = meta.has_rendered_preview();
                         points.push(crate::models::AssetHistoryPoint {
                             revision_id: rev_id.clone(),
                             seq_no: *seq_no,
@@ -780,6 +858,111 @@ impl Database {
         })
     }
 
+    /// Update many review states atomically inside a single SQLite write transaction.
+    pub fn batch_update_review_states(
+        &mut self,
+        reqs: &[ReviewUpdateRequest],
+    ) -> Result<Vec<ReviewStateRecord>> {
+        if reqs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut results = Vec::with_capacity(reqs.len());
+        let now = Utc::now().timestamp_millis();
+
+        for req in reqs {
+            let existing: Option<(ReviewStatus, String, String)> = tx
+                .query_row(
+                    "SELECT status, human_note, consumer_note
+                     FROM review_states
+                     WHERE project_id = ?1 AND rel_path = ?2 AND content_fingerprint = ?3",
+                    params![req.project_id, req.rel_path, req.content_fingerprint],
+                    |row| {
+                        let s: String = row.get(0)?;
+                        Ok((
+                            ReviewStatus::from_str(&s).unwrap_or(ReviewStatus::Pending),
+                            row.get(1)?,
+                            row.get(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+
+            let prev_status = existing.as_ref().map(|e| e.0);
+            let new_status = req.status.or(prev_status).unwrap_or(ReviewStatus::Pending);
+            let new_human_note = req
+                .human_note
+                .clone()
+                .or_else(|| existing.as_ref().map(|e| e.1.clone()))
+                .unwrap_or_default();
+            let new_consumer_note = req
+                .consumer_note
+                .clone()
+                .or_else(|| existing.as_ref().map(|e| e.2.clone()))
+                .unwrap_or_default();
+
+            tx.execute(
+                "INSERT INTO review_states (project_id, rel_path, content_fingerprint, status, human_note, consumer_note, updated_by, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(project_id, rel_path, content_fingerprint) DO UPDATE SET
+                    status = excluded.status,
+                    human_note = excluded.human_note,
+                    consumer_note = excluded.consumer_note,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at",
+                params![
+                    req.project_id,
+                    req.rel_path,
+                    req.content_fingerprint,
+                    new_status.as_str(),
+                    new_human_note,
+                    new_consumer_note,
+                    req.actor,
+                    now
+                ],
+            )?;
+
+            let audit_note = if !new_consumer_note.is_empty() && req.consumer_note.is_some() {
+                new_consumer_note.clone()
+            } else if !new_human_note.is_empty() && req.human_note.is_some() {
+                new_human_note.clone()
+            } else {
+                String::new()
+            };
+
+            tx.execute(
+                "INSERT INTO review_history (project_id, rel_path, content_fingerprint, from_status, to_status, note, actor, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    req.project_id,
+                    req.rel_path,
+                    req.content_fingerprint,
+                    prev_status.map(|s| s.as_str().to_string()),
+                    new_status.as_str(),
+                    audit_note,
+                    req.actor,
+                    now
+                ],
+            )?;
+
+            results.push(ReviewStateRecord {
+                project_id: req.project_id.clone(),
+                rel_path: req.rel_path.clone(),
+                content_fingerprint: req.content_fingerprint.clone(),
+                status: new_status,
+                human_note: new_human_note,
+                consumer_note: new_consumer_note,
+                updated_by: req.actor.clone(),
+                updated_at: now,
+            });
+        }
+
+        tx.commit()?;
+        Ok(results)
+    }
+
     pub fn list_audit_logs(&self, project_id: &str, limit: usize) -> Result<Vec<AuditLogEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, project_id, rel_path, content_fingerprint, from_status, to_status, note, actor, created_at
@@ -860,19 +1043,35 @@ impl Database {
             findings: findings.to_vec(),
             suggested_note: suggested_note.to_string(),
             raw_output: raw_output.to_string(),
+            has_raw_output: !raw_output.trim().is_empty(),
             applied_status,
             duration_ms,
             created_at: now,
         })
     }
 
+    pub fn get_agent_review_raw_output(&self, review_id: i64) -> Result<String> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT raw_output FROM agent_reviews WHERE id = ?1",
+                params![review_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        raw.ok_or_else(|| VaultError::NotFound(format!("Agent review not found: {}", review_id)))
+    }
+
     pub fn get_latest_agent_reviews_map(
         &self,
         project_id: &str,
     ) -> Result<HashMap<(String, String), AgentReviewRecord>> {
+        // Avoid reading megabytes of duplicated `raw_output` text on every diff/browser load;
+        // expose `has_raw_output` and fetch full raw text lazily via `get_agent_review_raw_output`.
         let mut stmt = self.conn.prepare(
             "SELECT id, project_id, rel_path, content_fingerprint, tool, model, verdict, risk,
-                    summary, findings_json, suggested_note, raw_output, applied_status, duration_ms, created_at
+                    summary, findings_json, suggested_note, CASE WHEN raw_output != '' THEN 1 ELSE 0 END,
+                    applied_status, duration_ms, created_at
              FROM agent_reviews
              WHERE project_id = ?1
              ORDER BY id ASC",
@@ -881,6 +1080,7 @@ impl Database {
             let verdict_str: String = row.get(6)?;
             let risk_str: String = row.get(7)?;
             let findings_str: String = row.get(9)?;
+            let has_raw: i64 = row.get(11)?;
             let applied_opt: Option<String> = row.get(12)?;
             let findings: Vec<String> = serde_json::from_str(&findings_str).unwrap_or_default();
             Ok(AgentReviewRecord {
@@ -895,7 +1095,8 @@ impl Database {
                 summary: row.get(8)?,
                 findings,
                 suggested_note: row.get(10)?,
-                raw_output: row.get(11)?,
+                raw_output: String::new(),
+                has_raw_output: has_raw != 0,
                 applied_status: applied_opt.and_then(|s| ReviewStatus::from_str(&s)),
                 duration_ms: row.get::<_, i64>(13)? as u64,
                 created_at: row.get(14)?,
@@ -1110,5 +1311,218 @@ impl Database {
             entries as usize,
             logical_bytes as u64,
         ))
+    }
+
+    /// Return IDs of revisions in a project whose incremental `revision_deltas` cache has not been populated yet.
+    pub fn list_unpopulated_delta_revisions(&self, project_id: &str) -> Result<HashSet<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM revisions WHERE project_id = ?1 AND deltas_populated = 0",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| r.get::<_, String>(0))?;
+        let mut set = HashSet::new();
+        for r in rows {
+            set.insert(r?);
+        }
+        Ok(set)
+    }
+
+    /// Persist precomputed incremental deltas for a revision and mark `deltas_populated = 1`.
+    pub fn save_revision_deltas(
+        &self,
+        revision_id: &str,
+        deltas: &[(String, Option<String>, &'static str, String, bool)],
+    ) -> Result<()> {
+        self.conn.execute("SAVEPOINT sp_save_deltas", [])?;
+        let res = (|| -> Result<()> {
+            self.conn.execute(
+                "DELETE FROM revision_deltas WHERE revision_id = ?1",
+                params![revision_id],
+            )?;
+            {
+                let mut stmt = self.conn.prepare(
+                    "INSERT INTO revision_deltas (revision_id, rel_path, old_path, change_type, content_fingerprint, dimension_changed)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )?;
+                for (rel_path, old_path, ct, fp, dim_chg) in deltas {
+                    stmt.execute(params![
+                        revision_id,
+                        rel_path,
+                        old_path.as_deref(),
+                        ct,
+                        fp,
+                        if *dim_chg { 1 } else { 0 }
+                    ])?;
+                }
+            }
+            self.conn.execute(
+                "UPDATE revisions SET deltas_populated = 1 WHERE id = ?1",
+                params![revision_id],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                self.conn.execute("RELEASE SAVEPOINT sp_save_deltas", [])?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self
+                    .conn
+                    .execute("ROLLBACK TO SAVEPOINT sp_save_deltas", []);
+                let _ = self.conn.execute("RELEASE SAVEPOINT sp_save_deltas", []);
+                Err(e)
+            }
+        }
+    }
+
+    /// Read compact precomputed delta tuples `(rel_path, content_fingerprint, dimension_changed)` grouped by `revision_id`.
+    pub fn get_project_revision_deltas(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, Vec<(String, String, bool)>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.revision_id, d.rel_path, d.content_fingerprint, d.dimension_changed
+             FROM revision_deltas d
+             JOIN revisions r ON r.id = d.revision_id
+             WHERE r.project_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)? != 0,
+            ))
+        })?;
+        let mut map: HashMap<String, Vec<(String, String, bool)>> = HashMap::new();
+        for row in rows {
+            let (rev_id, rel_path, fp, dim_chg) = row?;
+            map.entry(rev_id).or_default().push((rel_path, fp, dim_chg));
+        }
+        Ok(map)
+    }
+
+    /// Delete a non-baseline revision and invalidate its successor's cached delta so timeline stats stay exact.
+    pub fn delete_revision(&mut self, project_id: &str, revision_id: &str) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let baseline: Option<String> = tx
+            .query_row(
+                "SELECT baseline_revision_id FROM projects WHERE id = ?1",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if baseline.as_deref() == Some(revision_id) {
+            return Err(VaultError::InvalidArgument(
+                "当前版本是项目的 UI 基线，请先将其他版本设为基线后再删除。".into(),
+            ));
+        }
+
+        let seq_no: Option<i64> = tx
+            .query_row(
+                "SELECT seq_no FROM revisions WHERE id = ?1 AND project_id = ?2",
+                params![revision_id, project_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(seq) = seq_no else {
+            return Err(VaultError::NotFound(format!("Revision not found: {}", revision_id)));
+        };
+
+        tx.execute(
+            "DELETE FROM revisions WHERE id = ?1 AND project_id = ?2",
+            params![revision_id, project_id],
+        )?;
+
+        // Invalidate the immediate successor revision's delta cache so it recomputes against the new predecessor
+        tx.execute(
+            "UPDATE revisions SET deltas_populated = 0
+             WHERE id = (
+                 SELECT id FROM revisions
+                 WHERE project_id = ?1 AND seq_no > ?2
+                 ORDER BY seq_no ASC
+                 LIMIT 1
+             )",
+            params![project_id, seq],
+        )?;
+
+        let now = Utc::now().timestamp_millis();
+        tx.execute(
+            "UPDATE projects SET updated_at = ?1 WHERE id = ?2",
+            params![now, project_id],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Count or remove `blobs` rows that are no longer referenced by any `revision_entries` row.
+    pub fn prune_unreferenced_db_blobs(&mut self, dry_run: bool) -> Result<usize> {
+        if dry_run {
+            let cnt: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM blobs b
+                 WHERE NOT EXISTS (SELECT 1 FROM revision_entries e WHERE e.sha256 = b.sha256)",
+                [],
+                |r| r.get(0),
+            )?;
+            return Ok(cnt as usize);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = tx.execute(
+            "DELETE FROM blobs
+             WHERE NOT EXISTS (SELECT 1 FROM revision_entries e WHERE e.sha256 = blobs.sha256)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Return `(stored_object_shas, all_live_cache_keys)` referenced by at least one `revision_entries` row.
+    pub fn list_live_blob_keys(&self) -> Result<(HashSet<String>, HashSet<String>)> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT b.sha256, b.storage_state
+             FROM blobs b
+             WHERE EXISTS (SELECT 1 FROM revision_entries e WHERE e.sha256 = b.sha256)",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut stored_shas = HashSet::new();
+        let mut cache_keys = HashSet::new();
+        for row in rows {
+            let (sha, st) = row?;
+            cache_keys.insert(blob_cache_key(&sha));
+            if st == "stored" {
+                stored_shas.insert(sha);
+            }
+        }
+        Ok((stored_shas, cache_keys))
+    }
+
+    pub fn list_stored_blobs_for_verify(&self) -> Result<Vec<(String, u64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT b.sha256, b.size
+             FROM blobs b
+             WHERE b.storage_state = 'stored'
+               AND EXISTS (SELECT 1 FROM revision_entries e WHERE e.sha256 = b.sha256)",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
     }
 }

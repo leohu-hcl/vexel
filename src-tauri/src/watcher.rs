@@ -43,25 +43,37 @@ pub fn start_background_services(app: AppHandle) {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         loop {
             interval.tick().await;
-            let root = {
+            let (root, cache, migrated, self_marker) = {
                 let state = app_db.state::<AppState>();
-                state.vault_root.read().ok().and_then(|g| g.clone())
+                (
+                    state.vault_root.read().ok().and_then(|g| g.clone()),
+                    state.engine_cache.clone(),
+                    state.migrated_roots.clone(),
+                    state.last_self_marker.clone(),
+                )
             };
             let Some(root) = root else {
                 continue;
             };
             let marker = tokio::task::spawn_blocking(move || {
-                VaultEngine::open(&root)
-                    .ok()
-                    .and_then(|e| e.db_change_marker().ok())
+                AppState::with_cached_engine(&cache, &migrated, &root, |e| {
+                    e.db_change_marker().map_err(|err| err.to_string())
+                })
+                .ok()
             })
             .await
             .ok()
             .flatten();
 
             if let Some(m) = marker {
+                let is_self_write = self_marker
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .map(|sm| sm == m)
+                    .unwrap_or(false);
                 if let Some(prev) = &last_marker {
-                    if prev != &m {
+                    if prev != &m && !is_self_write {
                         let _ = app_db.emit("vault:external-change", &m);
                     }
                 }
@@ -220,7 +232,9 @@ async fn run_scheduled_poll_cycle(
                 }
             }
             ScanTriggerMode::AutoIngest => {
+                let lock = app.state::<AppState>().project_ingest_lock(&proj.id);
                 let rev = tokio::task::spawn_blocking(move || {
+                    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                     let mut engine = VaultEngine::open(&r_clone).ok()?;
                     engine
                         .ingest(&pid, "auto_ingest", "定时自动入库", &["auto".into()], false, false)

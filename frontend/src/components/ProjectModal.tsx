@@ -52,6 +52,8 @@ const DEFAULT_CONFIG: ProjectConfig = {
     check_transparent_margin: false,
     transparent_margin_threshold_pct: 35,
   },
+  ai_custom_prompt: "",
+  ai_shared_asset_globs: [],
 };
 
 export const ProjectModal: React.FC = () => {
@@ -64,6 +66,7 @@ export const ProjectModal: React.FC = () => {
     bootstrap,
     selectProject,
     refreshActiveProject,
+    askConfirm,
     showToast,
   } = useVaultStore();
 
@@ -72,7 +75,7 @@ export const ProjectModal: React.FC = () => {
       ? projects.find((p) => p.id === activeProjectId) ?? null
       : null;
 
-  const [tab, setTab] = useState<"basic" | "scan" | "filter" | "lint">("basic");
+  const [tab, setTab] = useState<"basic" | "scan" | "filter" | "lint" | "ai">("basic");
   const [name, setName] = useState("");
   const [sourcePath, setSourcePath] = useState("");
   const [cfg, setCfg] = useState<ProjectConfig>(DEFAULT_CONFIG);
@@ -81,6 +84,8 @@ export const ProjectModal: React.FC = () => {
   const [largeExtText, setLargeExtText] = useState("");
   const [skipLintText, setSkipLintText] = useState("");
   const [exemptText, setExemptText] = useState("");
+  const [aiCustomPrompt, setAiCustomPrompt] = useState("");
+  const [aiSharedGlobsText, setAiSharedGlobsText] = useState("");
 
   const [checking, setChecking] = useState(false);
   const [checkRes, setCheckRes] = useState<SourceCheckResult | null>(null);
@@ -99,6 +104,8 @@ export const ProjectModal: React.FC = () => {
       setLargeExtText(editingProject.config.large_file_extensions.join(", "));
       setSkipLintText((editingProject.config.lint_rules.skip_lint_globs ?? []).join("\n"));
       setExemptText((editingProject.config.lint_rules.align_exempt_globs ?? []).join("\n"));
+      setAiCustomPrompt(editingProject.config.ai_custom_prompt ?? "");
+      setAiSharedGlobsText((editingProject.config.ai_shared_asset_globs ?? []).join("\n"));
     } else {
       const baseCfg = globalConfig?.default_project_config ?? DEFAULT_CONFIG;
       setName("");
@@ -109,8 +116,21 @@ export const ProjectModal: React.FC = () => {
       setLargeExtText(baseCfg.large_file_extensions.join(", "));
       setSkipLintText((baseCfg.lint_rules.skip_lint_globs ?? []).join("\n"));
       setExemptText((baseCfg.lint_rules.align_exempt_globs ?? []).join("\n"));
+      setAiCustomPrompt(baseCfg.ai_custom_prompt ?? "");
+      setAiSharedGlobsText((baseCfg.ai_shared_asset_globs ?? []).join("\n"));
     }
   }, [projectModalMode, editingProject, globalConfig]);
+
+  useEffect(() => {
+    if (!projectModalMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving && !useVaultStore.getState().confirmDialog) {
+        setProjectModalMode(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [projectModalMode, saving, setProjectModalMode]);
 
   if (!projectModalMode) return null;
 
@@ -164,6 +184,11 @@ export const ProjectModal: React.FC = () => {
           .map((s) => s.trim())
           .filter(Boolean),
       },
+      ai_custom_prompt: aiCustomPrompt.trim(),
+      ai_shared_asset_globs: aiSharedGlobsText
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean),
     };
 
     setSaving(true);
@@ -189,9 +214,14 @@ export const ProjectModal: React.FC = () => {
 
   const handleDelete = async () => {
     if (!editingProject) return;
-    if (!confirm(`确定删除项目「${editingProject.name}」及其所有快照记录？此操作不可恢复。`)) {
-      return;
-    }
+    const confirmed = await askConfirm({
+      title: "删除监听项目",
+      message: `确定删除项目「${editingProject.name}」及其所有快照记录？此操作不可恢复。`,
+      confirmText: "确认删除",
+      cancelText: "取消",
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await api.deleteProject(editingProject.id);
       setProjectModalMode(null);
@@ -227,6 +257,7 @@ export const ProjectModal: React.FC = () => {
               ["scan", "扫描与入库策略"],
               ["filter", "过滤与大文件防爆盘"],
               ["lint", "切图规范体检"],
+              ["ai", "AI 审核规范"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -668,6 +699,42 @@ export const ProjectModal: React.FC = () => {
               </div>
             </div>
           )}
+
+          {tab === "ai" && (
+            <div className="space-y-4">
+              <div className="p-3 rounded-xl bg-indigo-500/8 border border-indigo-500/25 text-[11px] text-text-secondary leading-relaxed">
+                多项目并行时，可在此配置<strong>当前项目专属</strong>的 AI 审核规范与公共资源路径白名单，避免不同项目（如二次元竖屏 vs 写实横屏）相互串规则。留空则完全沿用「全局设置 → Agent 审核」配置。
+              </div>
+
+              <div>
+                <label className="block text-text-secondary font-medium mb-1">
+                  项目专属 AI 审核追加规范（将自动追加在全局自定义规范之后）
+                </label>
+                <textarea
+                  rows={6}
+                  value={aiCustomPrompt}
+                  onChange={(e) => setAiCustomPrompt(e.target.value)}
+                  placeholder={
+                    "例如：\n- 本项目为 1080×1920 竖屏二次元卡牌 UI，按钮切图需重点关注九宫格边框对称性与描边防截断\n- UI/Activity/ 下带 _temp 后缀的图标必须判为 needs_review 并提醒美术出正式稿"
+                  }
+                  className="w-full bg-bg-base border border-border-subtle rounded-lg p-2.5 text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-text-secondary font-medium mb-1">
+                  项目专属公共/共享资源目录白名单（每行一条 glob；留空则继承全局默认配置）
+                </label>
+                <textarea
+                  rows={4}
+                  value={aiSharedGlobsText}
+                  onChange={(e) => setAiSharedGlobsText(e.target.value)}
+                  placeholder={"留空使用全局配置，填写则覆盖。例如：\n**/Common/**\n**/UI_Shared/**\nArt/Public/**"}
+                  className="w-full bg-bg-base border border-border-subtle rounded-lg p-2.5 font-mono text-[11px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="px-5 py-3 border-t border-border-subtle bg-bg-elevated/40 flex items-center justify-between">
@@ -702,8 +769,3 @@ export const ProjectModal: React.FC = () => {
     </div>
   );
 };
-
-// Tiny raw string tag helper for UNC default placeholder
-function r(strings: TemplateStringsArray) {
-  return strings.raw[0];
-}

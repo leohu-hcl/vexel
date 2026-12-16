@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { FileBarChart2, FileCode2, FileText, FolderOpen, Loader2, X } from "lucide-react";
 import { api, formatRevSeq, pickSaveReportPath } from "../api/tauri";
@@ -18,6 +18,18 @@ export const ReportModal: React.FC = () => {
   const [format, setFormat] = useState<"html" | "md">("html");
   const [exporting, setExporting] = useState(false);
   const [lastPath, setLastPath] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!reportModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !exporting) {
+        setLastPath(null);
+        setReportModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [reportModalOpen, exporting, setReportModalOpen]);
 
   if (!reportModalOpen || !activeProjectId || !diffResult) return null;
 

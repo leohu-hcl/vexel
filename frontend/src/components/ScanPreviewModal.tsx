@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   CheckCircle2,
   Database,
@@ -6,11 +7,20 @@ import {
   Radar,
   RefreshCw,
   ShieldCheck,
+  Square,
   X,
 } from "lucide-react";
 import { api, formatBytes, formatRevSeq } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
-import type { ChangeType, ScanPreviewResult } from "../types";
+import type { ChangeType, ScanPreviewResult, ScanProgressEvent } from "../types";
+
+const PHASE_LABEL: Record<string, string> = {
+  walking: "正在遍历 NAS 目录",
+  settling: "正在复核近期写入文件稳定性",
+  hashing: "正在并行计算内容指纹 (SHA-256)",
+  storing: "正在拉取文件并生成缩略图/预览",
+  committing: "正在提交快照事务",
+};
 
 const CT_LABEL: Record<ChangeType, { txt: string; cls: string }> = {
   added: { txt: "新增", cls: "text-emerald-400 bg-emerald-500/15" },
@@ -34,15 +44,46 @@ export const ScanPreviewModal: React.FC = () => {
 
   const [scanning, setScanning] = useState(false);
   const [ingesting, setIngesting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [progress, setProgress] = useState<ScanProgressEvent | null>(null);
   const [forceStrict, setForceStrict] = useState(false);
   const [preview, setPreview] = useState<ScanPreviewResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [tagsText, setTagsText] = useState("");
 
+  useEffect(() => {
+    if (!scanModalOpen) return;
+    let alive = true;
+    let unsub: (() => void) | null = null;
+    listen<ScanProgressEvent>("vault:scan-progress", (ev) => {
+      if (alive) setProgress(ev.payload);
+    })
+      .then((fn) => {
+        if (alive) unsub = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [scanModalOpen]);
+
+  const handleCancelOp = async () => {
+    setCancelling(true);
+    try {
+      await api.cancelScanOperation();
+    } catch {
+      // ignore
+    }
+  };
+
   const runScan = async (strict: boolean) => {
     if (!project) return;
     setScanning(true);
+    setCancelling(false);
+    setProgress(null);
     setError(null);
     try {
       const res = await api.scanPreview(project.id, strict);
@@ -52,6 +93,8 @@ export const ScanPreviewModal: React.FC = () => {
       setPreview(null);
     } finally {
       setScanning(false);
+      setCancelling(false);
+      setProgress(null);
     }
   };
 
@@ -65,10 +108,21 @@ export const ScanPreviewModal: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scanModalOpen, project?.id]);
 
+  useEffect(() => {
+    if (!scanModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !ingesting) setScanModalOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [scanModalOpen, ingesting, setScanModalOpen]);
+
   if (!scanModalOpen || !project) return null;
 
   const handleIngest = async () => {
     setIngesting(true);
+    setCancelling(false);
+    setProgress(null);
     setError(null);
     try {
       const tags = tagsText
@@ -91,6 +145,8 @@ export const ScanPreviewModal: React.FC = () => {
       setError(String(e));
     } finally {
       setIngesting(false);
+      setCancelling(false);
+      setProgress(null);
     }
   };
 
@@ -143,10 +199,61 @@ export const ScanPreviewModal: React.FC = () => {
             </div>
           </div>
 
-          {scanning && (
-            <div className="py-12 flex flex-col items-center justify-center text-xs text-text-secondary gap-3">
+          {(scanning || ingesting) && (
+            <div className="py-8 px-4 rounded-xl bg-bg-base/70 border border-indigo-500/30 flex flex-col items-center justify-center text-xs text-text-secondary gap-3">
               <Loader2 className="w-7 h-7 animate-spin text-indigo-400" />
-              <span>正在多线程扫描 NAS 文件与内容指纹，请稍候...</span>
+              <div className="font-medium text-text-primary">
+                {cancelling
+                  ? "正在安全取消当前操作..."
+                  : progress
+                    ? PHASE_LABEL[progress.phase] ?? "正在处理 NAS 资源..."
+                    : ingesting
+                      ? "正在拉取文件并生成快照..."
+                      : "正在多线程扫描 NAS 文件与内容指纹，请稍候..."}
+              </div>
+              {progress && (
+                <div className="w-full max-w-md space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-text-muted">
+                    <span>
+                      {progress.total > 0
+                        ? `${progress.current} / ${progress.total}`
+                        : `已发现 ${progress.current} 个文件`}
+                    </span>
+                    {progress.total > 0 && (
+                      <span>
+                        {Math.min(100, Math.round((progress.current / progress.total) * 100))}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-bg-elevated overflow-hidden">
+                    <div
+                      style={{
+                        width:
+                          progress.total > 0
+                            ? `${Math.min(100, Math.round((progress.current / progress.total) * 100))}%`
+                            : "45%",
+                      }}
+                      className={`h-full bg-indigo-500 transition-all duration-150 ${
+                        progress.total === 0 ? "animate-pulse" : ""
+                      }`}
+                    />
+                  </div>
+                  <div
+                    className="text-[10.5px] font-mono text-text-muted truncate text-center"
+                    title={progress.current_path}
+                  >
+                    {progress.current_path}
+                  </div>
+                </div>
+              )}
+              <button
+                onClick={handleCancelOp}
+                disabled={cancelling}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+              >
+                <Square className="w-2.5 h-2.5" />
+                {cancelling ? "正在中止..." : "取消操作"}
+              </button>
             </div>
           )}
 

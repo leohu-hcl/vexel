@@ -293,6 +293,8 @@ export const AssetBrowserPane: React.FC = () => {
       all: revisionEntries.length,
       image: 0,
       psd: 0,
+      audio: 0,
+      video: 0,
       font: 0,
       spine: 0,
       other: 0,
@@ -525,6 +527,7 @@ export const AssetBrowserPane: React.FC = () => {
   // Keyboard navigation in Asset Browser (Arrows + Space QuickLook + Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (useVaultStore.getState().hasAnyModalOpen()) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -776,21 +779,21 @@ export const AssetBrowserPane: React.FC = () => {
             },
             {
               label: `批量标记审核状态 (${checkedItems.length})`,
-              icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />,
+              icon: <CheckCircle2 className="w-3.5 h-3.5 text-sky-400" />,
               children: [
                 {
                   label: "标为已放行",
-                  icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />,
+                  icon: <CheckCircle2 className="w-3.5 h-3.5 text-sky-400" />,
                   onClick: () => handleBatchReviewStatus(checkedItems, "approved"),
                 },
                 {
                   label: "标为已同步",
-                  icon: <CheckCheck className="w-3.5 h-3.5 text-sky-400" />,
+                  icon: <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />,
                   onClick: () => handleBatchReviewStatus(checkedItems, "synced"),
                 },
                 {
                   label: "标为已忽略",
-                  icon: <XCircle className="w-3.5 h-3.5 text-slate-400" />,
+                  icon: <XCircle className="w-3.5 h-3.5 text-zinc-400" />,
                   onClick: () => handleBatchReviewStatus(checkedItems, "ignored"),
                 },
               ],
@@ -841,26 +844,26 @@ export const AssetBrowserPane: React.FC = () => {
         : []),
       {
         label: "快速标记审核状态",
-        icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />,
+        icon: <CheckCircle2 className="w-3.5 h-3.5 text-sky-400" />,
         children: [
           {
             label: "标为已放行",
-            icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />,
+            icon: <CheckCircle2 className="w-3.5 h-3.5 text-sky-400" />,
             onClick: () => updateEntryReview(entry, { status: "approved" }),
           },
           {
             label: "标为已同步",
-            icon: <CheckCheck className="w-3.5 h-3.5 text-sky-400" />,
+            icon: <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />,
             onClick: () => updateEntryReview(entry, { status: "synced" }),
           },
           {
             label: "标为已忽略",
-            icon: <XCircle className="w-3.5 h-3.5 text-slate-400" />,
+            icon: <XCircle className="w-3.5 h-3.5 text-zinc-400" />,
             onClick: () => updateEntryReview(entry, { status: "ignored" }),
           },
           {
             label: "重置为待审",
-            icon: <RotateCcw className="w-3.5 h-3.5 text-amber-400" />,
+            icon: <RotateCcw className="w-3.5 h-3.5 text-zinc-400" />,
             onClick: () => updateEntryReview(entry, { status: "pending" }),
           },
         ],
@@ -1102,6 +1105,8 @@ export const AssetBrowserPane: React.FC = () => {
                 ["all", "全部"],
                 ["image", "图片"],
                 ["psd", "PSD"],
+                ["audio", "音频"],
+                ["video", "视频"],
                 ["font", "字体"],
                 ["spine", "Spine"],
                 ["other", "其他"],
@@ -1452,7 +1457,7 @@ export const AssetBrowserPane: React.FC = () => {
               )}
               <button
                 onClick={() => handleBatchReviewStatus(checkedItems, "approved")}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-[11px] cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-300 text-[11px] cursor-pointer"
               >
                 <CheckCircle2 className="w-3 h-3" />
                 批量放行

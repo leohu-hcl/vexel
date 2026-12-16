@@ -13,7 +13,7 @@ use crate::models::{
     AgentRiskLevel, AgentTestResult, AgentToolKind, AgentToolStatus, AgentVerdict, ChangeType,
     DiffItem, ReviewStatus, ReviewUpdateRequest, RevisionEntry,
 };
-use crate::storage::{blob_path, preview_path};
+use crate::storage::{blob_path, existing_preview_path};
 use crate::VaultEngine;
 
 #[cfg(windows)]
@@ -1051,6 +1051,8 @@ fn build_agent_invocation(
         }
         AgentToolKind::Agy => {
             // In `agy.exe`, `-p` / `--print` takes the prompt as its flag value (not stdin).
+            // Windows CreateProcess caps command lines at ~32K chars, so stage long prompts or
+            // multimodal review briefs into `staging_dir/prompt.md` and pass a compact `-p` pointer.
             let has_custom_settings = extras
                 .iter()
                 .any(|a| a == "--settings" || a.starts_with("--settings="));
@@ -1066,13 +1068,23 @@ fn build_agent_invocation(
                 args.push("--model".into());
                 args.push(model.to_string());
             }
-            if !staged_images.is_empty() {
+            let use_prompt_file = prompt.len() > 2000 || !staged_images.is_empty();
+            if use_prompt_file {
+                let prompt_file = staging_dir.join("prompt.md");
+                fs::write(&prompt_file, prompt)?;
                 args.push("--add-dir".into());
                 args.push(staging_dir.to_string_lossy().to_string());
+                args.extend(extras);
+                args.push("-p".into());
+                args.push(format!(
+                    "请先使用读文件工具完整阅读 {} 中的审核任务说明与图片路径（不要修改任何文件），严格按照其中要求完成审阅，最终只输出规定的 JSON 结果。",
+                    prompt_file.display()
+                ));
+            } else {
+                args.extend(extras);
+                args.push("-p".into());
+                args.push(prompt.to_string());
             }
-            args.extend(extras);
-            args.push("-p".into());
-            args.push(prompt.to_string());
             Ok((args, None))
         }
     }
@@ -1388,11 +1400,17 @@ fn stage_images_for_item(
     let mut pixel_pct = None;
 
     let copy_visual = |sha_opt: Option<&str>, preview_opt: Option<&str>, rel: &str, dest_name: &str| -> Option<String> {
-        // 1. Prefer rendered PNG preview (e.g., PSD)
+        // 1. Prefer rendered preview (e.g., PSD — `.jpg` or `.png`)
         if let Some(pk) = preview_opt {
-            let p = preview_path(vault_root, pk);
-            if p.exists() && fs::copy(&p, staging_dir.join(dest_name)).is_ok() {
-                return Some(dest_name.to_string());
+            if let Some(p) = existing_preview_path(vault_root, pk) {
+                let final_name = if p.extension().and_then(|s| s.to_str()) == Some("jpg") {
+                    dest_name.replacen(".png", ".jpg", 1)
+                } else {
+                    dest_name.to_string()
+                };
+                if fs::copy(&p, staging_dir.join(&final_name)).is_ok() {
+                    return Some(final_name);
+                }
             }
         }
         // 2. Otherwise decode raster/SVG image from CAS and save normalized PNG
@@ -1816,9 +1834,15 @@ fn copy_visual_for_staging(
 ) -> Option<String> {
     let vault_root = engine.vault_root();
     if let Some(pk) = preview_opt {
-        let p = preview_path(vault_root, pk);
-        if p.exists() && fs::copy(&p, staging_dir.join(dest_name)).is_ok() {
-            return Some(dest_name.to_string());
+        if let Some(p) = existing_preview_path(vault_root, pk) {
+            let final_name = if p.extension().and_then(|s| s.to_str()) == Some("jpg") {
+                dest_name.replacen(".png", ".jpg", 1)
+            } else {
+                dest_name.to_string()
+            };
+            if fs::copy(&p, staging_dir.join(&final_name)).is_ok() {
+                return Some(final_name);
+            }
         }
     }
     if item.asset_kind == crate::models::AssetKind::Image {
@@ -2046,11 +2070,17 @@ pub fn run_agent_review_for_chunk(
                 .unwrap_or_default();
             if batch_dirs.contains(&ed) && is_reference_asset(&entry.rel_path) {
                 ref_idx += 1;
-                let dest = format!("ref_{:02}.png", ref_idx);
+                let mut dest = format!("ref_{:02}.png", ref_idx);
                 let vault_root = engine.vault_root();
                 let copied = if let Some(pk) = &entry.preview_key {
-                    let p = preview_path(vault_root, pk);
-                    p.exists() && fs::copy(&p, staging.join(&dest)).is_ok()
+                    if let Some(p) = existing_preview_path(vault_root, pk) {
+                        if p.extension().and_then(|s| s.to_str()) == Some("jpg") {
+                            dest = format!("ref_{:02}.jpg", ref_idx);
+                        }
+                        fs::copy(&p, staging.join(&dest)).is_ok()
+                    } else {
+                        false
+                    }
                 } else if entry.asset_kind == crate::models::AssetKind::Image {
                     let bp = blob_path(vault_root, &entry.sha256);
                     bp.exists()
@@ -2527,9 +2557,15 @@ fn copy_entry_visual_for_staging(
 ) -> Option<String> {
     let vault_root = engine.vault_root();
     if let Some(pk) = &entry.preview_key {
-        let p = preview_path(vault_root, pk);
-        if p.exists() && fs::copy(&p, staging_dir.join(dest_name)).is_ok() {
-            return Some(dest_name.to_string());
+        if let Some(p) = existing_preview_path(vault_root, pk) {
+            let final_name = if p.extension().and_then(|s| s.to_str()) == Some("jpg") {
+                dest_name.replacen(".png", ".jpg", 1)
+            } else {
+                dest_name.to_string()
+            };
+            if fs::copy(&p, staging_dir.join(&final_name)).is_ok() {
+                return Some(final_name);
+            }
         }
     }
     if entry.asset_kind == crate::models::AssetKind::Image
@@ -3159,5 +3195,20 @@ mod tests {
         assert_eq!(pi_list.len(), 2);
         assert_eq!(pi_list[0].id, "openai/gpt-x");
         assert_eq!(pi_list[1].id, "anthropic/claude-x");
+    }
+
+    #[test]
+    fn agy_long_prompt_uses_staged_prompt_file_to_avoid_windows_cmdline_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = AgentProfileConfig::default();
+        let huge_prompt = "审核内容 ".repeat(5000); // > 20KB
+        let (args, stdin) =
+            build_agent_invocation(AgentToolKind::Agy, &profile, dir.path(), &huge_prompt, &[])
+                .unwrap();
+        assert!(stdin.is_none());
+        assert!(dir.path().join("prompt.md").is_file());
+        let p_flag_idx = args.iter().position(|a| a == "-p").unwrap();
+        assert!(args[p_flag_idx + 1].len() < 1000);
+        assert!(args.iter().any(|a| a == "--add-dir"));
     }
 }

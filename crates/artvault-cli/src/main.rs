@@ -133,6 +133,23 @@ enum Commands {
     },
     /// 查看本地仓库存储与 CAS 去重统计
     Stats,
+    /// 清理不再被任何快照引用的孤立 CAS 对象与缩略图/预览缓存
+    Gc {
+        /// 仅预检统计可释放空间，不实际删除文件
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 校验本地 CAS 仓库对象完整性（文件存在性、体积及可选全量 SHA-256）
+    Verify {
+        /// 重新计算每个 CAS 对象完整 SHA-256 哈希
+        #[arg(long)]
+        full_hash: bool,
+    },
+    /// 管理快照版本（删除非基线快照等）
+    Revision {
+        #[command(subcommand)]
+        action: RevisionAction,
+    },
     /// 检测或调用本机 AI Agent 工具进行资源审核（omp/codex/claude/pi/agy）
     Agent {
         #[command(subcommand)]
@@ -212,6 +229,17 @@ enum ReviewAction {
 #[derive(Subcommand)]
 enum BaselineAction {
     Set {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        rev: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum RevisionAction {
+    /// 删除指定非基线快照（后续可执行 `artvault-cli gc` 回收孤立磁盘对象）
+    Delete {
         #[arg(long)]
         project: String,
         #[arg(long)]
@@ -613,6 +641,59 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
         }
+        Commands::Gc { dry_run } => {
+            let mut engine = open_engine(cli.vault.as_ref())?;
+            let report = engine.run_gc(dry_run)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "{}: DB孤立对象={} | CAS实体={} | 缩略图={} | 预览图={} | 临时文件={} | {} {} B",
+                    if dry_run { "GC 预检" } else { "GC 完成" },
+                    report.removed_db_blobs,
+                    report.removed_object_files,
+                    report.removed_thumb_files,
+                    report.removed_preview_files,
+                    report.removed_tmp_files,
+                    if dry_run { "可释放" } else { "已释放" },
+                    report.freed_bytes
+                );
+            }
+        }
+        Commands::Verify { full_hash } => {
+            let engine = open_engine(cli.vault.as_ref())?;
+            let report = engine.verify_vault(full_hash)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if report.ok {
+                println!("仓库校验通过：共检查 {} 个实体对象，全部完好。", report.checked_blobs);
+            } else {
+                println!(
+                    "仓库校验发现异常（已查 {}）：缺失={} | 体积不符={} | 哈希不符={}",
+                    report.checked_blobs,
+                    report.missing_files.len(),
+                    report.size_mismatches.len(),
+                    report.hash_mismatches.len()
+                );
+            }
+        }
+        Commands::Revision { action } => match action {
+            RevisionAction::Delete { project, rev } => {
+                let mut engine = open_engine(cli.vault.as_ref())?;
+                engine.delete_revision(&project, &rev)?;
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "deleted": rev
+                        }))?
+                    );
+                } else {
+                    println!("已删除快照 {}（可执行 `artvault-cli gc` 释放孤立磁盘对象）", rev);
+                }
+            }
+        },
         Commands::Agent { action } => match action {
             AgentAction::Detect => {
                 let cfg = load_global_config().unwrap_or_default();

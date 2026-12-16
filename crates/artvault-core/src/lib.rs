@@ -12,26 +12,29 @@ pub mod scanner;
 pub mod storage;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use crate::db::Database;
 use crate::diff::{
-    compute_pixel_diff, compute_raw_diff, compute_review_progress, enrich_diff_items,
+    compute_pixel_diff, compute_raw_diff, content_fingerprint_for_pair, enrich_diff_items,
 };
 use crate::error::{Result, VaultError};
 use crate::lint::CompiledLintRules;
 use crate::models::{
     AgentReviewConfig, AgentReviewRecord, AgentRiskLevel, AgentToolKind, AgentVerdict,
-    AuditLogEntry, DiffResult, ExportResult, ExportedFile, PixelDiffSummary, Project,
-    ProjectConfig, ReviewStateRecord, ReviewStatus, ReviewUpdateRequest, Revision, RevisionEntry,
-    RevisionRef, ScanPreviewResult, SourceCheckResult, StorageState, StorageStats,
+    AuditLogEntry, DiffResult, ExportResult, ExportedFile, GcReport, PixelDiffSummary, Project,
+    ProjectConfig, ReviewProgress, ReviewStateRecord, ReviewStatus, ReviewUpdateRequest, Revision,
+    RevisionEntry, RevisionRef, ScanPreviewResult, ScanProgressEvent, SourceCheckResult,
+    StorageState, StorageStats, VaultVerifyReport,
 };
 use crate::report::write_report_file;
 use crate::scanner::{
-    dry_run_scan, ingest_snapshot, pull_metadata_only_entry, refresh_psd_previews_for_revision,
+    dry_run_scan, dry_run_scan_with_hooks, ingest_snapshot, ingest_snapshot_with_hooks,
+    pull_metadata_only_entry_checked, refresh_psd_previews_for_revision,
 };
 use crate::storage::{
-    blob_path, check_source_accessible, dir_size_bytes, ensure_vault_dirs, export_blob_copy,
-    preview_path, thumb_path,
+    blob_path, check_source_accessible, dir_size_bytes, ensure_vault_dirs, existing_preview_path,
+    export_blob_copy, hash_file_sha256, sweep_orphaned_files, thumb_path,
 };
 
 pub struct VaultEngine {
@@ -44,6 +47,16 @@ impl VaultEngine {
         let root = vault_root.as_ref().to_path_buf();
         ensure_vault_dirs(&root)?;
         let db = Database::open(&root.join("vault.db"))?;
+        Ok(Self {
+            vault_root: root,
+            db,
+        })
+    }
+
+    /// Fast connection open for vaults already initialized & migrated in this process.
+    pub fn open_fast(vault_root: impl AsRef<Path>) -> Result<Self> {
+        let root = vault_root.as_ref().to_path_buf();
+        let db = Database::open_fast(&root.join("vault.db"))?;
         Ok(Self {
             vault_root: root,
             db,
@@ -109,57 +122,99 @@ impl VaultEngine {
     pub fn list_revisions(&self, project_id: &str) -> Result<Vec<Revision>> {
         let project = self.db.get_project(project_id)?;
         let mut revs = self.db.list_revisions(&project.id)?;
-        let review_map = self.db.get_review_states_map(&project.id)?;
-
-        // Compute per-revision review progress against its predecessor revision
-        // revs are ordered seq_no DESC
-        let mut entries_cache: Vec<Vec<RevisionEntry>> = Vec::with_capacity(revs.len());
-        for r in &revs {
-            entries_cache.push(self.db.get_revision_entries(&r.id)?);
+        if revs.is_empty() {
+            return Ok(revs);
         }
 
-        let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
-        for i in 0..revs.len() {
-            let new_e = &entries_cache[i];
-            let old_e: &[RevisionEntry] = if i + 1 < revs.len() {
-                &entries_cache[i + 1]
-            } else {
-                &[]
-            };
-            let pairs = compute_raw_diff(old_e, new_e);
-            revs[i].review_progress = compute_review_progress(&pairs, &review_map);
-
-            // Re-evaluate dimension_changed & lint_warnings dynamically against current project lint rules
-            // so updating `skip_lint_globs` or lint toggles immediately syncs historical timeline badges.
-            revs[i].stats.dimension_changed = if project.config.lint_rules.check_dimension_change {
-                pairs
+        // One-time lazy backfill of `revision_deltas` for legacy revisions (or after a predecessor deletion)
+        let unpopulated = self.db.list_unpopulated_delta_revisions(&project.id)?;
+        if !unpopulated.is_empty() {
+            let mut entries_map: std::collections::HashMap<String, Vec<RevisionEntry>> =
+                std::collections::HashMap::new();
+            for i in 0..revs.len() {
+                if !unpopulated.contains(&revs[i].id) {
+                    continue;
+                }
+                let new_id = revs[i].id.clone();
+                if !entries_map.contains_key(&new_id) {
+                    entries_map.insert(new_id.clone(), self.db.get_revision_entries(&new_id)?);
+                }
+                let old_entries: Vec<RevisionEntry> = if i + 1 < revs.len() {
+                    let old_id = revs[i + 1].id.clone();
+                    if !entries_map.contains_key(&old_id) {
+                        entries_map.insert(old_id.clone(), self.db.get_revision_entries(&old_id)?);
+                    }
+                    entries_map.get(&old_id).cloned().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let new_entries = entries_map.get(&new_id).unwrap();
+                let pairs = compute_raw_diff(&old_entries, new_entries);
+                let rows: Vec<(String, Option<String>, &'static str, String, bool)> = pairs
                     .iter()
-                    .filter(|p| {
-                        p.change_type == crate::models::ChangeType::Modified
-                            && !compiled_lint.is_skipped(&p.rel_path)
+                    .map(|p| {
+                        let fp = content_fingerprint_for_pair(p);
+                        let dim_chg = p.change_type == crate::models::ChangeType::Modified
                             && match (
                                 p.old_entry.as_ref().and_then(|e| e.meta.image.as_ref()),
                                 p.new_entry.as_ref().and_then(|e| e.meta.image.as_ref()),
                             ) {
                                 (Some(o), Some(n)) => o.width != n.width || o.height != n.height,
                                 _ => false,
-                            }
+                            };
+                        (
+                            p.rel_path.clone(),
+                            p.old_path.clone(),
+                            p.change_type.as_str(),
+                            fp,
+                            dim_chg,
+                        )
                     })
-                    .count()
-            } else {
-                0
-            };
-            revs[i].stats.lint_warnings = new_e
-                .iter()
-                .filter(|e| {
-                    !compiled_lint
-                        .evaluate(&e.rel_path, e.size, e.asset_kind, &e.meta)
-                        .is_empty()
-                })
-                .count();
+                    .collect();
+                self.db.save_revision_deltas(&new_id, &rows)?;
+            }
+        }
+
+        // Fast O(R * delta) path: aggregate review progress & dimension_changed from cached deltas only
+        let review_map = self.db.get_review_states_map(&project.id)?;
+        let deltas_map = self.db.get_project_revision_deltas(&project.id)?;
+        let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
+
+        for rev in &mut revs {
+            if let Some(deltas) = deltas_map.get(&rev.id) {
+                let mut progress = ReviewProgress::default();
+                let mut dim_changed = 0usize;
+                for (rel_path, fp, raw_dim_chg) in deltas {
+                    progress.total += 1;
+                    let status = review_map
+                        .get(&(rel_path.clone(), fp.clone()))
+                        .map(|r| r.status)
+                        .unwrap_or(ReviewStatus::Pending);
+                    match status {
+                        ReviewStatus::Pending => progress.pending += 1,
+                        ReviewStatus::Approved => progress.approved += 1,
+                        ReviewStatus::Synced => progress.synced += 1,
+                        ReviewStatus::Ignored => progress.ignored += 1,
+                    }
+                    if *raw_dim_chg
+                        && project.config.lint_rules.check_dimension_change
+                        && !compiled_lint.is_skipped(rel_path)
+                    {
+                        dim_changed += 1;
+                    }
+                }
+                rev.review_progress = progress;
+                rev.stats.dimension_changed = dim_changed;
+            }
         }
 
         Ok(revs)
+    }
+
+    pub fn delete_revision(&mut self, project_id: &str, revision_selector: &str) -> Result<()> {
+        let project = self.db.get_project(project_id)?;
+        let rev = self.db.resolve_revision(&project.id, revision_selector)?;
+        self.db.delete_revision(&project.id, &rev.id)
     }
 
     pub fn update_revision_meta(
@@ -174,6 +229,24 @@ impl VaultEngine {
     pub fn scan_preview(&self, project_id: &str, force_strict: bool) -> Result<ScanPreviewResult> {
         let project = self.db.get_project(project_id)?;
         dry_run_scan(&self.db, &self.vault_root, &project, force_strict)
+    }
+
+    pub fn scan_preview_with_hooks(
+        &self,
+        project_id: &str,
+        force_strict: bool,
+        cancel: Option<&AtomicBool>,
+        on_progress: Option<&(dyn Fn(ScanProgressEvent) + Sync)>,
+    ) -> Result<ScanPreviewResult> {
+        let project = self.db.get_project(project_id)?;
+        dry_run_scan_with_hooks(
+            &self.db,
+            &self.vault_root,
+            &project,
+            force_strict,
+            cancel,
+            on_progress,
+        )
     }
 
     pub fn ingest(
@@ -198,15 +271,59 @@ impl VaultEngine {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_with_hooks(
+        &mut self,
+        project_id: &str,
+        trigger_mode: &str,
+        note: &str,
+        tags: &[String],
+        force_strict: bool,
+        allow_empty: bool,
+        cancel: Option<&AtomicBool>,
+        on_progress: Option<&(dyn Fn(ScanProgressEvent) + Sync)>,
+    ) -> Result<Option<Revision>> {
+        let project = self.db.get_project(project_id)?;
+        ingest_snapshot_with_hooks(
+            &mut self.db,
+            &self.vault_root,
+            &project,
+            trigger_mode,
+            note,
+            tags,
+            force_strict,
+            allow_empty,
+            cancel,
+            on_progress,
+        )
+    }
+
     pub fn pull_metadata_blob(
         &mut self,
         project_id: &str,
         revision_selector: &str,
         rel_path: &str,
     ) -> Result<String> {
+        self.pull_metadata_blob_with_options(project_id, revision_selector, rel_path, false)
+    }
+
+    pub fn pull_metadata_blob_with_options(
+        &mut self,
+        project_id: &str,
+        revision_selector: &str,
+        rel_path: &str,
+        force: bool,
+    ) -> Result<String> {
         let project = self.db.get_project(project_id)?;
         let rev = self.db.resolve_revision(&project.id, revision_selector)?;
-        pull_metadata_only_entry(&mut self.db, &self.vault_root, &project, &rev.id, rel_path)
+        pull_metadata_only_entry_checked(
+            &mut self.db,
+            &self.vault_root,
+            &project,
+            &rev.id,
+            rel_path,
+            force,
+        )
     }
 
     pub fn refresh_psd_previews(
@@ -239,6 +356,10 @@ impl VaultEngine {
         let agent_reviews = self.db.get_latest_agent_reviews_map(&project.id)?;
         // Evaluate lint rules dynamically & attach review / sync / agent metadata
         let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
+        let path_set_lower: std::collections::HashSet<String> = entries
+            .iter()
+            .map(|e| e.rel_path.to_lowercase())
+            .collect();
         for e in &mut entries {
             e.lint_warnings = compiled_lint.evaluate(
                 &e.rel_path,
@@ -246,6 +367,26 @@ impl VaultEngine {
                 e.asset_kind,
                 &e.meta,
             );
+            // Cross-entry Spine `.atlas` texture dependency check
+            if !compiled_lint.is_skipped(&e.rel_path) {
+                if let Some(spine) = &e.meta.spine {
+                    let parent = e.rel_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                    for page in &spine.atlas_pages {
+                        let expected = if parent.is_empty() {
+                            page.to_lowercase()
+                        } else {
+                            format!("{}/{}", parent, page).to_lowercase()
+                        };
+                        if !path_set_lower.contains(&expected) {
+                            e.lint_warnings.push(crate::models::LintWarning {
+                                code: "SPINE_MISSING_TEXTURE".into(),
+                                severity: crate::models::LintSeverity::Warning,
+                                message: format!("Spine 图集引用了缺失贴图: {}", page),
+                            });
+                        }
+                    }
+                }
+            }
             let key = (e.rel_path.clone(), e.sha256.clone());
             if let Some(rs) = review_map.get(&key) {
                 e.review_status = Some(rs.status);
@@ -307,13 +448,48 @@ impl VaultEngine {
         let last_synced_notes = self.db.get_last_synced_notes_map(&project.id)?;
         let agent_reviews = self.db.get_latest_agent_reviews_map(&project.id)?;
 
-        let (mut items, stats) = enrich_diff_items(
+        let (mut items, mut stats) = enrich_diff_items(
             pairs,
             &project.config.lint_rules,
             &review_map,
             &last_synced_notes,
             &agent_reviews,
         );
+
+        // Cross-entry Spine `.atlas` missing texture check on target revision
+        let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
+        let to_paths_lower: std::collections::HashSet<String> = to_entries
+            .iter()
+            .map(|e| e.rel_path.to_lowercase())
+            .collect();
+        for it in &mut items {
+            if it.change_type == crate::models::ChangeType::Deleted
+                || compiled_lint.is_skipped(&it.rel_path)
+            {
+                continue;
+            }
+            if let Some(spine) = it.new_meta.as_ref().and_then(|m| m.spine.as_ref()) {
+                let had_lint = !it.lint_warnings.is_empty();
+                let parent = it.rel_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                for page in &spine.atlas_pages {
+                    let expected = if parent.is_empty() {
+                        page.to_lowercase()
+                    } else {
+                        format!("{}/{}", parent, page).to_lowercase()
+                    };
+                    if !to_paths_lower.contains(&expected) {
+                        it.lint_warnings.push(crate::models::LintWarning {
+                            code: "SPINE_MISSING_TEXTURE".into(),
+                            severity: crate::models::LintSeverity::Warning,
+                            message: format!("Spine 图集引用了缺失贴图: {}", page),
+                        });
+                    }
+                }
+                if !had_lint && !it.lint_warnings.is_empty() {
+                    stats.with_lint_warnings += 1;
+                }
+            }
+        }
 
         if let Some(st) = status_filter {
             items.retain(|i| i.review_status == st);
@@ -344,6 +520,35 @@ impl VaultEngine {
         let mut normalized = req.clone();
         normalized.project_id = project.id;
         self.db.update_review_state(&normalized)
+    }
+
+    pub fn batch_update_reviews(
+        &mut self,
+        reqs: &[ReviewUpdateRequest],
+    ) -> Result<Vec<ReviewStateRecord>> {
+        if reqs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut resolved_ids: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut normalized = Vec::with_capacity(reqs.len());
+        for r in reqs {
+            let pid = if let Some(cached) = resolved_ids.get(&r.project_id) {
+                cached.clone()
+            } else {
+                let p = self.db.get_project(&r.project_id)?;
+                resolved_ids.insert(r.project_id.clone(), p.id.clone());
+                p.id
+            };
+            let mut nr = r.clone();
+            nr.project_id = pid;
+            normalized.push(nr);
+        }
+        self.db.batch_update_review_states(&normalized)
+    }
+
+    pub fn get_agent_review_raw_output(&self, review_id: i64) -> Result<String> {
+        self.db.get_agent_review_raw_output(review_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -457,6 +662,8 @@ impl VaultEngine {
         override_tool: Option<AgentToolKind>,
         override_model: Option<&str>,
     ) -> Result<AgentReviewRecord> {
+        let project = self.db.get_project(project_id)?;
+        let effective_cfg = cfg.merged_with_project(&project.config);
         let diff = self.diff(project_id, from_selector, to_selector, None)?;
         let item = diff
             .items
@@ -468,7 +675,7 @@ impl VaultEngine {
             &diff.project_id,
             &diff.project_name,
             item,
-            cfg,
+            &effective_cfg,
             override_tool,
             override_model,
         )
@@ -543,6 +750,8 @@ impl VaultEngine {
         let mut exported = Vec::new();
         let mut skipped_metadata_only = Vec::new();
         let mut missing = Vec::new();
+        let mut used_flat_names: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
 
         for target in targets {
             let norm_target = target.replace('\\', "/");
@@ -556,8 +765,30 @@ impl VaultEngine {
                     let dest = if flat {
                         let fname = Path::new(&entry.rel_path)
                             .file_name()
-                            .unwrap_or_default();
-                        output_dir.join(fname)
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("asset");
+                        let key = fname.to_lowercase();
+                        let final_name = if used_flat_names.insert(key) {
+                            fname.to_string()
+                        } else {
+                            let stem = Path::new(fname)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(fname);
+                            let ext = Path::new(fname).extension().and_then(|s| s.to_str());
+                            let mut idx = 1usize;
+                            loop {
+                                let cand = match ext {
+                                    Some(e) if !e.is_empty() => format!("{}__{}.{}", stem, idx, e),
+                                    _ => format!("{}__{}", stem, idx),
+                                };
+                                if used_flat_names.insert(cand.to_lowercase()) {
+                                    break cand;
+                                }
+                                idx += 1;
+                            }
+                        };
+                        output_dir.join(final_name)
                     } else {
                         let mut p = output_dir.to_path_buf();
                         for seg in entry.rel_path.split('/') {
@@ -592,18 +823,28 @@ impl VaultEngine {
         new_sha256: &str,
         threshold: u8,
     ) -> Result<PixelDiffSummary> {
-        // Prefer rendered PNG previews when available (e.g., PSD/PSB files, including metadata-only PSDs)
-        let old_prev = preview_path(&self.vault_root, old_sha256);
-        let new_prev = preview_path(&self.vault_root, new_sha256);
-        let (old_p, old_name) = if old_prev.exists() {
-            (old_prev, "preview.png")
-        } else {
-            (blob_path(&self.vault_root, old_sha256), old_rel_path)
+        // Prefer rendered previews when available (e.g., PSD/PSB files, including metadata-only PSDs)
+        let (old_p, old_name) = match existing_preview_path(&self.vault_root, old_sha256) {
+            Some(p) => {
+                let name = if p.extension().and_then(|s| s.to_str()) == Some("jpg") {
+                    "preview.jpg"
+                } else {
+                    "preview.png"
+                };
+                (p, name)
+            }
+            None => (blob_path(&self.vault_root, old_sha256), old_rel_path),
         };
-        let (new_p, new_name) = if new_prev.exists() {
-            (new_prev, "preview.png")
-        } else {
-            (blob_path(&self.vault_root, new_sha256), new_rel_path)
+        let (new_p, new_name) = match existing_preview_path(&self.vault_root, new_sha256) {
+            Some(p) => {
+                let name = if p.extension().and_then(|s| s.to_str()) == Some("jpg") {
+                    "preview.jpg"
+                } else {
+                    "preview.png"
+                };
+                (p, name)
+            }
+            None => (blob_path(&self.vault_root, new_sha256), new_rel_path),
         };
 
         if !old_p.exists() || !new_p.exists() {
@@ -654,6 +895,79 @@ impl VaultEngine {
 
     pub fn thumb_file_path(&self, sha256: &str) -> PathBuf {
         thumb_path(&self.vault_root, sha256)
+    }
+
+    /// Garbage-collect unreferenced `blobs` rows and orphaned CAS objects / thumbnails / previews / `.tmp` files.
+    pub fn run_gc(&mut self, dry_run: bool) -> Result<GcReport> {
+        let removed_db_blobs = self.db.prune_unreferenced_db_blobs(dry_run)?;
+        let (live_objects, live_cache_keys) = self.db.list_live_blob_keys()?;
+
+        let (obj_rm, obj_tmp, obj_bytes) =
+            sweep_orphaned_files(&self.vault_root.join("objects"), &live_objects, false, dry_run)?;
+        let (th_rm, th_tmp, th_bytes) =
+            sweep_orphaned_files(&self.vault_root.join("thumbs"), &live_cache_keys, true, dry_run)?;
+        let (pv_rm, pv_tmp, pv_bytes) =
+            sweep_orphaned_files(&self.vault_root.join("previews"), &live_cache_keys, true, dry_run)?;
+
+        if !dry_run {
+            let _ = self.db.checkpoint_wal();
+        }
+
+        Ok(GcReport {
+            dry_run,
+            removed_db_blobs,
+            removed_object_files: obj_rm,
+            removed_thumb_files: th_rm,
+            removed_preview_files: pv_rm,
+            removed_tmp_files: obj_tmp + th_tmp + pv_tmp,
+            freed_bytes: obj_bytes
+                .saturating_add(th_bytes)
+                .saturating_add(pv_bytes),
+        })
+    }
+
+    /// Verify CAS object existence, file sizes, and optionally full SHA-256 content hashes.
+    pub fn verify_vault(&self, full_hash: bool) -> Result<VaultVerifyReport> {
+        let blobs = self.db.list_stored_blobs_for_verify()?;
+        let mut missing_files = Vec::new();
+        let mut size_mismatches = Vec::new();
+        let mut hash_mismatches = Vec::new();
+
+        for (sha, expected_size) in &blobs {
+            let p = blob_path(&self.vault_root, sha);
+            match std::fs::metadata(&p) {
+                Err(_) => missing_files.push(sha.clone()),
+                Ok(meta) => {
+                    if meta.len() != *expected_size {
+                        size_mismatches.push(format!(
+                            "{} (expected {} B, actual {} B)",
+                            &sha[..sha.len().min(12)],
+                            expected_size,
+                            meta.len()
+                        ));
+                    } else if full_hash {
+                        match hash_file_sha256(&p) {
+                            Ok(actual) if actual == *sha => {}
+                            Ok(actual) => hash_mismatches.push(format!(
+                                "{} != {}",
+                                &sha[..sha.len().min(12)],
+                                &actual[..actual.len().min(12)]
+                            )),
+                            Err(_) => missing_files.push(sha.clone()),
+                        }
+                    }
+                }
+            }
+        }
+
+        let ok = missing_files.is_empty() && size_mismatches.is_empty() && hash_mismatches.is_empty();
+        Ok(VaultVerifyReport {
+            checked_blobs: blobs.len(),
+            missing_files,
+            size_mismatches,
+            hash_mismatches,
+            ok,
+        })
     }
 }
 
@@ -909,5 +1223,297 @@ mod tests {
         assert_eq!(icon_entry.review_status, Some(ReviewStatus::Synced));
         assert_eq!(icon_entry.human_note, "确认可用");
         assert_eq!(icon_entry.consumer_note, "Assets/UI/icon.svg");
+    }
+
+    #[test]
+    fn phase1_flat_export_disambiguation_and_metadata_pull_integrity() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+        let export_dir = tempdir().unwrap();
+
+        // Two distinct folders with identical basename for flat export conflict test
+        write_test_png(&nas_dir.path().join("大厅/bg.png"), 64, 64, [255, 0, 0, 255]);
+        write_test_png(&nas_dir.path().join("商店/bg.png"), 64, 64, [0, 0, 255, 255]);
+        // Two metadata-only PSDs with identical bytes
+        std::fs::write(nas_dir.path().join("a.psd"), vec![7u8; 2048]).unwrap();
+        std::fs::write(nas_dir.path().join("b.psd"), vec![7u8; 2048]).unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        let proj = engine
+            .create_project("完整性测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap();
+
+        // 1. Flat export must disambiguate duplicate basenames instead of overwriting
+        let exp = engine
+            .export_files(
+                &proj.id,
+                "r1",
+                Some(&["大厅/bg.png".into(), "商店/bg.png".into()]),
+                export_dir.path(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(exp.exported.len(), 2);
+        assert_ne!(exp.exported[0].output_path, exp.exported[1].output_path);
+        assert!(std::path::Path::new(&exp.exported[0].output_path).exists());
+        assert!(std::path::Path::new(&exp.exported[1].output_path).exists());
+
+        // 2. Metadata-only fingerprints must be distinct across paths (no collision in blobs PK)
+        let entries = engine.get_revision_entries(&proj.id, "r1").unwrap();
+        let a_psd = entries.iter().find(|e| e.rel_path == "a.psd").unwrap();
+        let b_psd = entries.iter().find(|e| e.rel_path == "b.psd").unwrap();
+        assert_ne!(a_psd.sha256, b_psd.sha256);
+
+        // Attach a review to a.psd while it is metadata_only
+        engine
+            .update_review(&ReviewUpdateRequest {
+                project_id: proj.id.clone(),
+                rel_path: "a.psd".into(),
+                content_fingerprint: a_psd.sha256.clone(),
+                status: Some(ReviewStatus::Approved),
+                human_note: Some("源文件已确认".into()),
+                consumer_note: None,
+                actor: "human".into(),
+            })
+            .unwrap();
+
+        // 3. Pulling matching a.psd succeeds and migrates review state to real SHA-256
+        let real_sha = engine.pull_metadata_blob(&proj.id, "r1", "a.psd").unwrap();
+        assert_eq!(real_sha.len(), 64);
+        let refreshed = engine.get_revision_entries(&proj.id, "r1").unwrap();
+        let a_after = refreshed.iter().find(|e| e.rel_path == "a.psd").unwrap();
+        assert_eq!(a_after.sha256, real_sha);
+        assert_eq!(a_after.review_status, Some(ReviewStatus::Approved));
+        assert_eq!(a_after.human_note, "源文件已确认");
+
+        // 4. Modify b.psd on NAS -> pulling into historical r1 must fail without force=true
+        std::fs::write(nas_dir.path().join("b.psd"), vec![9u8; 4096]).unwrap();
+        let blocked = engine.pull_metadata_blob(&proj.id, "r1", "b.psd");
+        assert!(blocked.is_err());
+        let forced = engine.pull_metadata_blob_with_options(&proj.id, "r1", "b.psd", true);
+        assert!(forced.is_ok());
+    }
+
+    #[test]
+    fn phase2_gc_delete_revision_verify_and_lazy_raw_output() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+
+        write_test_png(&nas_dir.path().join("a.png"), 64, 64, [10, 20, 30, 255]);
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        let proj = engine
+            .create_project("GC测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        // r1 (auto baseline) + r2 (modified)
+        let r1 = engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap().unwrap();
+        write_test_png(&nas_dir.path().join("a.png"), 64, 64, [200, 100, 50, 255]);
+        let r2 = engine.ingest(&proj.id, "manual", "r2", &[], true, false).unwrap().unwrap();
+
+        // Verify healthy vault
+        let v1 = engine.verify_vault(true).unwrap();
+        assert!(v1.ok);
+        assert_eq!(v1.checked_blobs, 2);
+
+        // Baseline revision cannot be deleted directly
+        assert!(engine.delete_revision(&proj.id, &r1.id).is_err());
+
+        // Delete r2 -> r2's blob becomes orphaned
+        engine.delete_revision(&proj.id, &r2.id).unwrap();
+        let dry = engine.run_gc(true).unwrap();
+        assert_eq!(dry.removed_db_blobs, 1);
+        assert_eq!(dry.removed_object_files, 1);
+        assert!(dry.freed_bytes > 0);
+
+        let cleaned = engine.run_gc(false).unwrap();
+        assert_eq!(cleaned.removed_db_blobs, 1);
+        assert_eq!(cleaned.removed_object_files, 1);
+
+        let after = engine.run_gc(true).unwrap();
+        assert_eq!(after.removed_db_blobs, 0);
+        assert_eq!(after.removed_object_files, 0);
+        assert!(engine.verify_vault(true).unwrap().ok);
+
+        // Lazy raw_output retrieval
+        let rec = engine
+            .record_agent_review(
+                &proj.id,
+                "a.png",
+                "fp1",
+                "agy",
+                "test-model",
+                AgentVerdict::Approve,
+                AgentRiskLevel::Low,
+                "ok",
+                &[],
+                "",
+                "VERY_LONG_RAW_JSON_OUTPUT",
+                None,
+                100,
+            )
+            .unwrap();
+        assert!(rec.has_raw_output);
+        let raw = engine.get_agent_review_raw_output(rec.id).unwrap();
+        assert_eq!(raw, "VERY_LONG_RAW_JSON_OUTPUT");
+    }
+
+    #[test]
+    fn phase5_multi_format_assets_spine_lint_and_project_ai_config() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+
+        // 1. Write a real TGA image (non-web-native -> must decode & emit PNG preview)
+        let tga_img = image::RgbaImage::from_pixel(32, 32, image::Rgba([255, 128, 0, 255]));
+        tga_img
+            .save_with_format(nas_dir.path().join("fx_glow.tga"), image::ImageFormat::Tga)
+            .unwrap();
+
+        // 2. Write a minimal valid 44.1kHz mono 16-bit PCM WAV (4410 samples = 0.1s)
+        let mut wav = Vec::new();
+        let data_bytes: u32 = 4410 * 2;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // 1 ch
+        wav.extend_from_slice(&44100u32.to_le_bytes()); // 44100 Hz
+        wav.extend_from_slice(&(44100u32 * 2).to_le_bytes()); // byte rate
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        wav.resize(wav.len() + data_bytes as usize, 0);
+        std::fs::write(nas_dir.path().join("sfx_click.wav"), wav).unwrap();
+
+        // 3. Write a Spine .atlas referencing hero.png (intentionally missing in r1)
+        std::fs::create_dir_all(nas_dir.path().join("spine")).unwrap();
+        std::fs::write(
+            nas_dir.path().join("spine/hero.atlas"),
+            "\nhero.png\nsize: 512,512\nformat: RGBA8888\nfilter: Linear,Linear\n",
+        )
+        .unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        cfg.ai_custom_prompt = "本项目为二次元卡牌竖屏".into();
+        cfg.ai_shared_asset_globs = vec!["**/UI_Shared/**".into()];
+        let proj = engine
+            .create_project("多格式资产测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        // Verify project AI config merges cleanly on top of global config
+        let mut global_ai = AgentReviewConfig::default();
+        global_ai.custom_prompt = "全局规范".into();
+        let merged = global_ai.merged_with_project(&proj.config);
+        assert!(merged.custom_prompt.contains("全局规范"));
+        assert!(merged.custom_prompt.contains("二次元卡牌竖屏"));
+        assert_eq!(merged.shared_asset_globs, vec!["**/UI_Shared/**".to_string()]);
+
+        // Ingest r1
+        engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap();
+        let entries = engine.get_revision_entries(&proj.id, "r1").unwrap();
+
+        let tga = entries.iter().find(|e| e.rel_path == "fx_glow.tga").unwrap();
+        assert_eq!(tga.asset_kind, crate::models::AssetKind::Image);
+        assert_eq!(tga.meta.image.as_ref().unwrap().width, 32);
+        assert!(tga.preview_key.is_some());
+        assert!(existing_preview_path(vault_dir.path(), tga.preview_key.as_ref().unwrap()).is_some());
+
+        let audio = entries.iter().find(|e| e.rel_path == "sfx_click.wav").unwrap();
+        assert_eq!(audio.asset_kind, crate::models::AssetKind::Audio);
+        let am = audio.meta.audio.as_ref().unwrap();
+        assert_eq!(am.sample_rate, Some(44100));
+        assert_eq!(am.channels, Some(1));
+        assert!((am.duration_secs.unwrap() - 0.1).abs() < 0.01);
+
+        let atlas = entries.iter().find(|e| e.rel_path == "spine/hero.atlas").unwrap();
+        assert_eq!(atlas.asset_kind, crate::models::AssetKind::Spine);
+        assert!(atlas
+            .lint_warnings
+            .iter()
+            .any(|w| w.code == "SPINE_MISSING_TEXTURE"));
+
+        // Add spine/hero.png in r2 -> missing texture warning clears automatically
+        write_test_png(&nas_dir.path().join("spine/hero.png"), 64, 64, [20, 200, 120, 255]);
+        engine.ingest(&proj.id, "manual", "r2", &[], true, false).unwrap();
+        let entries_r2 = engine.get_revision_entries(&proj.id, "r2").unwrap();
+        let atlas_r2 = entries_r2
+            .iter()
+            .find(|e| e.rel_path == "spine/hero.atlas")
+            .unwrap();
+        assert!(!atlas_r2
+            .lint_warnings
+            .iter()
+            .any(|w| w.code == "SPINE_MISSING_TEXTURE"));
+    }
+
+    #[test]
+    fn phase6_scan_progress_cancellation_and_stability_settle() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+
+        write_test_png(&nas_dir.path().join("u1.png"), 32, 32, [255, 0, 0, 255]);
+        write_test_png(&nas_dir.path().join("u2.png"), 32, 32, [0, 255, 0, 255]);
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        // Keep stability window enabled (>0) to verify clock-skew-safe settle pass still accepts stable files
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 5;
+        let proj = engine
+            .create_project("扫描进度测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        // 1. Pre-cancelled scan must abort immediately
+        let cancel_flag = AtomicBool::new(true);
+        let cancelled_res =
+            engine.scan_preview_with_hooks(&proj.id, false, Some(&cancel_flag), None);
+        assert!(cancelled_res.is_err());
+
+        // 2. Non-cancelled scan emits progress events and accepts freshly written stable files after settle pass
+        let active_flag = AtomicBool::new(false);
+        let phases = std::sync::Mutex::new(Vec::<String>::new());
+        let on_prog = |ev: ScanProgressEvent| {
+            phases.lock().unwrap().push(ev.phase);
+        };
+        let preview = engine
+            .scan_preview_with_hooks(&proj.id, false, Some(&active_flag), Some(&on_prog))
+            .unwrap();
+        assert_eq!(preview.scanned_files, 2);
+        assert_eq!(preview.added, 2);
+        let seen = phases.lock().unwrap().clone();
+        assert!(seen.iter().any(|p| p == "walking"));
+        assert!(seen.iter().any(|p| p == "settling"));
+        assert!(seen.iter().any(|p| p == "hashing"));
+
+        // 3. Ingest with hooks emits storing & committing phases and succeeds
+        let ingest_phases = std::sync::Mutex::new(Vec::<String>::new());
+        let on_ingest = |ev: ScanProgressEvent| {
+            ingest_phases.lock().unwrap().push(ev.phase);
+        };
+        let rev = engine
+            .ingest_with_hooks(
+                &proj.id,
+                "manual",
+                "r1",
+                &[],
+                false,
+                false,
+                Some(&active_flag),
+                Some(&on_ingest),
+            )
+            .unwrap();
+        assert!(rev.is_some());
+        let iph = ingest_phases.lock().unwrap().clone();
+        assert!(iph.iter().any(|p| p == "storing"));
+        assert!(iph.iter().any(|p| p == "committing"));
     }
 }

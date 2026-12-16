@@ -1,27 +1,34 @@
-import React, { useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot,
   CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Copy,
   Database,
   Download,
   DownloadCloud,
+  FastForward,
   FileImage,
   FileQuestion,
+  Folder,
   FolderOpen,
   FolderTree,
   Grid2X2,
   List,
   Loader2,
   MessageSquareText,
+  Pin,
   RotateCcw,
   Search,
   ShieldAlert,
   Sparkles,
   Square,
+  Terminal,
+  Undo2,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -29,20 +36,8 @@ import { api, formatBytes, pickDirectory, thumbUrl } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
 import type { ChangeType, DiffItem, ReviewStatus } from "../types";
 import { buildFullNasPath, openContextMenu } from "./ContextMenu";
-
-const CHANGE_BADGE: Record<ChangeType, { label: string; cls: string }> = {
-  added: { label: "新增", cls: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30" },
-  modified: { label: "修改", cls: "bg-amber-500/15 text-amber-400 border-amber-500/30" },
-  renamed: { label: "移动", cls: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30" },
-  deleted: { label: "删除", cls: "bg-rose-500/15 text-rose-400 border-rose-500/30" },
-};
-
-const STATUS_BADGE: Record<ReviewStatus, { label: string; cls: string }> = {
-  pending: { label: "待审核", cls: "bg-zinc-500/15 text-zinc-300 border-zinc-500/30" },
-  approved: { label: "已放行", cls: "bg-sky-500/15 text-sky-300 border-sky-500/30" },
-  synced: { label: "已同步", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
-  ignored: { label: "已忽略", cls: "bg-zinc-700/30 text-zinc-400 border-zinc-600/30" },
-};
+import { filterDiffItems } from "./diffFilterUtils";
+import { CHANGE_TYPE_TOKENS, REVIEW_STATUS_TOKENS } from "./statusTokens";
 
 export const ChangeListPane: React.FC = () => {
   const {
@@ -61,14 +56,22 @@ export const ChangeListPane: React.FC = () => {
     viewMode,
     gridScale,
     globalConfig,
+    cliInfo,
     agentBatchState,
     agentLastBatchSummary,
+    autoAdvanceOnReview,
+    reviewUndoStack,
     setFilters,
     setSelectedDiffPath,
     toggleCheckedPath,
     setCheckedPaths,
     updateItemReview,
     batchUpdateStatus,
+    adoptAiSuggestions,
+    setAutoAdvanceOnReview,
+    undoLastReview,
+    setBaseline,
+    askConfirm,
     runAgentReviewSingle,
     runAgentReviewBatch,
     cancelAgentBatch,
@@ -81,21 +84,85 @@ export const ChangeListPane: React.FC = () => {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
+  // Resizable pane width persisted in localStorage
+  const [paneWidth, setPaneWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("artvault_diff_list_width"));
+      if (Number.isFinite(saved) && saved >= 320 && saved <= 620) return saved;
+    } catch {
+      // ignore
+    }
+    return 430;
+  });
+  const [resizingWidth, setResizingWidth] = useState(false);
+
+  const startResizeWidth = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = paneWidth;
+    let latestW = startW;
+    setResizingWidth(true);
+    const onMove = (ev: MouseEvent) => {
+      latestW = Math.max(320, Math.min(620, startW + (ev.clientX - startX)));
+      setPaneWidth(latestW);
+    };
+    const onUp = () => {
+      setResizingWidth(false);
+      try {
+        localStorage.setItem("artvault_diff_list_width", String(latestW));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  // Flat virtualized list vs Directory-grouped view
+  const [groupByDir, setGroupByDir] = useState(false);
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const [listViewportH, setListViewportH] = useState(600);
+  const [listScrollTop, setListScrollTop] = useState(0);
+  const scrollRafRef = useRef<number | null>(null);
+  const DIFF_ROW_STRIDE = 72;
+
+  useEffect(() => {
+    const el = listScrollRef.current;
+    if (!el) return;
+    const sync = () => setListViewportH(el.clientHeight || 600);
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const handleListScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const top = e.currentTarget.scrollTop;
+    if (scrollRafRef.current != null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      setListScrollTop(top);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current != null) window.cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
+
   const filteredItems = useMemo(() => {
     if (!diffResult) return [];
-    const q = searchQuery.trim().toLowerCase();
-    return diffResult.items.filter((item) => {
-      if (filterChangeType !== "all" && item.change_type !== filterChangeType) return false;
-      if (filterReviewStatus !== "all" && item.review_status !== filterReviewStatus) return false;
-      if (onlyDimChanged && !item.dimension_changed) return false;
-      if (onlyLint && item.lint_warnings.length === 0) return false;
-      if (onlyMetadataOnly && item.new_storage_state !== "metadata_only") return false;
-      if (q) {
-        const hay =
-          `${item.rel_path} ${item.old_path ?? ""} ${item.human_note} ${item.consumer_note}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+    return filterDiffItems(diffResult.items, {
+      searchQuery,
+      filterChangeType,
+      filterReviewStatus,
+      onlyDimChanged,
+      onlyLint,
+      onlyMetadataOnly,
     });
   }, [
     diffResult,
@@ -114,6 +181,86 @@ export const ChangeListPane: React.FC = () => {
 
   const allVisibleChecked =
     filteredItems.length > 0 && checkedItems.length === filteredItems.length;
+
+  // Compute adoptable AI suggestions (low-risk approve or ignore on still-pending items)
+  const adoptableAiTargets = useMemo(() => {
+    const out: { item: DiffItem; status: ReviewStatus; note?: string }[] = [];
+    for (const item of filteredItems) {
+      if (item.review_status !== "pending" || !item.agent_review) continue;
+      if (item.agent_review.verdict === "approve" && item.agent_review.risk === "low") {
+        out.push({
+          item,
+          status: "approved",
+          note: item.agent_review.suggested_note || undefined,
+        });
+      } else if (item.agent_review.verdict === "ignore") {
+        out.push({
+          item,
+          status: "ignored",
+          note: item.agent_review.suggested_note || undefined,
+        });
+      }
+    }
+    return out;
+  }, [filteredItems]);
+
+  const groupedByDir = useMemo(() => {
+    const map = new Map<string, DiffItem[]>();
+    for (const it of filteredItems) {
+      const idx = it.rel_path.lastIndexOf("/");
+      const dir = idx > 0 ? it.rel_path.slice(0, idx) : "(根目录)";
+      const arr = map.get(dir);
+      if (arr) arr.push(it);
+      else map.set(dir, [it]);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-Hans-CN"));
+  }, [filteredItems]);
+
+  // Auto-scroll virtualized flat list when selectedDiffPath changes (e.g. J/K or auto-advance)
+  useEffect(() => {
+    if (viewMode !== "list" || groupByDir || !selectedDiffPath) return;
+    const sc = listScrollRef.current;
+    if (!sc) return;
+    const idx = filteredItems.findIndex((i) => i.rel_path === selectedDiffPath);
+    if (idx < 0) return;
+    const itemTop = 8 + idx * DIFF_ROW_STRIDE;
+    const itemBottom = itemTop + DIFF_ROW_STRIDE;
+    if (itemTop < sc.scrollTop) {
+      sc.scrollTo({ top: Math.max(0, itemTop - 8) });
+    } else if (itemBottom > sc.scrollTop + sc.clientHeight) {
+      sc.scrollTo({ top: itemBottom - sc.clientHeight + 8 });
+    }
+  }, [selectedDiffPath, filteredItems, viewMode, groupByDir]);
+
+  const startRow = Math.max(0, Math.floor(Math.max(0, listScrollTop - 8) / DIFF_ROW_STRIDE) - 5);
+  const endRow =
+    filteredItems.length > 0
+      ? Math.min(
+          filteredItems.length - 1,
+          Math.ceil((listScrollTop + listViewportH) / DIFF_ROW_STRIDE) + 5,
+        )
+      : -1;
+  const virtualFlatItems = useMemo(() => {
+    if (endRow < startRow) return [];
+    return filteredItems.slice(startRow, endRow + 1);
+  }, [filteredItems, startRow, endRow]);
+
+  const handleAdoptAllAi = async () => {
+    if (adoptableAiTargets.length === 0) return;
+    const approveCnt = adoptableAiTargets.filter((t) => t.status === "approved").length;
+    const ignoreCnt = adoptableAiTargets.filter((t) => t.status === "ignored").length;
+    const ok = await askConfirm({
+      title: "一键采纳 AI 低风险建议",
+      message:
+        `将为当前列表中的 ${adoptableAiTargets.length} 项待审资源应用 AI 审核建议：\n` +
+        (approveCnt > 0 ? `• 放行给 Agent（低风险 approve）：${approveCnt} 项\n` : "") +
+        (ignoreCnt > 0 ? `• 标记为忽略（ignore）：${ignoreCnt} 项\n` : "") +
+        `\n中/高风险或「需人工复核」的条目将保持待审。操作支持 Ctrl+Z 一键撤销，是否继续？`,
+      confirmText: `确认采纳 (${adoptableAiTargets.length})`,
+    });
+    if (!ok) return;
+    await adoptAiSuggestions(adoptableAiTargets);
+  };
 
   const handleBatchExport = async (targets: DiffItem[] = checkedItems) => {
     if (!activeProjectId || !diffResult || targets.length === 0) return;
@@ -411,7 +558,26 @@ export const ChangeListPane: React.FC = () => {
         : "grid-cols-2";
 
   return (
-    <section className="w-[410px] xl:w-[460px] shrink-0 bg-bg-base/60 border-r border-border-subtle flex flex-col min-w-0">
+    <section
+      style={{ width: paneWidth }}
+      className="relative shrink-0 bg-bg-base/60 border-r border-border-subtle flex flex-col min-w-0"
+    >
+      {/* Drag Splitter on right edge */}
+      <div
+        onMouseDown={startResizeWidth}
+        onDoubleClick={() => {
+          setPaneWidth(430);
+          try {
+            localStorage.setItem("artvault_diff_list_width", "430");
+          } catch {
+            // ignore
+          }
+        }}
+        title="拖拽调整列表宽度（双击重置为默认）"
+        className={`absolute top-0 right-0 bottom-0 w-1.5 -mr-[3px] z-20 cursor-col-resize transition-colors ${
+          resizingWidth ? "bg-indigo-500/70" : "hover:bg-indigo-500/45"
+        }`}
+      />
       {/* Summary & Search Bar */}
       <div className="p-2.5 border-b border-border-subtle space-y-2 bg-bg-surface/60">
         <div className="flex items-center gap-2">
@@ -426,15 +592,32 @@ export const ChangeListPane: React.FC = () => {
           </div>
           <div className="flex items-center bg-bg-base border border-border-subtle rounded-lg p-0.5">
             <button
-              onClick={() => setFilters({ viewMode: "list" })}
-              title="列表视图"
+              onClick={() => {
+                setFilters({ viewMode: "list" });
+                setGroupByDir(false);
+              }}
+              title="平铺列表视图（虚拟化）"
               className={`p-1 rounded-md transition cursor-pointer ${
-                viewMode === "list"
+                viewMode === "list" && !groupByDir
                   ? "bg-bg-elevated text-text-primary shadow-sm"
                   : "text-text-muted hover:text-text-primary"
               }`}
             >
               <List className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => {
+                setFilters({ viewMode: "list" });
+                setGroupByDir(true);
+              }}
+              title="按目录分组折叠视图"
+              className={`p-1 rounded-md transition cursor-pointer ${
+                viewMode === "list" && groupByDir
+                  ? "bg-bg-elevated text-text-primary shadow-sm"
+                  : "text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <FolderTree className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => setFilters({ viewMode: "grid" })}
@@ -531,22 +714,119 @@ export const ChangeListPane: React.FC = () => {
         </div>
       </div>
 
+      {/* Agent Delivery Funnel Strip */}
+      {activeProject && diffResult.stats.total > 0 && (() => {
+        const rp = diffResult.stats.review_progress;
+        const approvedItems = diffResult.items.filter((i) => i.review_status === "approved");
+        const allDigested =
+          rp.pending === 0 &&
+          rp.approved === 0 &&
+          activeProject.baseline_revision_id !== activeProject.latest_revision_id;
+        if (rp.approved === 0 && !allDigested) return null;
+        return (
+          <div
+            className={`px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+              allDigested
+                ? "border-emerald-500/35 bg-emerald-500/10"
+                : "border-sky-500/30 bg-sky-500/8"
+            }`}
+          >
+            {allDigested ? (
+              <>
+                <span className="text-emerald-300 font-medium">
+                  🎉 本轮变更已全部消化（已同步 {rp.synced} · 忽略 {rp.ignored}）
+                </span>
+                <button
+                  onClick={async () => {
+                    const ok = await askConfirm({
+                      title: "推进 UI 基线至最新版本",
+                      message: `当前所有差异项均已同步或忽略。是否将「${activeProject.name}」的 UI 基线 📌 推进至最新快照？推进后基线对比列表将清零，专注下一轮美术交付。`,
+                      confirmText: "推进基线 📌",
+                    });
+                    if (ok) await setBaseline("latest");
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-medium cursor-pointer shrink-0"
+                >
+                  <Pin className="w-3 h-3" />
+                  推进基线至最新
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="text-sky-200 truncate">
+                  交付漏斗：待审 <strong>{rp.pending}</strong> →{" "}
+                  <strong className="text-sky-300">待同步 {rp.approved}</strong> → 已同步{" "}
+                  <strong>{rp.synced}</strong>
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => {
+                      const bin = cliInfo?.cli_exists ? `"${cliInfo.cli_path}"` : "artvault-cli";
+                      const cmd = `${bin} diff --project "${activeProject.name}" --from baseline --to latest --status approved --json`;
+                      navigator.clipboard.writeText(cmd);
+                      showToast("success", "已复制 Agent 待同步拉取指令，可直接粘贴给编程 Agent");
+                    }}
+                    title="复制可直接发给 Unity/编程 Agent 的 CLI 拉取指令"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-bg-elevated hover:bg-bg-hover border border-sky-500/35 text-sky-300 text-[10.5px] cursor-pointer"
+                  >
+                    <Terminal className="w-3 h-3" />
+                    复制 Agent 指令
+                  </button>
+                  <button
+                    onClick={() => handleBatchExport(approvedItems)}
+                    title={`一键导出全部 ${approvedItems.length} 项已放行文件`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-medium cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    导出已放行 ({approvedItems.length})
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Select-All Strip & Quick AI Review All Pending */}
       <div className="px-3 py-1.5 border-b border-border-subtle/70 flex items-center justify-between gap-2 text-[11px] text-text-muted">
-        <label className="flex items-center gap-2 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={allVisibleChecked}
-            onChange={(e) =>
-              setCheckedPaths(e.target.checked ? filteredItems.map((i) => i.rel_path) : [])
-            }
-            className="accent-indigo-500 rounded"
-          />
-          <span>
-            显示 {filteredItems.length} 项
-            {checkedItems.length > 0 ? ` · 已选 ${checkedItems.length}` : ""}
-          </span>
-        </label>
+        <div className="flex items-center gap-2 min-w-0">
+          <label className="flex items-center gap-1.5 cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={allVisibleChecked}
+              onChange={(e) =>
+                setCheckedPaths(e.target.checked ? filteredItems.map((i) => i.rel_path) : [])
+              }
+              className="accent-indigo-500 rounded"
+            />
+            <span>
+              {filteredItems.length} 项
+              {checkedItems.length > 0 ? ` · 选 ${checkedItems.length}` : ""}
+            </span>
+          </label>
+          <button
+            onClick={() => setAutoAdvanceOnReview(!autoAdvanceOnReview)}
+            title="按 A/S/I 或点击状态审核后，自动跳至下一条待审核项"
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] transition cursor-pointer shrink-0 ${
+              autoAdvanceOnReview
+                ? "bg-indigo-600/15 border-indigo-500/40 text-indigo-300"
+                : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+            }`}
+          >
+            <FastForward className="w-2.5 h-2.5" />
+            自动下一条
+          </button>
+          {reviewUndoStack.length > 0 && (
+            <button
+              onClick={() => undoLastReview()}
+              title={`撤销：${reviewUndoStack[reviewUndoStack.length - 1].label} (Ctrl+Z)`}
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[10px] text-text-secondary hover:text-text-primary cursor-pointer shrink-0"
+            >
+              <Undo2 className="w-2.5 h-2.5" />
+              撤销
+            </button>
+          )}
+        </div>
 
         {(() => {
           const pendingVisible = filteredItems.filter((i) => i.review_status === "pending");
@@ -556,14 +836,14 @@ export const ChangeListPane: React.FC = () => {
               <button
                 onClick={() => runAgentReviewBatch(pendingVisible)}
                 title={`使用 ${activeTool} 批量审核当前列表中的 ${pendingVisible.length} 个待审项`}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-300 text-[10.5px] font-medium cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-300 text-[10.5px] font-medium cursor-pointer shrink-0"
               >
                 <Bot className="w-3 h-3" />
                 Agent 审核待审 ({pendingVisible.length})
               </button>
             );
           }
-          return <span className="text-[10px]">快捷键: J/K · A 放行 · S 同步 · I 忽略</span>;
+          return <span className="text-[10px] truncate">J/K · A放行 · S同步 · I忽略</span>;
         })()}
       </div>
 
@@ -641,25 +921,123 @@ export const ChangeListPane: React.FC = () => {
         </div>
       )}
 
+      {/* One-Click Adopt Safe AI Suggestions Bar */}
+      {!agentBatchState && adoptableAiTargets.length > 0 && (
+        <div className="px-3 py-1.5 border-b border-sky-500/30 bg-sky-500/8 flex items-center justify-between gap-2 text-[11px]">
+          <span className="text-sky-200 truncate">
+            AI 已审完 <strong className="font-mono">{adoptableAiTargets.length}</strong> 项低风险建议可一键落库
+          </span>
+          <button
+            onClick={handleAdoptAllAi}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-medium cursor-pointer shrink-0"
+          >
+            <Zap className="w-3 h-3" />
+            一键采纳 ({adoptableAiTargets.length})
+          </button>
+        </div>
+      )}
+
       {/* Items Container */}
-      <div className="flex-1 overflow-y-auto p-2">
+      <div
+        ref={listScrollRef}
+        onScroll={handleListScroll}
+        className="flex-1 overflow-y-auto p-2"
+      >
         {filteredItems.length === 0 ? (
           <div className="text-center py-12 text-xs text-text-muted">
             当前筛选条件下无变更项。
           </div>
-        ) : viewMode === "list" ? (
-          <div className="space-y-1">
-            {filteredItems.map((item) => (
-              <DiffListRow
-                key={`${item.rel_path}:${item.content_fingerprint}`}
-                item={item}
-                selected={selectedDiffPath === item.rel_path}
-                checked={checkedPaths.includes(item.rel_path)}
-                onSelect={() => setSelectedDiffPath(item.rel_path)}
-                onToggleCheck={() => toggleCheckedPath(item.rel_path)}
-                onContextMenu={(e) => handleItemContextMenu(e, item)}
-              />
-            ))}
+        ) : viewMode === "list" && !groupByDir ? (
+          <div style={{ height: `${filteredItems.length * DIFF_ROW_STRIDE}px` }} className="relative">
+            <div
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                transform: `translateY(${startRow * DIFF_ROW_STRIDE}px)`,
+              }}
+              className="space-y-1.5"
+            >
+              {virtualFlatItems.map((item) => (
+                <div key={`${item.rel_path}:${item.content_fingerprint}`} style={{ height: `${DIFF_ROW_STRIDE - 6}px` }}>
+                  <DiffListRow
+                    item={item}
+                    selected={selectedDiffPath === item.rel_path}
+                    checked={checkedPaths.includes(item.rel_path)}
+                    disableAutoScroll
+                    onSelect={() => setSelectedDiffPath(item.rel_path)}
+                    onToggleCheck={() => toggleCheckedPath(item.rel_path)}
+                    onContextMenu={(e) => handleItemContextMenu(e, item)}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : viewMode === "list" && groupByDir ? (
+          <div className="space-y-2">
+            {groupedByDir.map(([dir, dirItems]) => {
+              const collapsed = collapsedDirs.has(dir);
+              const allDirChecked = dirItems.every((i) => checkedPaths.includes(i.rel_path));
+              return (
+                <div key={dir} className="space-y-1">
+                  <div className="sticky top-0 z-10 flex items-center gap-1.5 px-2 py-1 rounded-lg bg-bg-surface/95 backdrop-blur-xs border border-border-subtle text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={allDirChecked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          const next = new Set(checkedPaths);
+                          dirItems.forEach((i) => next.add(i.rel_path));
+                          setCheckedPaths(Array.from(next));
+                        } else {
+                          const rm = new Set(dirItems.map((i) => i.rel_path));
+                          setCheckedPaths(checkedPaths.filter((p) => !rm.has(p)));
+                        }
+                      }}
+                      className="accent-indigo-500 shrink-0"
+                    />
+                    <button
+                      onClick={() =>
+                        setCollapsedDirs((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(dir)) next.delete(dir);
+                          else next.add(dir);
+                          return next;
+                        })
+                      }
+                      className="flex-1 flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
+                    >
+                      {collapsed ? (
+                        <ChevronRight className="w-3 h-3 text-text-muted shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3 text-text-muted shrink-0" />
+                      )}
+                      <Folder className="w-3 h-3 text-amber-400/80 shrink-0" />
+                      <span className="font-mono text-text-primary truncate">{dir}</span>
+                      <span className="ml-auto text-[10px] font-mono text-text-muted shrink-0">
+                        {dirItems.length}
+                      </span>
+                    </button>
+                  </div>
+                  {!collapsed && (
+                    <div className="space-y-1 pl-2">
+                      {dirItems.map((item) => (
+                        <DiffListRow
+                          key={`${item.rel_path}:${item.content_fingerprint}`}
+                          item={item}
+                          selected={selectedDiffPath === item.rel_path}
+                          checked={checkedPaths.includes(item.rel_path)}
+                          onSelect={() => setSelectedDiffPath(item.rel_path)}
+                          onToggleCheck={() => toggleCheckedPath(item.rel_path)}
+                          onContextMenu={(e) => handleItemContextMenu(e, item)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className={`grid ${gridCols} gap-2`}>
@@ -727,12 +1105,20 @@ const DiffListRow: React.FC<{
   item: DiffItem;
   selected: boolean;
   checked: boolean;
+  disableAutoScroll?: boolean;
   onSelect: () => void;
   onToggleCheck: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
-}> = ({ item, selected, checked, onSelect, onToggleCheck, onContextMenu }) => {
-  const ct = CHANGE_BADGE[item.change_type];
-  const st = STATUS_BADGE[item.review_status];
+}> = ({ item, selected, checked, disableAutoScroll = false, onSelect, onToggleCheck, onContextMenu }) => {
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (selected && !disableAutoScroll) {
+      rowRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [selected, disableAutoScroll]);
+
+  const ct = CHANGE_TYPE_TOKENS[item.change_type];
+  const st = REVIEW_STATUS_TOKENS[item.review_status];
   const thumbKey = item.new_thumb_key ?? item.old_thumb_key;
   const parts = item.rel_path.split("/");
   const fileName = parts.pop() || item.rel_path;
@@ -742,6 +1128,7 @@ const DiffListRow: React.FC<{
 
   return (
     <div
+      ref={rowRef}
       onClick={onSelect}
       onContextMenu={onContextMenu}
       className={`group flex items-center gap-2.5 p-2 rounded-xl border transition cursor-pointer ${
@@ -778,7 +1165,7 @@ const DiffListRow: React.FC<{
       {/* Info */}
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5">
-          <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border shrink-0 ${ct.cls}`}>
+          <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border shrink-0 ${ct.badgeClass}`}>
             {ct.label}
           </span>
           <span className="text-xs font-medium text-text-primary truncate" title={item.rel_path}>
@@ -802,7 +1189,7 @@ const DiffListRow: React.FC<{
         </div>
 
         <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-          <span className={`px-1.5 py-0.2 rounded-full text-[9.5px] font-medium border ${st.cls}`}>
+          <span className={`px-1.5 py-0.2 rounded-full text-[9.5px] font-medium border ${st.badgeClass}`}>
             {st.label}
           </span>
 
@@ -878,14 +1265,22 @@ const DiffGridCard: React.FC<{
   onToggleCheck: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
 }> = ({ item, selected, checked, onSelect, onToggleCheck, onContextMenu }) => {
-  const ct = CHANGE_BADGE[item.change_type];
-  const st = STATUS_BADGE[item.review_status];
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (selected) {
+      cardRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [selected]);
+
+  const ct = CHANGE_TYPE_TOKENS[item.change_type];
+  const st = REVIEW_STATUS_TOKENS[item.review_status];
   const thumbKey = item.new_thumb_key ?? item.old_thumb_key;
   const fileName = item.rel_path.split("/").pop() || item.rel_path;
   const newImg = item.new_meta?.image;
 
   return (
     <div
+      ref={cardRef}
       onClick={onSelect}
       onContextMenu={onContextMenu}
       className={`rounded-xl border overflow-hidden transition cursor-pointer flex flex-col ${
@@ -902,7 +1297,7 @@ const DiffGridCard: React.FC<{
           onChange={onToggleCheck}
           className="absolute top-2 left-2 accent-indigo-500 z-10"
         />
-        <span className={`absolute top-2 right-2 px-1.5 py-0.5 rounded text-[9.5px] font-semibold border ${ct.cls}`}>
+        <span className={`absolute top-2 right-2 px-1.5 py-0.5 rounded text-[9.5px] font-semibold border ${ct.badgeClass}`}>
           {ct.label}
         </span>
         {item.dimension_changed && (
@@ -934,7 +1329,7 @@ const DiffGridCard: React.FC<{
           {fileName}
         </div>
         <div className="flex items-center justify-between gap-1">
-          <span className={`px-1.5 py-0.2 rounded-full text-[9.5px] border ${st.cls}`}>
+          <span className={`px-1.5 py-0.2 rounded-full text-[9.5px] border ${st.badgeClass}`}>
             {st.label}
           </span>
           <span className="text-[10px] font-mono text-text-muted">

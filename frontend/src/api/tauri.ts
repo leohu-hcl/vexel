@@ -17,6 +17,7 @@ import type {
   DirectoryReviewRequest,
   DirectoryReviewRunResult,
   ExportResult,
+  GcReport,
   GlobalConfig,
   PixelDiffSummary,
   Project,
@@ -30,6 +31,7 @@ import type {
   ScanPreviewResult,
   SourceCheckResult,
   StorageStats,
+  VaultVerifyReport,
 } from "../types";
 
 const PROTOCOL_BASE = navigator.userAgent.includes("Windows")
@@ -129,6 +131,8 @@ export const api = {
     invoke<Project>("set_baseline", { projectId, revisionSelector }),
 
   listRevisions: (projectId: string) => invoke<Revision[]>("list_revisions", { projectId }),
+  deleteRevision: (projectId: string, revisionSelector: string) =>
+    invoke<void>("delete_revision", { projectId, revisionSelector }),
   updateRevisionMeta: (revisionId: string, note: string, tags: string[]) =>
     invoke<void>("update_revision_meta", { revisionId, note, tags }),
   getRevisionEntries: (projectId: string, revisionSelector: string) =>
@@ -138,6 +142,7 @@ export const api = {
 
   scanPreview: (projectId: string, forceStrict = false) =>
     invoke<ScanPreviewResult>("scan_preview", { projectId, forceStrict }),
+  cancelScanOperation: () => invoke<void>("cancel_scan_operation"),
   ingestSnapshot: (
     projectId: string,
     note: string,
@@ -152,8 +157,13 @@ export const api = {
       forceStrict,
       allowEmpty,
     }),
-  pullMetadataBlob: (projectId: string, revisionSelector: string, relPath: string) =>
-    invoke<string>("pull_metadata_blob", { projectId, revisionSelector, relPath }),
+  pullMetadataBlob: (
+    projectId: string,
+    revisionSelector: string,
+    relPath: string,
+    force = false,
+  ) =>
+    invoke<string>("pull_metadata_blob", { projectId, revisionSelector, relPath, force }),
   refreshPsdPreviews: (projectId: string, revisionSelector: string, forceRegenerate = false) =>
     invoke<PsdRefreshResult>("refresh_psd_previews", {
       projectId,
@@ -193,6 +203,8 @@ export const api = {
     invoke<ReviewStateRecord[]>("batch_update_review", { requests }),
   listAuditLogs: (projectId: string, limit = 200) =>
     invoke<AuditLogEntry[]>("list_audit_logs", { projectId, limit }),
+  getAgentReviewRawOutput: (reviewId: number) =>
+    invoke<string>("get_agent_review_raw_output", { reviewId }),
 
   exportFiles: (
     projectId: string,
@@ -223,6 +235,8 @@ export const api = {
       outputPath: outputPath ?? null,
     }),
   getStorageStats: () => invoke<StorageStats>("get_storage_stats"),
+  runGc: (dryRun: boolean) => invoke<GcReport>("run_gc", { dryRun }),
+  verifyVault: (fullHash = false) => invoke<VaultVerifyReport>("verify_vault", { fullHash }),
   getDefaultAgentBasePrompt: () => invoke<string>("get_default_agent_base_prompt"),
   detectAgentTools: () => invoke<AgentToolStatus[]>("detect_agent_tools"),
   fetchAgentModels: (tool: AgentToolKind, customPath?: string | null) =>

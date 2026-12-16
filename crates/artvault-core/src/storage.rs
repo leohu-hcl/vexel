@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -150,6 +151,28 @@ pub fn preview_path(vault_root: &Path, sha256_or_key: &str) -> PathBuf {
         .join(format!("{}.png", key))
 }
 
+pub fn preview_path_jpg(vault_root: &Path, sha256_or_key: &str) -> PathBuf {
+    let key = blob_cache_key(sha256_or_key);
+    let bucket = &key[0..2];
+    vault_root
+        .join("previews")
+        .join(bucket)
+        .join(format!("{}.jpg", key))
+}
+
+/// Locate an existing rendered preview on disk, preferring `.jpg` (compact opaque previews) or `.png`.
+pub fn existing_preview_path(vault_root: &Path, sha256_or_key: &str) -> Option<PathBuf> {
+    let jpg = preview_path_jpg(vault_root, sha256_or_key);
+    if jpg.is_file() {
+        return Some(jpg);
+    }
+    let png = preview_path(vault_root, sha256_or_key);
+    if png.is_file() {
+        return Some(png);
+    }
+    None
+}
+
 pub fn hash_file_sha256(path: &Path) -> Result<String> {
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
@@ -220,4 +243,59 @@ pub fn dir_size_bytes(dir: &Path) -> u64 {
         .filter(|m| m.is_file())
         .map(|m| m.len())
         .sum()
+}
+
+/// Sweep orphaned files and leftover `.tmp` files under a sharded directory (`objects/`, `thumbs/`, `previews/`).
+/// Returns `(removed_orphans, removed_tmps, freed_bytes)`.
+pub fn sweep_orphaned_files(
+    dir: &Path,
+    valid_keys: &HashSet<String>,
+    strip_extension: bool,
+    dry_run: bool,
+) -> Result<(usize, usize, u64)> {
+    if !dir.exists() {
+        return Ok((0, 0, 0));
+    }
+    let mut removed_orphans = 0usize;
+    let mut removed_tmps = 0usize;
+    let mut freed_bytes = 0u64;
+
+    for entry in walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let fname = match path.file_name().and_then(|s| s.to_str()) {
+            Some(f) => f,
+            None => continue,
+        };
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+
+        if fname.ends_with(".tmp") {
+            removed_tmps += 1;
+            freed_bytes = freed_bytes.saturating_add(size);
+            if !dry_run {
+                let _ = fs::remove_file(path);
+            }
+            continue;
+        }
+
+        let key = if strip_extension {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(fname)
+        } else {
+            fname
+        };
+
+        if !valid_keys.contains(key) {
+            removed_orphans += 1;
+            freed_bytes = freed_bytes.saturating_add(size);
+            if !dry_run {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    Ok((removed_orphans, removed_tmps, freed_bytes))
 }

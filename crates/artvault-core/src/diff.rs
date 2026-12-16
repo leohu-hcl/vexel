@@ -63,10 +63,13 @@ pub fn compute_raw_diff(
         }
     }
 
-    // Group deleted candidates by content hash for rename/move detection
+    // Group deleted candidates by true content hash for rename/move detection
+    // (exclude synthetic `meta:...` fingerprints which do not represent file content hashes)
     let mut del_by_hash: HashMap<&str, Vec<&RevisionEntry>> = HashMap::new();
     for d in &deleted_candidates {
-        del_by_hash.entry(d.sha256.as_str()).or_default().push(*d);
+        if !d.sha256.starts_with("meta:") {
+            del_by_hash.entry(d.sha256.as_str()).or_default().push(*d);
+        }
     }
 
     // Sort candidates deterministically for reproducible matching
@@ -78,31 +81,33 @@ pub fn compute_raw_diff(
     let mut matched_deleted_paths: HashMap<String, bool> = HashMap::new();
 
     for add in added_candidates {
-        if let Some(dels) = del_by_hash.get_mut(add.sha256.as_str()) {
-            // Find best unmatched deleted entry: prefer same file basename, then longest shared prefix
-            let add_name = file_basename(&add.rel_path);
-            let best_idx = dels
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| !matched_deleted_paths.contains_key(&d.rel_path))
-                .max_by_key(|(_, d)| {
-                    let same_name = if file_basename(&d.rel_path) == add_name { 1000 } else { 0 };
-                    let shared = common_prefix_len(&d.rel_path, &add.rel_path);
-                    same_name + shared
-                })
-                .map(|(i, _)| i);
+        if !add.sha256.starts_with("meta:") {
+            if let Some(dels) = del_by_hash.get_mut(add.sha256.as_str()) {
+                // Find best unmatched deleted entry: prefer same file basename, then longest shared prefix
+                let add_name = file_basename(&add.rel_path);
+                let best_idx = dels
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| !matched_deleted_paths.contains_key(&d.rel_path))
+                    .max_by_key(|(_, d)| {
+                        let same_name = if file_basename(&d.rel_path) == add_name { 1000 } else { 0 };
+                        let shared = common_prefix_len(&d.rel_path, &add.rel_path);
+                        same_name + shared
+                    })
+                    .map(|(i, _)| i);
 
-            if let Some(idx) = best_idx {
-                let old_e = dels[idx];
-                matched_deleted_paths.insert(old_e.rel_path.clone(), true);
-                pairs.push(RawDiffPair {
-                    rel_path: add.rel_path.clone(),
-                    old_path: Some(old_e.rel_path.clone()),
-                    change_type: ChangeType::Renamed,
-                    old_entry: Some(old_e.clone()),
-                    new_entry: Some(add.clone()),
-                });
-                continue;
+                if let Some(idx) = best_idx {
+                    let old_e = dels[idx];
+                    matched_deleted_paths.insert(old_e.rel_path.clone(), true);
+                    pairs.push(RawDiffPair {
+                        rel_path: add.rel_path.clone(),
+                        old_path: Some(old_e.rel_path.clone()),
+                        change_type: ChangeType::Renamed,
+                        old_entry: Some(old_e.clone()),
+                        new_entry: Some(add.clone()),
+                    });
+                    continue;
+                }
             }
         }
 

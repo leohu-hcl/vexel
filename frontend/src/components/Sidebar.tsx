@@ -12,9 +12,12 @@ import {
   FolderTree,
   GitCompareArrows,
   History,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   ShieldAlert,
   Terminal,
+  Trash2,
   User,
   X,
 } from "lucide-react";
@@ -37,12 +40,32 @@ export const Sidebar: React.FC = () => {
     setBaseline,
     setReportModalOpen,
     refreshActiveProject,
+    askConfirm,
     showToast,
   } = useVaultStore();
 
   const [editingRevId, setEditingRevId] = useState<string | null>(null);
   const [editNote, setEditNote] = useState("");
   const [editTags, setEditTags] = useState("");
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("artvault_sidebar_collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("artvault_sidebar_collapsed", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const lintCount = revisionEntries.filter((e) => e.lint_warnings.length > 0).length;
   const pendingDiffCount = diffResult?.stats.review_progress.pending ?? 0;
@@ -178,6 +201,30 @@ export const Sidebar: React.FC = () => {
           },
         ],
       },
+      { type: "separator" },
+      {
+        label: rev.is_baseline ? "删除此快照（基线版本不可删除）" : `删除快照 ${revLabel}...`,
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        disabled: rev.is_baseline,
+        onClick: async () => {
+          if (!activeProjectId) return;
+          const ok = await askConfirm({
+            title: `删除快照 ${revLabel}`,
+            message: `确定删除快照 ${revLabel}？删除后可在「全局设置 → 存储与外观」执行 GC 回收孤立磁盘文件。此操作不可恢复。`,
+            confirmText: "确认删除",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            await api.deleteRevision(activeProjectId, rev.id);
+            showToast("success", `已删除快照 ${revLabel}`);
+            await refreshActiveProject();
+          } catch (err) {
+            showToast("error", `删除快照失败: ${String(err)}`);
+          }
+        },
+      },
     ]);
   };
 
@@ -217,6 +264,67 @@ export const Sidebar: React.FC = () => {
       </span>
     );
   };
+
+  if (collapsed) {
+    const latestRev = revisions[0] ?? null;
+    return (
+      <aside className="w-[52px] shrink-0 bg-bg-surface border-r border-border-subtle flex flex-col items-center py-2 gap-1.5 select-none">
+        <button
+          onClick={toggleCollapsed}
+          title="展开侧边栏与版本时间轴"
+          className="w-9 h-8 rounded-lg flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-bg-hover transition cursor-pointer mb-1"
+        >
+          <PanelLeftOpen className="w-4 h-4" />
+        </button>
+
+        <div className="w-7 h-px bg-border-subtle mb-1" />
+
+        {navItems.map((item) => {
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setActiveTab(item.id)}
+              title={
+                item.badge !== undefined ? `${item.label} (${item.badge})` : item.label
+              }
+              className={`relative w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer ${
+                active
+                  ? "bg-indigo-600/18 text-indigo-400 border border-indigo-500/35 shadow-sm"
+                  : "text-text-secondary hover:bg-bg-hover hover:text-text-primary border border-transparent"
+              }`}
+            >
+              {item.icon}
+              {item.badge !== undefined && (
+                <span
+                  className={`absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold flex items-center justify-center ${
+                    item.id === "lint"
+                      ? "bg-amber-500 text-slate-950"
+                      : "bg-indigo-600 text-white"
+                  }`}
+                >
+                  {item.badge > 99 ? "99+" : item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+
+        <div className="mt-auto flex flex-col items-center gap-1.5 pb-1">
+          {latestRev && (
+            <button
+              onClick={toggleCollapsed}
+              title={`展开版本时间轴（共 ${revisions.length} 个快照，最新 ${formatRevSeq(latestRev.seq_no)}）`}
+              className="w-9 py-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle flex flex-col items-center gap-0.5 text-[9.5px] font-mono text-text-secondary hover:text-text-primary transition cursor-pointer"
+            >
+              <Clock className="w-3 h-3 text-indigo-400" />
+              <span>{formatRevSeq(latestRev.seq_no)}</span>
+            </button>
+          )}
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <aside className="w-64 shrink-0 bg-bg-surface border-r border-border-subtle flex flex-col select-none">
@@ -260,7 +368,16 @@ export const Sidebar: React.FC = () => {
           <Clock className="w-3.5 h-3.5" />
           版本时间轴 ({revisions.length})
         </span>
-        <span className="text-[10px]">点击查看单版变动</span>
+        <div className="flex items-center gap-1">
+          <span className="text-[10px]">单版变动</span>
+          <button
+            onClick={toggleCollapsed}
+            title="折叠侧边栏以释放更多检视画布空间"
+            className="p-1 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary transition cursor-pointer"
+          >
+            <PanelLeftClose className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Revision List */}

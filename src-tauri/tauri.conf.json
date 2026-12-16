@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' http://artvault.localhost artvault:; img-src 'self' http://artvault.localhost artvault: data: blob:; media-src 'self' http://artvault.localhost artvault: blob:; font-src 'self' http://artvault.localhost artvault: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://artvault.localhost artvault: data: blob:"
     }
   },
   "bundle": {

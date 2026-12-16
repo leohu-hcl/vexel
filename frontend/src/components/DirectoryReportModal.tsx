@@ -78,6 +78,15 @@ export const DirectoryReportModal: React.FC = () => {
     };
   }, [activeProjectId, directoryReportModalDir, directoryReviews]);
 
+  useEffect(() => {
+    if (directoryReportModalDir === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeDirectoryReportModal();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [directoryReportModalDir, closeDirectoryReportModal]);
+
   if (directoryReportModalDir === null) return null;
 
   const activeRec =

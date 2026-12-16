@@ -111,6 +111,15 @@ export const DirectoryReviewModal: React.FC = () => {
     globalConfig?.agent_review?.batch_chunk_size,
   ]);
 
+  useEffect(() => {
+    if (!directoryReviewModalTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeDirectoryReviewModal();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [directoryReviewModalTarget, closeDirectoryReviewModal]);
+
   if (!directoryReviewModalTarget) return null;
 
   const activeTool = globalConfig?.agent_review?.active_tool ?? "agy";

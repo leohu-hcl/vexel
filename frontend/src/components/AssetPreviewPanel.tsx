@@ -12,18 +12,23 @@ import {
   Database,
   Download,
   DownloadCloud,
+  Eye,
   FileCode2,
   FileQuestion,
   FolderOpen,
+  Grid3X3,
   History,
   Layers,
   Loader2,
   Maximize2,
   Minimize2,
+  Music,
+  Pipette,
   RotateCcw,
   ShieldAlert,
   Sparkles,
   Type,
+  Video,
   X,
   XCircle,
   ZoomIn,
@@ -48,20 +53,41 @@ import { buildFullNasPath, copyImageUrlToClipboard, openContextMenu } from "./Co
 import {
   type CanvasBgMode,
   getFileName,
+  isAudioAsset,
   isFontAsset,
   isPsdAsset,
   isTextPreviewable,
+  isVideoAsset,
   reviewStatusBadge,
 } from "./assetBrowserUtils";
 import {
   type AlphaBounds,
+  computeFittedSliceBox,
   loadBoolPref,
+  type NineSliceGuides,
+  type NineSliceSymmetry,
+  type PixelSample,
   saveBoolPref,
   SLICE_PREF_KEYS,
   SliceCanvasBox,
   SliceMetricsHud,
   useMeasuredStage,
+  zoomAroundCursor,
 } from "./SliceInspectFrame";
+import {
+  autoDetectNineSlice,
+  clampNineSlice,
+  defaultNineSliceForSize,
+  formatUnityNineSliceCopy,
+  formatUnityNineSliceTag,
+  loadSavedNineSlice,
+  mergeNineSliceIntoNote,
+  NineSliceControlBar,
+  NineSliceStretchPreview,
+  parseNineSliceFromNote,
+  saveNineSlicePreset,
+} from "./NineSliceTools";
+import { REVIEW_STATUS_TOKENS } from "./statusTokens";
 
 interface AssetPreviewPanelProps {
   entry: RevisionEntry | null;
@@ -328,6 +354,35 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
     loadBoolPref(SLICE_PREF_KEYS.crosshair, false),
   );
   const [sliceBounds, setSliceBounds] = useState<AlphaBounds | null>(null);
+  const [alphaInspectMode, setAlphaInspectMode] = useState(false);
+  const [eyedropperOn, setEyedropperOn] = useState(false);
+  const [pixelSample, setPixelSample] = useState<PixelSample | null>(null);
+  const [nineSliceOpen, setNineSliceOpen] = useState(false);
+  const [nineSliceSymmetry, setNineSliceSymmetry] = useState<NineSliceSymmetry>("hv");
+  const [nineSlicePreviewOpen, setNineSlicePreviewOpen] = useState(false);
+  const [loadedImgEl, setLoadedImgEl] = useState<HTMLImageElement | null>(null);
+  const [nineSlice, setNineSlice] = useState<NineSliceGuides>({
+    top: 16,
+    right: 16,
+    bottom: 16,
+    left: 16,
+  });
+  const previewStageDomRef = useRef<HTMLDivElement | null>(null);
+  const lbStageDomRef = useRef<HTMLDivElement | null>(null);
+  const bindPreviewStage = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      previewStageDomRef.current = node;
+      stageMeasure.ref(node);
+    },
+    [stageMeasure.ref],
+  );
+  const bindLbStage = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      lbStageDomRef.current = node;
+      lbStageMeasure.ref(node);
+    },
+    [lbStageMeasure.ref],
+  );
 
   const toggleTrimBox = () => {
     setShowTrimBox((prev) => {
@@ -357,14 +412,22 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   const [lbDragging, setLbDragging] = useState(false);
   const lbDragRef = useRef({ x: 0, y: 0, px: 0, py: 0 });
 
-  // Reset zoom/pan when switching entry
+  // Reset zoom/pan and restore saved/note 9-slice guides when switching entry
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setLbZoom(1);
     setLbPan({ x: 0, y: 0 });
     setLayersExpanded(false);
-  }, [entry?.rel_path, entry?.sha256]);
+    setLoadedImgEl(null);
+    if (!entry) return;
+    const w = entry.meta.image?.width ?? entry.meta.psd?.width ?? 0;
+    const h = entry.meta.image?.height ?? entry.meta.psd?.height ?? 0;
+    const fromNote = parseNineSliceFromNote(entry.human_note);
+    const fromSaved = loadSavedNineSlice(entry.rel_path);
+    const init = fromNote ?? fromSaved ?? defaultNineSliceForSize(w, h);
+    setNineSlice(w > 0 && h > 0 ? clampNineSlice(init, w, h) : init);
+  }, [entry?.rel_path, entry?.sha256, entry?.human_note]);
 
   // Load cross-revision history for selected entry
   useEffect(() => {
@@ -487,12 +550,83 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   const psdMeta = entry.meta.psd;
   const isAligned4 = imgMeta ? imgMeta.width % 4 === 0 && imgMeta.height % 4 === 0 : false;
   const isEven = imgMeta ? imgMeta.width % 2 === 0 && imgMeta.height % 2 === 0 : false;
+  const inlineFitScale =
+    computeFittedSliceBox(
+      stageMeasure.width,
+      stageMeasure.height,
+      imgMeta?.width ?? entry.meta.psd?.width ?? 0,
+      imgMeta?.height ?? entry.meta.psd?.height ?? 0,
+      26,
+    )?.fitScale ?? 1;
+  const lbFitScale =
+    computeFittedSliceBox(
+      lbStageMeasure.width,
+      lbStageMeasure.height,
+      imgMeta?.width ?? entry.meta.psd?.width ?? 0,
+      imgMeta?.height ?? entry.meta.psd?.height ?? 0,
+      48,
+    )?.fitScale ?? 1;
 
   const handleWheel = (e: React.WheelEvent) => {
     if (!imgUrl) return;
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    setZoom((z) => Math.min(8, Math.max(0.15, Number((z * factor).toFixed(3)))));
+    const nextZoom = Math.min(10, Math.max(0.15, Number((zoom * factor).toFixed(3))));
+    if (previewStageDomRef.current) {
+      setPan((p) =>
+        zoomAroundCursor(
+          zoom,
+          nextZoom,
+          p,
+          e.clientX,
+          e.clientY,
+          previewStageDomRef.current!.getBoundingClientRect(),
+        ),
+      );
+    }
+    setZoom(nextZoom);
+  };
+
+  const handlePixelClick = (sample: PixelSample) => {
+    navigator.clipboard.writeText(sample.hex).catch(() => {});
+    showToast("info", `已复制像素色值 ${sample.hex} @ (${sample.x}, ${sample.y})`);
+  };
+
+  const handleNineSliceChange = (next: NineSliceGuides) => {
+    setNineSlice(next);
+    saveNineSlicePreset(entry.rel_path, next);
+  };
+
+  const handleAutoDetectNineSlice = () => {
+    if (!loadedImgEl || !imgUrl) {
+      showToast("info", "图片尚未加载完成，请稍后再试");
+      return;
+    }
+    const detected = autoDetectNineSlice(loadedImgEl, imgUrl);
+    if (!detected) {
+      showToast("error", "无法读取图片像素数据");
+      return;
+    }
+    handleNineSliceChange(detected.guides);
+    const g = detected.guides;
+    showToast(
+      "success",
+      detected.confident
+        ? `已智能定位九宫格：L ${g.left} · B ${g.bottom} · R ${g.right} · T ${g.top}`
+        : `已按经验比例预置九宫格：L ${g.left} · B ${g.bottom} · R ${g.right} · T ${g.top}（可直接拖动绿线微调）`,
+    );
+  };
+
+  const handleCopyUnityNineSlice = () => {
+    const txt = formatUnityNineSliceCopy(nineSlice);
+    navigator.clipboard.writeText(txt).catch(() => {});
+    showToast("success", `已复制 Unity Sprite Border：${txt}`);
+  };
+
+  const handleApplyNineSliceToNote = async () => {
+    const merged = mergeNineSliceIntoNote(entry.human_note ?? "", nineSlice);
+    await onUpdateReview(entry, { human_note: merged });
+    showToast("success", `已写入九宫格参数至审核备注：${formatUnityNineSliceTag(nineSlice)}`);
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -706,11 +840,14 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 >
                   <ZoomOut className="w-3 h-3" />
                 </button>
-                <span className="font-mono text-text-secondary w-10 text-center">
-                  {Math.round(zoom * 100)}%
+                <span
+                  className="font-mono text-text-secondary w-10 text-center"
+                  title="实际物理像素缩放比例"
+                >
+                  {Math.round(zoom * inlineFitScale * 100)}%
                 </span>
                 <button
-                  onClick={() => setZoom((z) => Math.min(8, Number((z * 1.25).toFixed(2))))}
+                  onClick={() => setZoom((z) => Math.min(10, Number((z * 1.25).toFixed(2))))}
                   title="放大"
                   className="p-1 rounded hover:bg-bg-hover text-text-secondary cursor-pointer"
                 >
@@ -728,41 +865,76 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 </button>
                 <button
                   onClick={() => {
-                    setZoom(2);
+                    setZoom(Math.max(0.15, Math.min(10, Number((1 / Math.max(0.05, inlineFitScale)).toFixed(3)))));
                     setPan({ x: 0, y: 0 });
                   }}
-                  title="200% 细节查看"
-                  className="px-1.5 py-0.5 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary cursor-pointer"
+                  title="真实 1:1 物理像素"
+                  className="px-1.5 py-0.5 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary cursor-pointer font-mono"
                 >
-                  2×
+                  1:1
                 </button>
               </div>
 
-              {/* Slice guides + 4 canvas background swatches */}
-              <div className="flex items-center gap-1.5">
+              {/* Slice guides + Alpha + Eyedropper + 4 canvas background swatches */}
+              <div className="flex items-center gap-1">
                 <button
                   onClick={toggleTrimBox}
                   title="显示非透明实体包围盒与四周透明留白像素"
-                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
                     showTrimBox
                       ? "bg-amber-500/18 border-amber-400/50 text-amber-300"
                       : "bg-bg-elevated border-border-subtle text-text-muted hover:text-text-primary"
                   }`}
                 >
                   <BoxSelect className="w-3 h-3" />
-                  实体框
+                  实体
                 </button>
                 <button
                   onClick={toggleCrosshair}
                   title="显示切图中心十字准星（检查图标是否居中）"
-                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
                     showCrosshair
                       ? "bg-sky-500/18 border-sky-400/50 text-sky-300"
                       : "bg-bg-elevated border-border-subtle text-text-muted hover:text-text-primary"
                   }`}
                 >
                   <Crosshair className="w-3 h-3" />
-                  十字线
+                </button>
+                <button
+                  onClick={() => setAlphaInspectMode((v) => !v)}
+                  title="Alpha 通道与微透明噪点热力视图"
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                    alphaInspectMode
+                      ? "bg-pink-500/20 border-pink-400/55 text-pink-300"
+                      : "bg-bg-elevated border-border-subtle text-text-muted hover:text-text-primary"
+                  }`}
+                >
+                  <Eye className="w-3 h-3" />
+                </button>
+                <button
+                  onClick={() => {
+                    setEyedropperOn((v) => !v);
+                    setPixelSample(null);
+                  }}
+                  title="像素吸管取色（点击复制 HEX）"
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                    eyedropperOn
+                      ? "bg-cyan-500/20 border-cyan-400/55 text-cyan-300"
+                      : "bg-bg-elevated border-border-subtle text-text-muted hover:text-text-primary"
+                  }`}
+                >
+                  <Pipette className="w-3 h-3" />
+                </button>
+                <button
+                  onClick={() => setNineSliceOpen((v) => !v)}
+                  title="开启/关闭交互式九宫格编辑（支持画布拖线、智能识别与拉伸预览）"
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                    nineSliceOpen
+                      ? "bg-emerald-500/20 border-emerald-400/55 text-emerald-300"
+                      : "bg-bg-elevated border-border-subtle text-text-muted hover:text-text-primary"
+                  }`}
+                >
+                  <Grid3X3 className="w-3 h-3" />
                 </button>
                 <div className="h-3.5 w-px bg-border-subtle mx-0.5" />
                 {(
@@ -790,17 +962,20 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
 
           {imgUrl ? (
             <div
-              ref={stageMeasure.ref}
+              ref={bindPreviewStage}
               onWheel={handleWheel}
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
               onMouseUp={handleMouseUp}
-              onMouseLeave={handleMouseUp}
+              onMouseLeave={() => {
+                handleMouseUp();
+                setPixelSample(null);
+              }}
               onDoubleClick={() => onSetLightboxOpen(true)}
               onContextMenu={(e) => onContextMenu(e, entry)}
-              title="滚轮缩放 · 拖拽平移 · 双击或按 Space 全屏看图"
+              title="滚轮光标缩放 · 拖拽平移 · 双击或按 Space 全屏看图"
               className={`relative flex-1 flex items-center justify-center overflow-hidden p-4 bg-[#101219] ${
-                dragging ? "cursor-grabbing" : "cursor-grab"
+                eyedropperOn ? "cursor-crosshair" : dragging ? "cursor-grabbing" : "cursor-grab"
               }`}
             >
               <SliceCanvasBox
@@ -813,17 +988,35 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 knownHeight={imgMeta?.height ?? entry.meta.psd?.height}
                 zoom={zoom}
                 pan={pan}
-                pixelated={zoom >= 2}
+                pixelated={zoom * inlineFitScale >= 2}
                 showTrimBox={showTrimBox}
                 showCrosshair={showCrosshair}
+                alphaInspectMode={alphaInspectMode}
+                nineSlice={nineSliceOpen ? nineSlice : null}
+                nineSliceSymmetry={nineSliceSymmetry}
+                onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
+                onImageReady={setLoadedImgEl}
+                eyedropperActive={eyedropperOn}
+                onPixelHover={setPixelSample}
+                onPixelClick={handlePixelClick}
                 paddingPx={26}
                 onBoundsReady={setSliceBounds}
               />
+              {nineSliceOpen && nineSlicePreviewOpen && loadedImgEl && (
+                <NineSliceStretchPreview
+                  image={loadedImgEl}
+                  guides={nineSlice}
+                  canvasBg={canvasBg}
+                  onClose={() => setNineSlicePreviewOpen(false)}
+                />
+              )}
               <SliceMetricsHud
                 width={imgMeta?.width ?? entry.meta.psd?.width}
                 height={imgMeta?.height ?? entry.meta.psd?.height}
                 bounds={sliceBounds}
                 showTrimBox={showTrimBox}
+                pixelSample={pixelSample}
+                alphaInspectMode={alphaInspectMode}
               />
             </div>
           ) : isFont ? (
@@ -831,6 +1024,47 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               url={blobUrl(entry.sha256, entry.rel_path)}
               fileName={fileName}
             />
+          ) : entry.storage_state !== "metadata_only" &&
+            (entry.asset_kind === "audio" || isAudioAsset(entry.rel_path)) ? (
+            <div className="flex-1 bg-bg-base/80 flex flex-col items-center justify-center p-5 gap-3 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
+                <Music className="w-6 h-6 text-indigo-400" />
+              </div>
+              <div className="text-xs font-mono text-text-primary truncate max-w-full">
+                {fileName}
+              </div>
+              {entry.meta.audio && (
+                <div className="text-[11px] font-mono text-text-muted">
+                  {entry.meta.audio.format.toUpperCase()}
+                  {entry.meta.audio.sample_rate ? ` · ${entry.meta.audio.sample_rate} Hz` : ""}
+                  {entry.meta.audio.channels ? ` · ${entry.meta.audio.channels}ch` : ""}
+                  {entry.meta.audio.duration_secs != null
+                    ? ` · ${entry.meta.audio.duration_secs.toFixed(2)}s`
+                    : ""}
+                </div>
+              )}
+              <audio
+                key={entry.sha256}
+                controls
+                preload="metadata"
+                src={blobUrl(entry.sha256, entry.rel_path)}
+                className="w-full max-w-sm mt-1"
+              />
+            </div>
+          ) : entry.storage_state !== "metadata_only" && isVideoAsset(entry.rel_path) ? (
+            <div className="flex-1 bg-neutral-950 flex flex-col items-center justify-center p-2 gap-1.5 overflow-hidden">
+              <div className="w-full flex items-center gap-1.5 px-1 text-[10.5px] text-zinc-300">
+                <Video className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="font-mono truncate">{fileName}</span>
+              </div>
+              <video
+                key={entry.sha256}
+                controls
+                preload="metadata"
+                src={blobUrl(entry.sha256, entry.rel_path)}
+                className="w-full flex-1 min-h-0 object-contain rounded"
+              />
+            </div>
           ) : isText ? (
             <TextPreviewBox
               url={blobUrl(entry.sha256, entry.rel_path)}
@@ -879,6 +1113,22 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
         </div>
 
         {/* Horizontal Drag-Resize Splitter between Preview Canvas and Metadata Details */}
+        {imgUrl && nineSliceOpen && (
+          <NineSliceControlBar
+            guides={nineSlice}
+            width={imgMeta?.width ?? entry.meta.psd?.width ?? loadedImgEl?.naturalWidth ?? 0}
+            height={imgMeta?.height ?? entry.meta.psd?.height ?? loadedImgEl?.naturalHeight ?? 0}
+            symmetry={nineSliceSymmetry}
+            previewOpen={nineSlicePreviewOpen}
+            onSymmetryChange={setNineSliceSymmetry}
+            onChange={handleNineSliceChange}
+            onAutoDetect={handleAutoDetectNineSlice}
+            onTogglePreview={() => setNineSlicePreviewOpen((v) => !v)}
+            onCopyUnity={handleCopyUnityNineSlice}
+            onApplyToNote={handleApplyNineSliceToNote}
+            compact
+          />
+        )}
         <div
           onMouseDown={startVerticalResize}
           onDoubleClick={() => savePreviewHeight(PREVIEW_HEIGHT_DEFAULT)}
@@ -990,8 +1240,8 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                   title="标记为已放行"
                   className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-0.5 cursor-pointer ${
                     entry.review_status === "approved"
-                      ? "bg-emerald-600 border-emerald-500 text-white"
-                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-emerald-300"
+                      ? REVIEW_STATUS_TOKENS.approved.activeBtnClass
+                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-sky-300"
                   }`}
                 >
                   <CheckCircle2 className="w-2.5 h-2.5" />
@@ -1002,8 +1252,8 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                   title="标记为已同步"
                   className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-0.5 cursor-pointer ${
                     entry.review_status === "synced"
-                      ? "bg-sky-600 border-sky-500 text-white"
-                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-sky-300"
+                      ? REVIEW_STATUS_TOKENS.synced.activeBtnClass
+                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-emerald-300"
                   }`}
                 >
                   <CheckCheck className="w-2.5 h-2.5" />
@@ -1014,8 +1264,8 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                   title="标记为已忽略"
                   className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-0.5 cursor-pointer ${
                     entry.review_status === "ignored"
-                      ? "bg-slate-600 border-slate-500 text-white"
-                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-slate-200"
+                      ? REVIEW_STATUS_TOKENS.ignored.activeBtnClass
+                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-zinc-200"
                   }`}
                 >
                   <XCircle className="w-2.5 h-2.5" />
@@ -1025,7 +1275,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                   <button
                     onClick={() => onUpdateReview(entry, { status: "pending" })}
                     title="重置为待审"
-                    className="p-1 rounded hover:bg-bg-hover text-text-muted hover:text-amber-300 cursor-pointer"
+                    className="p-1 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary cursor-pointer"
                   >
                     <RotateCcw className="w-2.5 h-2.5" />
                   </button>
@@ -1345,7 +1595,9 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 >
                   <ZoomOut className="w-3.5 h-3.5" />
                 </button>
-                <span className="font-mono w-11 text-center">{Math.round(lbZoom * 100)}%</span>
+                <span className="font-mono w-11 text-center">
+                  {Math.round(lbZoom * lbFitScale * 100)}%
+                </span>
                 <button
                   onClick={() => setLbZoom((z) => Math.min(10, Number((z * 1.25).toFixed(2))))}
                   className="p-0.5 hover:text-indigo-300 cursor-pointer"
@@ -1359,7 +1611,16 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                   }}
                   className="px-1.5 text-[11px] text-white/75 hover:text-white cursor-pointer"
                 >
-                  复位
+                  适应
+                </button>
+                <button
+                  onClick={() => {
+                    setLbZoom(Math.max(0.15, Math.min(10, Number((1 / Math.max(0.05, lbFitScale)).toFixed(3)))));
+                    setLbPan({ x: 0, y: 0 });
+                  }}
+                  className="px-1.5 text-[11px] font-mono text-white/75 hover:text-white cursor-pointer"
+                >
+                  1:1
                 </button>
               </div>
 
@@ -1386,6 +1647,51 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               >
                 <Crosshair className="w-3.5 h-3.5" />
                 十字线
+              </button>
+              <button
+                onClick={() => setAlphaInspectMode((v) => !v)}
+                title="Alpha 通道与微透明噪点热力视图"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                  alphaInspectMode
+                    ? "bg-pink-500/25 border-pink-400/55 text-pink-200"
+                    : "bg-white/10 border-white/15 text-white/75 hover:text-white"
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Alpha
+              </button>
+              <button
+                onClick={() => {
+                  setEyedropperOn((v) => !v);
+                  setPixelSample(null);
+                }}
+                title="像素吸管取色"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                  eyedropperOn
+                    ? "bg-cyan-500/25 border-cyan-400/55 text-cyan-200"
+                    : "bg-white/10 border-white/15 text-white/75 hover:text-white"
+                }`}
+              >
+                <Pipette className="w-3.5 h-3.5" />
+                吸管
+              </button>
+              <button
+                onClick={() => {
+                  setNineSliceOpen((v) => {
+                    const next = !v;
+                    if (next) setNineSlicePreviewOpen(true);
+                    return next;
+                  });
+                }}
+                title="开启/关闭交互式九宫格编辑（拖动绿线、智能识别与拉伸预览）"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                  nineSliceOpen
+                    ? "bg-emerald-500/25 border-emerald-400/55 text-emerald-200"
+                    : "bg-white/10 border-white/15 text-white/75 hover:text-white"
+                }`}
+              >
+                <Grid3X3 className="w-3.5 h-3.5" />
+                九宫格
               </button>
 
               {(
@@ -1415,14 +1721,49 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
             </div>
           </div>
 
+          {nineSliceOpen && (
+            <div onClick={(e) => e.stopPropagation()} className="dark bg-[#141824] text-white">
+              <NineSliceControlBar
+                guides={nineSlice}
+                width={imgMeta?.width ?? entry.meta.psd?.width ?? loadedImgEl?.naturalWidth ?? 0}
+                height={imgMeta?.height ?? entry.meta.psd?.height ?? loadedImgEl?.naturalHeight ?? 0}
+                symmetry={nineSliceSymmetry}
+                previewOpen={nineSlicePreviewOpen}
+                onSymmetryChange={setNineSliceSymmetry}
+                onChange={handleNineSliceChange}
+                onAutoDetect={handleAutoDetectNineSlice}
+                onTogglePreview={() => setNineSlicePreviewOpen((v) => !v)}
+                onCopyUnity={handleCopyUnityNineSlice}
+                onApplyToNote={handleApplyNineSliceToNote}
+              />
+            </div>
+          )}
+
           {/* Center Image Stage */}
           <div
-            ref={lbStageMeasure.ref}
+            ref={bindLbStage}
             onClick={(e) => e.stopPropagation()}
             onWheel={(e) => {
               e.preventDefault();
               const f = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-              setLbZoom((z) => Math.min(10, Math.max(0.15, Number((z * f).toFixed(3)))));
+              const nextZoom = Math.min(10, Math.max(0.15, Number((lbZoom * f).toFixed(3))));
+              if (lbStageDomRef.current) {
+                setLbPan((p) =>
+                  zoomAroundCursor(
+                    lbZoom,
+                    nextZoom,
+                    p,
+                    e.clientX,
+                    e.clientY,
+                    lbStageDomRef.current!.getBoundingClientRect(),
+                  ),
+                );
+              }
+              setLbZoom(nextZoom);
+            }}
+            onDoubleClick={() => {
+              setLbZoom(1);
+              setLbPan({ x: 0, y: 0 });
             }}
             onMouseDown={(e) => {
               if (e.button !== 0) return;
@@ -1437,9 +1778,12 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               });
             }}
             onMouseUp={() => setLbDragging(false)}
-            onMouseLeave={() => setLbDragging(false)}
+            onMouseLeave={() => {
+              setLbDragging(false);
+              setPixelSample(null);
+            }}
             className={`relative flex-1 flex items-center justify-center overflow-hidden p-10 bg-[#101219] ${
-              lbDragging ? "cursor-grabbing" : "cursor-grab"
+              eyedropperOn ? "cursor-crosshair" : lbDragging ? "cursor-grabbing" : "cursor-grab"
             }`}
           >
             <button
@@ -1463,18 +1807,37 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               knownHeight={imgMeta?.height ?? entry.meta.psd?.height}
               zoom={lbZoom}
               pan={lbPan}
-              pixelated={lbZoom >= 2}
+              pixelated={lbZoom * lbFitScale >= 2}
               showTrimBox={showTrimBox}
               showCrosshair={showCrosshair}
+              alphaInspectMode={alphaInspectMode}
+              nineSlice={nineSliceOpen ? nineSlice : null}
+              nineSliceSymmetry={nineSliceSymmetry}
+              onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
+              onImageReady={setLoadedImgEl}
+              eyedropperActive={eyedropperOn}
+              onPixelHover={setPixelSample}
+              onPixelClick={handlePixelClick}
               paddingPx={48}
               onBoundsReady={setSliceBounds}
             />
+
+            {nineSliceOpen && nineSlicePreviewOpen && loadedImgEl && (
+              <NineSliceStretchPreview
+                image={loadedImgEl}
+                guides={nineSlice}
+                canvasBg={canvasBg}
+                onClose={() => setNineSlicePreviewOpen(false)}
+              />
+            )}
 
             <SliceMetricsHud
               width={imgMeta?.width ?? entry.meta.psd?.width}
               height={imgMeta?.height ?? entry.meta.psd?.height}
               bounds={sliceBounds}
               showTrimBox={showTrimBox}
+              pixelSample={pixelSample}
+              alphaInspectMode={alphaInspectMode}
             />
 
             <button

@@ -10,8 +10,10 @@ import {
   Moon,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sun,
   Terminal,
+  Trash2,
   X,
   XCircle,
   Zap,
@@ -26,6 +28,8 @@ import type {
   AgentTestResult,
   AgentToolKind,
   AgentToolStatus,
+  GcReport,
+  VaultVerifyReport,
 } from "../types";
 
 const FALLBACK_BASE_PROMPT =
@@ -74,6 +78,8 @@ export const SettingsModal: React.FC = () => {
     setSettingsModalOpen,
     applyTheme,
     bootstrap,
+    refreshStorageAndCli,
+    askConfirm,
     showToast,
   } = useVaultStore();
 
@@ -93,6 +99,12 @@ export const SettingsModal: React.FC = () => {
   const [testing, setTesting] = useState(false);
   const [testRes, setTestRes] = useState<AgentTestResult | null>(null);
 
+  // Storage maintenance (GC & verify) states
+  const [gcRunning, setGcRunning] = useState(false);
+  const [gcReport, setGcReport] = useState<GcReport | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyReport, setVerifyReport] = useState<VaultVerifyReport | null>(null);
+
   useEffect(() => {
     if (settingsModalOpen && globalConfig) {
       setTab(settingsInitialTab || "general");
@@ -108,6 +120,8 @@ export const SettingsModal: React.FC = () => {
           : FALLBACK_BASE_PROMPT,
       });
       setTestRes(null);
+      setGcReport(null);
+      setVerifyReport(null);
       refreshDetection();
     }
   }, [settingsModalOpen, settingsInitialTab, globalConfig]);
@@ -210,6 +224,78 @@ export const SettingsModal: React.FC = () => {
       });
     } finally {
       setTesting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!settingsModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving) setSettingsModalOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [settingsModalOpen, saving, setSettingsModalOpen]);
+
+  const handleScanGc = async () => {
+    setGcRunning(true);
+    try {
+      const dry = await api.runGc(true);
+      setGcReport(dry);
+      const totalItems =
+        dry.removed_db_blobs +
+        dry.removed_object_files +
+        dry.removed_thumb_files +
+        dry.removed_preview_files +
+        dry.removed_tmp_files;
+      if (totalItems === 0) {
+        showToast("info", "仓库非常干净，暂无孤立对象或冗余缓存可清理");
+        return;
+      }
+      const ok = await askConfirm({
+        title: "清理孤立 CAS 对象与缓存",
+        message:
+          `扫描发现可清理：\n` +
+          `• 孤立数据库对象记录：${dry.removed_db_blobs} 条\n` +
+          `• 孤立实体/缩略图/预览/临时文件：${
+            dry.removed_object_files +
+            dry.removed_thumb_files +
+            dry.removed_preview_files +
+            dry.removed_tmp_files
+          } 个\n` +
+          `• 预计释放磁盘空间：${formatBytes(dry.freed_bytes)}\n\n` +
+          `仅清理不再被任何快照引用的对象，不会影响现有版本。确认执行清理？`,
+        confirmText: "确认清理",
+        danger: true,
+      });
+      if (!ok) return;
+      const actual = await api.runGc(false);
+      setGcReport(actual);
+      await refreshStorageAndCli();
+      showToast("success", `仓库清理完成，已释放 ${formatBytes(actual.freed_bytes)}`);
+    } catch (e) {
+      showToast("error", `仓库清理失败: ${String(e)}`);
+    } finally {
+      setGcRunning(false);
+    }
+  };
+
+  const handleVerifyVault = async (fullHash = false) => {
+    setVerifying(true);
+    try {
+      const rep = await api.verifyVault(fullHash);
+      setVerifyReport(rep);
+      if (rep.ok) {
+        showToast("success", `完整性校验通过：${rep.checked_blobs} 个实体对象全部完好`);
+      } else {
+        showToast(
+          "error",
+          `发现仓库异常：缺失 ${rep.missing_files.length} / 体积不符 ${rep.size_mismatches.length} / 哈希不符 ${rep.hash_mismatches.length}`,
+        );
+      }
+    } catch (e) {
+      showToast("error", `完整性校验失败: ${String(e)}`);
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -340,16 +426,52 @@ export const SettingsModal: React.FC = () => {
 
               {storageStats && (
                 <div className="p-4 rounded-xl bg-bg-base/60 border border-border-subtle space-y-3">
-                  <div className="flex items-center gap-1.5 font-semibold text-text-primary">
-                    <Database className="w-4 h-4 text-indigo-400" />
-                    CAS 去重存储统计
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-text-primary">
+                      <Database className="w-4 h-4 text-indigo-400" />
+                      CAS 去重存储与健康维护
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => handleVerifyVault(false)}
+                        disabled={verifying || gcRunning}
+                        title="校验所有有效 CAS 对象的存在性与文件体积"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[11px] text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-50"
+                      >
+                        {verifying ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="w-3 h-3 text-emerald-400" />
+                        )}
+                        完整性巡检
+                      </button>
+                      <button
+                        onClick={handleScanGc}
+                        disabled={gcRunning || verifying}
+                        title="扫描并回收已删除项目/快照残留的孤立实体与缓存"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/35 text-[11px] text-rose-300 font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {gcRunning ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3 h-3" />
+                        )}
+                        清理孤立缓存 (GC)
+                      </button>
+                    </div>
                   </div>
-                  <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="grid grid-cols-5 gap-2 text-center">
                     <div className="p-2 rounded-lg bg-bg-surface border border-border-subtle">
                       <div className="font-mono font-bold text-sm text-text-primary">
                         {formatBytes(storageStats.actual_disk_bytes)}
                       </div>
                       <div className="text-[10px] text-text-muted mt-0.5">实际实体占用</div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-bg-surface border border-border-subtle">
+                      <div className="font-mono font-bold text-sm text-sky-400">
+                        {formatBytes(storageStats.thumbs_bytes)}
+                      </div>
+                      <div className="text-[10px] text-text-muted mt-0.5">缩略图/预览</div>
                     </div>
                     <div className="p-2 rounded-lg bg-bg-surface border border-border-subtle">
                       <div className="font-mono font-bold text-sm text-emerald-400">
@@ -370,6 +492,36 @@ export const SettingsModal: React.FC = () => {
                       <div className="text-[10px] text-text-muted mt-0.5">总快照版本数</div>
                     </div>
                   </div>
+
+                  {gcReport && (
+                    <div className="px-3 py-2 rounded-lg bg-bg-surface border border-border-subtle text-[11px] text-text-secondary flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="font-semibold text-text-primary">
+                        {gcReport.dry_run ? "GC 预检结果：" : "GC 清理完成："}
+                      </span>
+                      <span>DB 孤立记录 {gcReport.removed_db_blobs}</span>
+                      <span>实体文件 {gcReport.removed_object_files}</span>
+                      <span>缩略图 {gcReport.removed_thumb_files}</span>
+                      <span>预览图 {gcReport.removed_preview_files}</span>
+                      <span className="font-mono text-emerald-400 ml-auto">
+                        {gcReport.dry_run ? "可释放 " : "已释放 "}
+                        {formatBytes(gcReport.freed_bytes)}
+                      </span>
+                    </div>
+                  )}
+
+                  {verifyReport && (
+                    <div
+                      className={`px-3 py-2 rounded-lg border text-[11px] ${
+                        verifyReport.ok
+                          ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
+                          : "bg-rose-500/10 border-rose-500/35 text-rose-300"
+                      }`}
+                    >
+                      {verifyReport.ok
+                        ? `校验通过：共检查 ${verifyReport.checked_blobs} 个实体对象，无缺失或体积异常。`
+                        : `发现异常（已检查 ${verifyReport.checked_blobs} 个）：缺失 ${verifyReport.missing_files.length} · 体积不符 ${verifyReport.size_mismatches.length} · 哈希不符 ${verifyReport.hash_mismatches.length}`}
+                    </div>
+                  )}
                 </div>
               )}
 

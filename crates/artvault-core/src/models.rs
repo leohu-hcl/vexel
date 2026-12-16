@@ -93,6 +93,12 @@ pub struct ProjectConfig {
     pub large_file_extensions: Vec<String>,
     pub large_ext_policy: LargeFilePolicy,
     pub lint_rules: LintRulesConfig,
+    /// Optional project-specific AI review guidelines appended to global `custom_prompt`.
+    #[serde(default)]
+    pub ai_custom_prompt: String,
+    /// Optional project-specific shared asset globs overriding global `shared_asset_globs` when non-empty.
+    #[serde(default)]
+    pub ai_shared_asset_globs: Vec<String>,
 }
 
 impl Default for ProjectConfig {
@@ -126,6 +132,8 @@ impl Default for ProjectConfig {
             ],
             large_ext_policy: LargeFilePolicy::MetadataOnly,
             lint_rules: LintRulesConfig::default(),
+            ai_custom_prompt: String::new(),
+            ai_shared_asset_globs: Vec::new(),
         }
     }
 }
@@ -272,6 +280,29 @@ impl Default for AgentReviewConfig {
     }
 }
 
+impl AgentReviewConfig {
+    /// Merge project-level AI review overrides on top of global settings.
+    pub fn merged_with_project(&self, project_cfg: &ProjectConfig) -> Self {
+        let mut merged = self.clone();
+        let proj_prompt = project_cfg.ai_custom_prompt.trim();
+        if !proj_prompt.is_empty() {
+            if merged.custom_prompt.trim().is_empty() {
+                merged.custom_prompt = proj_prompt.to_string();
+            } else {
+                merged.custom_prompt = format!(
+                    "{}\n\n【当前项目专属规范】\n{}",
+                    merged.custom_prompt.trim(),
+                    proj_prompt
+                );
+            }
+        }
+        if !project_cfg.ai_shared_asset_globs.is_empty() {
+            merged.shared_asset_globs = project_cfg.ai_shared_asset_globs.clone();
+        }
+        merged
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentToolStatus {
     pub tool: AgentToolKind,
@@ -355,6 +386,8 @@ pub struct AgentReviewRecord {
     pub findings: Vec<String>,
     pub suggested_note: String,
     pub raw_output: String,
+    #[serde(default)]
+    pub has_raw_output: bool,
     pub applied_status: Option<ReviewStatus>,
     pub duration_ms: u64,
     pub created_at: i64,
@@ -510,6 +543,8 @@ pub struct ImageMeta {
     pub color_type: String,
     pub format: String,
     pub transparent_margin_pct: Option<f32>,
+    #[serde(default)]
+    pub has_preview: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -526,12 +561,41 @@ pub struct PsdMeta {
     pub has_preview: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioMeta {
+    pub format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpineMeta {
+    pub role: String,
+    #[serde(default)]
+    pub atlas_pages: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AssetMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageMeta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub psd: Option<PsdMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spine: Option<SpineMeta>,
+}
+
+impl AssetMeta {
+    pub fn has_rendered_preview(&self) -> bool {
+        self.psd.as_ref().map(|p| p.has_preview).unwrap_or(false)
+            || self.image.as_ref().map(|i| i.has_preview).unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -785,6 +849,14 @@ pub struct DiffResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanProgressEvent {
+    pub phase: String,
+    pub current: usize,
+    pub total: usize,
+    pub current_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanPreviewItem {
     pub rel_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -898,4 +970,24 @@ pub struct ReviewStateRecord {
     pub consumer_note: String,
     pub updated_by: String,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GcReport {
+    pub dry_run: bool,
+    pub removed_db_blobs: usize,
+    pub removed_object_files: usize,
+    pub removed_thumb_files: usize,
+    pub removed_preview_files: usize,
+    pub removed_tmp_files: usize,
+    pub freed_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VaultVerifyReport {
+    pub checked_blobs: usize,
+    pub missing_files: Vec<String>,
+    pub size_mismatches: Vec<String>,
+    pub hash_mismatches: Vec<String>,
+    pub ok: bool,
 }

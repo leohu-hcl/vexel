@@ -1,11 +1,12 @@
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView, ImageReader};
+use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader};
 
 use crate::error::{Result, VaultError};
-use crate::models::{AssetKind, AssetMeta, ImageMeta};
+use crate::models::{AssetKind, AssetMeta, AudioMeta, ImageMeta, SpineMeta};
 use crate::psd_handler::PsdHandler;
 
 pub struct HandlerOutput {
@@ -36,8 +37,22 @@ impl ImageHandler {
     pub fn is_supported_ext(ext: &str) -> bool {
         matches!(
             ext,
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg"
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "gif"
+                | "bmp"
+                | "svg"
+                | "tga"
+                | "tif"
+                | "tiff"
+                | "exr"
         )
+    }
+
+    pub fn needs_web_preview(ext: &str) -> bool {
+        matches!(ext, "tga" | "tif" | "tiff" | "exr")
     }
 
     pub fn decode_to_rgba(rel_path: &str, file_path: &Path) -> Result<(DynamicImage, String)> {
@@ -48,9 +63,14 @@ impl ImageHandler {
             return Ok((img, "svg".into()));
         }
 
-        let reader = ImageReader::open(file_path)?
+        let mut reader = ImageReader::open(file_path)?
             .with_guessed_format()
             .map_err(VaultError::Io)?;
+        if reader.format().is_none() {
+            if let Some(by_ext) = ImageFormat::from_extension(&ext) {
+                reader.set_format(by_ext);
+            }
+        }
         let fmt = reader
             .format()
             .map(|f| format!("{:?}", f).to_lowercase())
@@ -151,7 +171,7 @@ impl AssetHandler for ImageHandler {
         rel_path: &str,
         blob_file: &Path,
         thumb_out: &Path,
-        _preview_out: &Path,
+        preview_out: &Path,
     ) -> Result<HandlerOutput> {
         let ext = extension_lower(rel_path);
         let mime = guess_mime(&ext);
@@ -177,6 +197,32 @@ impl AssetHandler for ImageHandler {
         let color_type = format!("{:?}", color);
         let transparent_margin_pct = compute_transparent_margin_pct(&img);
 
+        // Non-web-native formats (TGA / TIFF / EXR) cannot be rendered directly by Chromium WebView2:
+        // generate a high-res PNG preview (capped at 2048px) so UI diffing and AI review work natively.
+        let mut has_preview = false;
+        if Self::needs_web_preview(&ext) {
+            if preview_out.exists() {
+                has_preview = true;
+            } else {
+                if let Some(parent) = preview_out.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let prev = if img.width() > 2048 || img.height() > 2048 {
+                    img.resize(2048, 2048, FilterType::Triangle)
+                } else {
+                    img.clone()
+                };
+                let tmp = preview_out.with_extension("png.tmp");
+                let prev_rgba = DynamicImage::ImageRgba8(prev.to_rgba8());
+                if prev_rgba.save_with_format(&tmp, ImageFormat::Png).is_ok() {
+                    if fs::rename(&tmp, preview_out).is_ok() || preview_out.exists() {
+                        let _ = fs::remove_file(&tmp);
+                        has_preview = true;
+                    }
+                }
+            }
+        }
+
         let mut has_thumb = thumb_out.exists();
         if !has_thumb {
             if let Some(parent) = thumb_out.parent() {
@@ -187,8 +233,9 @@ impl AssetHandler for ImageHandler {
             } else {
                 img
             };
+            let thumb_rgba = DynamicImage::ImageRgba8(thumb.to_rgba8());
             let tmp = thumb_out.with_extension("png.tmp");
-            if thumb.save_with_format(&tmp, image::ImageFormat::Png).is_ok() {
+            if thumb_rgba.save_with_format(&tmp, ImageFormat::Png).is_ok() {
                 if fs::rename(&tmp, thumb_out).is_ok() || thumb_out.exists() {
                     let _ = fs::remove_file(&tmp);
                     has_thumb = true;
@@ -207,10 +254,210 @@ impl AssetHandler for ImageHandler {
                     color_type,
                     format: fmt,
                     transparent_margin_pct,
+                    has_preview,
                 }),
                 psd: None,
+                audio: None,
+                spine: None,
             },
             has_thumb,
+            has_preview,
+        })
+    }
+}
+
+/// Parse basic WAV header metadata (RIFF/WAVE `fmt ` + `data` chunks) without external dependencies.
+fn parse_wav_header(path: &Path) -> Option<(u32, u16, Option<f32>)> {
+    let mut f = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 4096];
+    let n = f.read(&mut buf).ok()?;
+    if n < 44 || &buf[0..4] != b"RIFF" || &buf[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    let mut channels: Option<u16> = None;
+    let mut sample_rate: Option<u32> = None;
+    let mut byte_rate: Option<u32> = None;
+    let mut data_size: Option<u32> = None;
+
+    while pos + 8 <= n {
+        let id = &buf[pos..pos + 4];
+        let chunk_sz = u32::from_le_bytes(buf[pos + 4..pos + 8].try_into().ok()?);
+        let body_start = pos + 8;
+        if id == b"fmt " && body_start + 16 <= n {
+            channels = Some(u16::from_le_bytes(buf[body_start + 2..body_start + 4].try_into().ok()?));
+            sample_rate = Some(u32::from_le_bytes(buf[body_start + 4..body_start + 8].try_into().ok()?));
+            byte_rate = Some(u32::from_le_bytes(buf[body_start + 8..body_start + 12].try_into().ok()?));
+        } else if id == b"data" {
+            data_size = Some(chunk_sz);
+            break;
+        }
+        let step = 8usize.saturating_add(chunk_sz as usize).saturating_add((chunk_sz as usize) & 1);
+        if step == 0 || pos + step <= pos {
+            break;
+        }
+        pos += step;
+    }
+
+    let sr = sample_rate?;
+    let ch = channels?;
+    let dur = match (data_size, byte_rate) {
+        (Some(ds), Some(br)) if br > 0 => Some((ds as f64 / br as f64) as f32),
+        _ => None,
+    };
+    Some((sr, ch, dur))
+}
+
+pub struct AudioHandler;
+
+impl AudioHandler {
+    pub fn is_supported_ext(ext: &str) -> bool {
+        matches!(ext, "wav" | "mp3" | "ogg" | "flac" | "m4a" | "aac")
+    }
+}
+
+impl AssetHandler for AudioHandler {
+    fn kind(&self) -> AssetKind {
+        AssetKind::Audio
+    }
+
+    fn can_handle(&self, rel_path: &str) -> bool {
+        Self::is_supported_ext(&extension_lower(rel_path))
+    }
+
+    fn inspect(
+        &self,
+        rel_path: &str,
+        blob_file: &Path,
+        _thumb_out: &Path,
+        _preview_out: &Path,
+    ) -> Result<HandlerOutput> {
+        let ext = extension_lower(rel_path);
+        let (sample_rate, channels, duration_secs) = if ext == "wav" {
+            match parse_wav_header(blob_file) {
+                Some((sr, ch, dur)) => (Some(sr), Some(ch), dur),
+                None => (None, None, None),
+            }
+        } else {
+            (None, None, None)
+        };
+        Ok(HandlerOutput {
+            asset_kind: AssetKind::Audio,
+            mime_type: guess_mime(&ext),
+            meta: AssetMeta {
+                audio: Some(AudioMeta {
+                    format: ext,
+                    duration_secs,
+                    sample_rate,
+                    channels,
+                }),
+                ..AssetMeta::default()
+            },
+            has_thumb: false,
+            has_preview: false,
+        })
+    }
+}
+
+pub struct SpineHandler;
+
+impl SpineHandler {
+    pub fn is_supported_ext(ext: &str) -> bool {
+        matches!(ext, "atlas" | "skel" | "spine")
+    }
+
+    /// Extract texture page filenames referenced by a Spine `.atlas` text file.
+    pub fn parse_atlas_pages(content: &str) -> Vec<String> {
+        let mut pages = Vec::new();
+        for raw_line in content.lines() {
+            let line = raw_line.trim().trim_start_matches('\u{feff}');
+            if line.is_empty() || line.contains(':') {
+                continue;
+            }
+            let lower = line.to_ascii_lowercase();
+            let looks_like_image = lower.ends_with(".png")
+                || lower.ends_with(".jpg")
+                || lower.ends_with(".jpeg")
+                || lower.ends_with(".webp")
+                || lower.ends_with(".tga");
+            if looks_like_image && !pages.iter().any(|p: &String| p == line) {
+                pages.push(line.to_string());
+            }
+        }
+        pages
+    }
+}
+
+impl AssetHandler for SpineHandler {
+    fn kind(&self) -> AssetKind {
+        AssetKind::Spine
+    }
+
+    fn can_handle(&self, rel_path: &str) -> bool {
+        Self::is_supported_ext(&extension_lower(rel_path))
+    }
+
+    fn inspect(
+        &self,
+        rel_path: &str,
+        blob_file: &Path,
+        _thumb_out: &Path,
+        _preview_out: &Path,
+    ) -> Result<HandlerOutput> {
+        let ext = extension_lower(rel_path);
+        let (role, atlas_pages) = if ext == "atlas" {
+            let pages = fs::read_to_string(blob_file)
+                .map(|txt| Self::parse_atlas_pages(&txt))
+                .unwrap_or_default();
+            ("atlas".to_string(), pages)
+        } else if ext == "skel" {
+            ("skeleton".to_string(), Vec::new())
+        } else {
+            ("project".to_string(), Vec::new())
+        };
+        Ok(HandlerOutput {
+            asset_kind: AssetKind::Spine,
+            mime_type: guess_mime(&ext),
+            meta: AssetMeta {
+                spine: Some(SpineMeta { role, atlas_pages }),
+                ..AssetMeta::default()
+            },
+            has_thumb: false,
+            has_preview: false,
+        })
+    }
+}
+
+pub struct FontHandler;
+
+impl FontHandler {
+    pub fn is_supported_ext(ext: &str) -> bool {
+        matches!(ext, "ttf" | "otf" | "woff" | "woff2" | "ttc")
+    }
+}
+
+impl AssetHandler for FontHandler {
+    fn kind(&self) -> AssetKind {
+        AssetKind::Font
+    }
+
+    fn can_handle(&self, rel_path: &str) -> bool {
+        Self::is_supported_ext(&extension_lower(rel_path))
+    }
+
+    fn inspect(
+        &self,
+        rel_path: &str,
+        _blob_file: &Path,
+        _thumb_out: &Path,
+        _preview_out: &Path,
+    ) -> Result<HandlerOutput> {
+        let ext = extension_lower(rel_path);
+        Ok(HandlerOutput {
+            asset_kind: AssetKind::Font,
+            mime_type: guess_mime(&ext),
+            meta: AssetMeta::default(),
+            has_thumb: false,
             has_preview: false,
         })
     }
@@ -255,6 +502,9 @@ impl HandlerRegistry {
             handlers: vec![
                 Box::new(ImageHandler),
                 Box::new(PsdHandler),
+                Box::new(AudioHandler),
+                Box::new(SpineHandler),
+                Box::new(FontHandler),
                 Box::new(GenericFileHandler),
             ],
         }
@@ -346,15 +596,24 @@ pub fn guess_mime(ext: &str) -> String {
         "gif" => "image/gif",
         "bmp" => "image/bmp",
         "svg" => "image/svg+xml",
+        "tga" => "image/x-tga",
+        "tif" | "tiff" => "image/tiff",
+        "exr" => "image/x-exr",
         "psd" | "psb" => "image/vnd.adobe.photoshop",
         "json" => "application/json",
-        "txt" | "md" => "text/plain",
+        "txt" | "md" | "atlas" => "text/plain",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "m4a" | "aac" => "audio/mp4",
         "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
         "ttf" => "font/ttf",
         "otf" => "font/otf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }

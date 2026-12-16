@@ -58,6 +58,7 @@ export interface AgentReviewRecord {
   findings: string[];
   suggested_note: string;
   raw_output: string;
+  has_raw_output?: boolean;
   applied_status: ReviewStatus | null;
   duration_ms: number;
   created_at: number;
@@ -169,6 +170,8 @@ export interface ProjectConfig {
   large_file_extensions: string[];
   large_ext_policy: LargeFilePolicy;
   lint_rules: LintRulesConfig;
+  ai_custom_prompt?: string;
+  ai_shared_asset_globs?: string[];
 }
 
 export interface GlobalConfig {
@@ -241,6 +244,7 @@ export interface ImageMeta {
   color_type: string;
   format: string;
   transparent_margin_pct: number | null;
+  has_preview?: boolean;
 }
 
 export interface PsdMeta {
@@ -255,9 +259,23 @@ export interface PsdMeta {
   has_preview: boolean;
 }
 
+export interface AudioMeta {
+  format: string;
+  duration_secs?: number | null;
+  sample_rate?: number | null;
+  channels?: number | null;
+}
+
+export interface SpineMeta {
+  role: string;
+  atlas_pages: string[];
+}
+
 export interface AssetMeta {
   image?: ImageMeta;
   psd?: PsdMeta;
+  audio?: AudioMeta;
+  spine?: SpineMeta;
 }
 
 export interface LintWarning {
@@ -352,6 +370,13 @@ export interface DiffResult {
   to_revision: RevisionRef;
   stats: DiffStats;
   items: DiffItem[];
+}
+
+export interface ScanProgressEvent {
+  phase: "walking" | "settling" | "hashing" | "storing" | "committing" | string;
+  current: number;
+  total: number;
+  current_path: string;
 }
 
 export interface ScanPreviewItem {
@@ -488,4 +513,22 @@ export interface AutoIngestNotice {
   modified: number;
   deleted: number;
   renamed: number;
+}
+
+export interface GcReport {
+  dry_run: boolean;
+  removed_db_blobs: number;
+  removed_object_files: number;
+  removed_thumb_files: number;
+  removed_preview_files: number;
+  removed_tmp_files: number;
+  freed_bytes: number;
+}
+
+export interface VaultVerifyReport {
+  checked_blobs: number;
+  missing_files: string[];
+  size_mismatches: string[];
+  hash_mismatches: string[];
+  ok: boolean;
 }
