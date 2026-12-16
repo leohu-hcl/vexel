@@ -7,6 +7,7 @@ import {
   FolderTree,
   History,
   Layers,
+  LayoutDashboard,
   Pin,
   Radar,
   RefreshCw,
@@ -35,6 +36,7 @@ export const HeaderBar: React.FC = () => {
     toSelector,
     nasNotices,
     selectProject,
+    setActiveTab,
     checkActiveSource,
     setCompareRange,
     selectBrowserRevision,
@@ -64,6 +66,21 @@ export const HeaderBar: React.FC = () => {
             ArtVault
           </span>
         </div>
+
+        {projects.length > 0 && (
+          <button
+            onClick={() => setActiveTab(activeTab === "dashboard" ? "diff" : "dashboard")}
+            title="多项目总览首页（查看全部项目的待审/返修/放行状态并一键巡检）"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+              activeTab === "dashboard"
+                ? "bg-indigo-600/20 border-indigo-500/50 text-indigo-300"
+                : "bg-bg-elevated hover:bg-bg-hover border-border-subtle text-text-secondary hover:text-text-primary"
+            }`}
+          >
+            <LayoutDashboard className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">项目总览</span>
+          </button>
+        )}
 
         {/* Project switcher */}
         <div className="relative flex items-center gap-1.5">
@@ -204,7 +221,7 @@ export const HeaderBar: React.FC = () => {
 
       {activeProject &&
         revisions.length > 0 &&
-        (activeTab === "browser" || activeTab === "lint") && (
+        (activeTab === "browser" || activeTab === "lint" || activeTab === "governance") && (
           <div className="flex items-center gap-2 bg-bg-base/80 border border-border-subtle rounded-lg px-2.5 py-1 text-xs">
             <span className="inline-flex items-center gap-1 text-[11px] text-text-muted">
               {activeTab === "lint" ? (
@@ -212,7 +229,11 @@ export const HeaderBar: React.FC = () => {
               ) : (
                 <FolderTree className="w-3.5 h-3.5 text-indigo-400" />
               )}
-              {activeTab === "lint" ? "体检快照" : "浏览快照"}
+              {activeTab === "lint"
+                ? "体检快照"
+                : activeTab === "governance"
+                  ? "治理快照"
+                  : "浏览快照"}
             </span>
             <select
               value={browserRevSelector}

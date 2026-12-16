@@ -15,6 +15,7 @@ import {
   FileImage,
   FileQuestion,
   FileText,
+  Film,
   FolderOpen,
   FolderTree,
   LayoutGrid,
@@ -22,11 +23,15 @@ import {
   Loader2,
   PanelLeft,
   PanelRight,
+  Play,
+  Plus,
+  Rocket,
   RotateCcw,
   Search,
   ShieldAlert,
   Sparkles,
   Square,
+  Tag,
   Type,
   X,
   XCircle,
@@ -49,6 +54,21 @@ import { AssetFolderTree } from "./AssetFolderTree";
 import { AssetPreviewPanel } from "./AssetPreviewPanel";
 import { buildFullNasPath, copyImageUrlToClipboard, openContextMenu } from "./ContextMenu";
 import { buildArtistFeedbackText } from "./DirectoryReportModal";
+import {
+  findSiblingSequencePaths,
+  naturalComparePath,
+  SequencePlayerModal,
+  type SequencePlayerSource,
+} from "./SequencePlayerModal";
+import {
+  type AspectBucketId,
+  COLOR_BUCKETS,
+  type ColorBucketId,
+  matchesAspectBucket,
+  matchesColorBucket,
+  matchesSizeBucket,
+  type SizeBucketId,
+} from "./visualFilterUtils";
 import {
   type BrowserAssetCategory,
   type BrowserSortKey,
@@ -121,6 +141,7 @@ export const AssetBrowserPane: React.FC = () => {
     jumpToDiffAsset,
     openDirectoryReviewModal,
     openDirectoryReportModal,
+    openSyncModal,
     cancelAgentBatch,
     showToast,
   } = useVaultStore();
@@ -132,6 +153,7 @@ export const AssetBrowserPane: React.FC = () => {
   const [previewOpen, setPreviewOpen] = useState(true);
   const [previewWidth, setPreviewWidth] = useState<number>(loadInitialPreviewWidth);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [sequenceSource, setSequenceSource] = useState<SequencePlayerSource | null>(null);
 
   const handlePreviewWidthChange = useCallback((w: number) => {
     const rounded = Math.round(w);
@@ -152,6 +174,11 @@ export const AssetBrowserPane: React.FC = () => {
   const [onlyLint, setOnlyLint] = useState(false);
   const [onlyMetadataOnly, setOnlyMetadataOnly] = useState(false);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilterValue>("all");
+  const [colorBucket, setColorBucket] = useState<ColorBucketId>("all");
+  const [sizeBucket, setSizeBucket] = useState<SizeBucketId>("all");
+  const [aspectBucket, setAspectBucket] = useState<AspectBucketId>("all");
+  const [tagFilter, setTagFilter] = useState<string>("all");
+  const [batchTagInput, setBatchTagInput] = useState("");
   const [sortBy, setSortBy] = useState<BrowserSortKey>("path_asc");
 
   // View display
@@ -278,10 +305,24 @@ export const AssetBrowserPane: React.FC = () => {
     onlyLint,
     onlyMetadataOnly,
     reviewFilter,
+    colorBucket,
+    sizeBucket,
+    aspectBucket,
+    tagFilter,
     sortBy,
     viewMode,
     browserRevSelector,
   ]);
+
+  const allProjectTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const e of revisionEntries) {
+      for (const t of e.tags ?? []) {
+        counts.set(t, (counts.get(t) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [revisionEntries]);
 
   // Base counters (before category/status filters)
   const statsSummary = useMemo(() => {
@@ -340,8 +381,34 @@ export const AssetBrowserPane: React.FC = () => {
           return false;
         }
       }
+      if (colorBucket !== "all" && !matchesColorBucket(e.meta.image?.dominant_colors, colorBucket)) {
+        return false;
+      }
+      if (
+        sizeBucket !== "all" &&
+        !matchesSizeBucket(
+          e.meta.image?.width ?? e.meta.psd?.width,
+          e.meta.image?.height ?? e.meta.psd?.height,
+          sizeBucket,
+        )
+      ) {
+        return false;
+      }
+      if (
+        aspectBucket !== "all" &&
+        !matchesAspectBucket(
+          e.meta.image?.width ?? e.meta.psd?.width,
+          e.meta.image?.height ?? e.meta.psd?.height,
+          aspectBucket,
+        )
+      ) {
+        return false;
+      }
+      if (tagFilter !== "all" && !(e.tags ?? []).includes(tagFilter)) {
+        return false;
+      }
       if (q) {
-        const hay = `${e.rel_path} ${e.human_note ?? ""} ${e.consumer_note ?? ""}`.toLowerCase();
+        const hay = `${e.rel_path} ${e.human_note ?? ""} ${e.consumer_note ?? ""} ${(e.tags ?? []).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -379,6 +446,10 @@ export const AssetBrowserPane: React.FC = () => {
     onlyLint,
     onlyMetadataOnly,
     reviewFilter,
+    colorBucket,
+    sizeBucket,
+    aspectBucket,
+    tagFilter,
     sortBy,
   ]);
 
@@ -435,7 +506,11 @@ export const AssetBrowserPane: React.FC = () => {
     category !== "all" ||
     onlyLint ||
     onlyMetadataOnly ||
-    reviewFilter !== "all";
+    reviewFilter !== "all" ||
+    colorBucket !== "all" ||
+    sizeBucket !== "all" ||
+    aspectBucket !== "all" ||
+    tagFilter !== "all";
 
   const resetAllFilters = () => {
     setSelectedDir("");
@@ -445,6 +520,10 @@ export const AssetBrowserPane: React.FC = () => {
     setOnlyLint(false);
     setOnlyMetadataOnly(false);
     setReviewFilter("all");
+    setColorBucket("all");
+    setSizeBucket("all");
+    setAspectBucket("all");
+    setTagFilter("all");
   };
 
   // Jump from a searched/filtered asset directly into its owning folder with the asset highlighted & centered
@@ -459,6 +538,10 @@ export const AssetBrowserPane: React.FC = () => {
       setOnlyLint(false);
       setOnlyMetadataOnly(false);
       setReviewFilter("all");
+      setColorBucket("all");
+      setSizeBucket("all");
+      setAspectBucket("all");
+      setTagFilter("all");
       if (isNoiseAsset(relPath)) {
         setHideNoise(false);
       }
@@ -622,6 +705,39 @@ export const AssetBrowserPane: React.FC = () => {
     await handleExport(dirPath === "" && recursive ? null : dirPaths, flat);
   };
 
+  const handleSyncPaths = (paths: string[], title: string, revSelector = browserRevSelector) => {
+    if (!activeProjectId || paths.length === 0) {
+      showToast("info", "没有可同步的文件");
+      return;
+    }
+    openSyncModal({
+      title,
+      fromSelector: null,
+      toSelector: revSelector,
+      relPaths: paths,
+      statusFilter: null,
+    });
+  };
+
+  const handleSyncDir = (dirPath: string, recursive: boolean) => {
+    const dirPaths = revisionEntries
+      .filter((e) => {
+        if (hideNoise && isNoiseAsset(e.rel_path)) return false;
+        if (!dirPath) return true;
+        const d = getDirPath(e.rel_path);
+        return recursive ? d === dirPath || d.startsWith(`${dirPath}/`) : d === dirPath;
+      })
+      .map((e) => e.rel_path);
+    if (dirPaths.length === 0) {
+      showToast("info", "该目录下没有可同步的文件");
+      return;
+    }
+    const label = dirPath
+      ? `目录 ${dirPath}${recursive ? "" : " (仅当前层)"}`
+      : "全部资产";
+    handleSyncPaths(dirPaths, label);
+  };
+
   const handlePullSingle = async (relPath: string) => {
     if (!activeProjectId) return;
     try {
@@ -680,6 +796,41 @@ export const AssetBrowserPane: React.FC = () => {
     }
   };
 
+  const handleUpdateAssetTags = async (entry: RevisionEntry, tags: string[]) => {
+    if (!activeProjectId) return;
+    try {
+      const saved = await api.setAssetTags(activeProjectId, entry.rel_path, tags);
+      useVaultStore.setState((st) => ({
+        revisionEntries: st.revisionEntries.map((e) =>
+          e.rel_path === entry.rel_path ? { ...e, tags: saved } : e,
+        ),
+      }));
+    } catch (err) {
+      showToast("error", `保存标签失败: ${String(err)}`);
+    }
+  };
+
+  const handleBatchAddTag = async () => {
+    const clean = batchTagInput.trim().replace(/^#+/, "").trim();
+    if (!activeProjectId || !clean || checkedItems.length === 0) return;
+    try {
+      const rels = checkedItems.map((i) => i.rel_path);
+      await api.batchAddAssetTag(activeProjectId, rels, clean);
+      const relSet = new Set(rels);
+      useVaultStore.setState((st) => ({
+        revisionEntries: st.revisionEntries.map((e) => {
+          if (!relSet.has(e.rel_path)) return e;
+          const next = Array.from(new Set([...(e.tags ?? []), clean])).sort();
+          return { ...e, tags: next };
+        }),
+      }));
+      setBatchTagInput("");
+      showToast("success", `已为 ${checkedItems.length} 项资产添加标签 #${clean}`);
+    } catch (err) {
+      showToast("error", `批量打标签失败: ${String(err)}`);
+    }
+  };
+
   const toggleCheck = (relPath: string, shiftKey = false) => {
     setCheckedSet((prev) => {
       const next = new Set(prev);
@@ -721,18 +872,58 @@ export const AssetBrowserPane: React.FC = () => {
     }
   };
 
+  const entryImageUrl = (e: RevisionEntry): string | null =>
+    e.preview_key
+      ? previewUrl(e.preview_key)
+      : e.asset_kind === "image" && e.storage_state !== "metadata_only"
+        ? blobUrl(e.sha256, e.rel_path)
+        : null;
+
+  const openSequenceForEntries = (entries: RevisionEntry[], title: string) => {
+    const frames = [...entries]
+      .sort((a, b) => naturalComparePath(a.rel_path, b.rel_path))
+      .map((item) => {
+        const url = entryImageUrl(item);
+        return url ? { label: getFileName(item.rel_path), url } : null;
+      })
+      .filter((x): x is { label: string; url: string } => x !== null);
+    if (frames.length < 2) {
+      showToast("info", "至少需要 2 张有效图片才能播放序列帧");
+      return;
+    }
+    setSequenceSource({ mode: "frames", title, frames });
+  };
+
+  const openSpriteSheetForEntry = (entry: RevisionEntry) => {
+    const url = entryImageUrl(entry);
+    if (!url) {
+      showToast("info", "该资源无法作为图片雪碧图播放");
+      return;
+    }
+    setSequenceSource({
+      mode: "sheet",
+      title: getFileName(entry.rel_path),
+      url,
+      width: entry.meta.image?.width ?? entry.meta.psd?.width,
+      height: entry.meta.image?.height ?? entry.meta.psd?.height,
+    });
+  };
+
   const handleEntryContextMenu = (e: React.MouseEvent, entry: RevisionEntry) => {
     if (!activeProject) return;
     setSelectedEntryPath(entry.rel_path);
     const fileName = getFileName(entry.rel_path);
     const fullNas = buildFullNasPath(activeProject.source_path, entry.rel_path);
-    const imgUrl = entry.preview_key
-      ? previewUrl(entry.preview_key)
-      : entry.asset_kind === "image" && entry.storage_state !== "metadata_only"
-        ? blobUrl(entry.sha256, entry.rel_path)
-        : null;
+    const imgUrl = entryImageUrl(entry);
     const isPsdMissingPreview = isPsdAsset(entry) && !entry.preview_key;
     const multiBatch = checkedItems.length > 1 && checkedSet.has(entry.rel_path);
+    const multiImageItems = multiBatch ? checkedItems.filter((i) => !!entryImageUrl(i)) : [];
+    const siblingSeqPaths = imgUrl
+      ? findSiblingSequencePaths(
+          entry.rel_path,
+          revisionEntries.filter((it) => !!entryImageUrl(it)).map((it) => it.rel_path),
+        )
+      : [];
     const entryDir = getDirPath(entry.rel_path);
     const canJumpToFolder =
       query.trim() !== "" ||
@@ -759,6 +950,28 @@ export const AssetBrowserPane: React.FC = () => {
         : []),
       ...(multiBatch
         ? [
+            ...(multiImageItems.length >= 2
+              ? [
+                  {
+                    label: `播放已选序列帧 (${multiImageItems.length} 帧)...`,
+                    icon: <Play className="w-3.5 h-3.5 text-emerald-400" />,
+                    onClick: () =>
+                      openSequenceForEntries(
+                        multiImageItems,
+                        `已选序列帧 (${multiImageItems.length} 帧)`,
+                      ),
+                  },
+                ]
+              : []),
+            {
+              label: `同步已选 ${checkedItems.length} 项到引擎...`,
+              icon: <Rocket className="w-3.5 h-3.5 text-emerald-400" />,
+              onClick: () =>
+                handleSyncPaths(
+                  checkedItems.map((i) => i.rel_path),
+                  `已选 ${checkedItems.length} 项`,
+                ),
+            },
             {
               label: `导出已选 ${checkedItems.length} 项（保留目录）...`,
               icon: <Download className="w-3.5 h-3.5 text-indigo-400" />,
@@ -804,6 +1017,11 @@ export const AssetBrowserPane: React.FC = () => {
       ...(entry.storage_state !== "metadata_only"
         ? [
             {
+              label: "同步此文件到引擎...",
+              icon: <Rocket className="w-3.5 h-3.5 text-emerald-400" />,
+              onClick: () => handleSyncPaths([entry.rel_path], `单文件 ${fileName}`),
+            },
+            {
               label: "导出此历史版本文件...",
               icon: <Download className="w-3.5 h-3.5" />,
               onClick: () => handleExport([entry.rel_path], false),
@@ -827,6 +1045,24 @@ export const AssetBrowserPane: React.FC = () => {
         : []),
       ...(imgUrl
         ? [
+            ...(siblingSeqPaths.length >= 2
+              ? [
+                  {
+                    label: `播放同组序列帧 (${siblingSeqPaths.length} 帧)...`,
+                    icon: <Play className="w-3.5 h-3.5 text-emerald-400" />,
+                    onClick: () => {
+                      const pathSet = new Set(siblingSeqPaths);
+                      const matched = revisionEntries.filter((it) => pathSet.has(it.rel_path));
+                      openSequenceForEntries(matched, `${fileName} 同组序列`);
+                    },
+                  },
+                ]
+              : []),
+            {
+              label: "按雪碧图 (Sprite Sheet) 切分播放...",
+              icon: <Film className="w-3.5 h-3.5 text-indigo-400" />,
+              onClick: () => openSpriteSheetForEntry(entry),
+            },
             {
               label: "全屏看图 (Space)",
               icon: <FileImage className="w-3.5 h-3.5 text-indigo-400" />,
@@ -935,6 +1171,7 @@ export const AssetBrowserPane: React.FC = () => {
           onSelectDir={setSelectedDir}
           onToggleIncludeSubdirs={setIncludeSubdirs}
           onExportDir={handleExportDir}
+          onSyncDir={handleSyncDir}
           onReviewDir={openDirectoryReviewModal}
           onViewDirReport={openDirectoryReportModal}
           showToast={showToast}
@@ -1250,6 +1487,100 @@ export const AssetBrowserPane: React.FC = () => {
           </div>
         </div>
 
+        {/* Toolbar Row 2.5: Visual Library Filters (Dominant Hue + Size/Aspect + Asset Tags) */}
+        <div className="px-3 py-1.5 border-b border-border-subtle/70 bg-bg-surface/30 flex flex-wrap items-center gap-2 text-[11px]">
+          {/* Dominant Hue Swatches */}
+          <div className="flex items-center gap-1" title="按贴图主色调筛选（基于入库/补算提取的 Top-3 主色）">
+            <span className="text-[10.5px] text-text-muted mr-0.5">色系:</span>
+            <button
+              onClick={() => setColorBucket("all")}
+              className={`px-1.5 py-0.2 rounded border text-[10px] cursor-pointer ${
+                colorBucket === "all"
+                  ? "bg-indigo-600/25 border-indigo-500/50 text-indigo-200 font-medium"
+                  : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+              }`}
+            >
+              全
+            </button>
+            {COLOR_BUCKETS.map((c) => (
+              <button
+                key={c.id}
+                onClick={() => setColorBucket((prev) => (prev === c.id ? "all" : c.id))}
+                title={`按${c.label}色系筛选`}
+                style={{ backgroundColor: c.swatch }}
+                className={`w-4 h-4 rounded-full border cursor-pointer transition ${
+                  colorBucket === c.id
+                    ? "ring-2 ring-white border-white scale-110"
+                    : "border-black/30 opacity-80 hover:opacity-100"
+                }`}
+              />
+            ))}
+          </div>
+
+          <div className="h-3.5 w-px bg-border-subtle" />
+
+          {/* Dimension & Aspect Range */}
+          <select
+            value={sizeBucket}
+            onChange={(e) => setSizeBucket(e.target.value as SizeBucketId)}
+            className="bg-bg-base border border-border-subtle rounded-md px-2 py-0.5 text-[11px] text-text-secondary cursor-pointer"
+          >
+            <option value="all">全部尺寸</option>
+            <option value="small">小图标 (≤128px)</option>
+            <option value="medium">中等 (129~512px)</option>
+            <option value="large">大图 (&gt;512px)</option>
+          </select>
+
+          <select
+            value={aspectBucket}
+            onChange={(e) => setAspectBucket(e.target.value as AspectBucketId)}
+            className="bg-bg-base border border-border-subtle rounded-md px-2 py-0.5 text-[11px] text-text-secondary cursor-pointer"
+          >
+            <option value="all">全部比例</option>
+            <option value="square">1:1 方形</option>
+            <option value="landscape">横版 (W&gt;H)</option>
+            <option value="portrait">竖版 (H&gt;W)</option>
+          </select>
+
+          {/* Asset Tag Filter */}
+          <div className="inline-flex items-center gap-1 bg-bg-base border border-border-subtle rounded-md px-2 py-0.5">
+            <Tag className="w-3 h-3 text-indigo-400" />
+            <select
+              value={tagFilter}
+              onChange={(e) => setTagFilter(e.target.value)}
+              className="bg-transparent text-[11px] text-text-secondary focus:outline-none cursor-pointer"
+            >
+              <option value="all">
+                {allProjectTags.length > 0
+                  ? `全部标签 (${allProjectTags.length})`
+                  : "暂无标签"}
+              </option>
+              {allProjectTags.map(([tag, cnt]) => (
+                <option key={tag} value={tag}>
+                  #{tag} ({cnt})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {(colorBucket !== "all" ||
+            sizeBucket !== "all" ||
+            aspectBucket !== "all" ||
+            tagFilter !== "all") && (
+            <button
+              onClick={() => {
+                setColorBucket("all");
+                setSizeBucket("all");
+                setAspectBucket("all");
+                setTagFilter("all");
+              }}
+              className="px-1.5 py-0.5 rounded bg-bg-elevated hover:bg-bg-hover text-[10.5px] text-text-muted hover:text-text-primary cursor-pointer"
+            >
+              重置视觉筛选
+            </button>
+          )}
+        </div>
+
         {/* Breadcrumb + Live Summary Bar */}
         <div className="px-3 py-1.5 border-b border-border-subtle/80 bg-bg-base/60 flex items-center justify-between gap-2 text-[11px]">
           <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
@@ -1301,6 +1632,30 @@ export const AssetBrowserPane: React.FC = () => {
             <span>
               {filtered.length} / {revisionEntries.length} 项 · {formatBytes(filteredBytes)}
             </span>
+            {filtered.length > 0 && (
+              <button
+                onClick={() => {
+                  const syncable = filtered
+                    .filter((e) => e.storage_state !== "metadata_only")
+                    .map((e) => e.rel_path);
+                  const title = selectedDir
+                    ? `目录 ${selectedDir}${includeSubdirs ? "" : " (仅当前层)"}`
+                    : hasActiveFilters
+                      ? `当前筛选 (${syncable.length} 项)`
+                      : `全部资产 (${syncable.length} 项)`;
+                  handleSyncPaths(syncable, title);
+                }}
+                title={
+                  selectedDir
+                    ? `按项目引擎映射将目录「${selectedDir}」下当前列表中的文件同步到目标 Unity 工程`
+                    : "将当前筛选结果中的文件按映射规则同步到目标 Unity 工程"
+                }
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 font-sans font-medium text-[10.5px] cursor-pointer transition"
+              >
+                <Rocket className="w-3 h-3" />
+                {selectedDir ? "同步当前目录" : "同步当前列表"}
+              </button>
+            )}
             <label
               title="勾选后导出时将所有文件平铺到目标目录根下（不保留原目录层级）"
               className="hidden xl:inline-flex items-center gap-1 font-sans text-text-secondary cursor-pointer"
@@ -1425,6 +1780,18 @@ export const AssetBrowserPane: React.FC = () => {
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
+                onClick={() =>
+                  handleSyncPaths(
+                    checkedItems.map((i) => i.rel_path),
+                    `已选 ${checkedItems.length} 项`,
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer"
+              >
+                <Rocket className="w-3 h-3" />
+                同步选中到引擎 ({checkedItems.length})
+              </button>
+              <button
                 onClick={() => handleExport(checkedItems.map((i) => i.rel_path), flatExport)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium cursor-pointer"
               >
@@ -1455,6 +1822,26 @@ export const AssetBrowserPane: React.FC = () => {
                   补拉实体 ({checkedMetaOnlyCount})
                 </button>
               )}
+              <div className="inline-flex items-center gap-1 bg-bg-base/80 border border-indigo-500/35 rounded-lg px-1.5 py-0.5">
+                <Tag className="w-3 h-3 text-indigo-400" />
+                <input
+                  value={batchTagInput}
+                  onChange={(e) => setBatchTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleBatchAddTag();
+                  }}
+                  placeholder="批量加标签..."
+                  className="w-24 bg-transparent text-[11px] text-text-primary placeholder:text-text-muted focus:outline-none"
+                />
+                <button
+                  onClick={handleBatchAddTag}
+                  disabled={!batchTagInput.trim()}
+                  className="p-0.5 rounded hover:bg-indigo-600/30 text-indigo-300 disabled:opacity-35 cursor-pointer"
+                  title="为所有已选资产添加该标签"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
               <button
                 onClick={() => handleBatchReviewStatus(checkedItems, "approved")}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-300 text-[11px] cursor-pointer"
@@ -1836,6 +2223,7 @@ export const AssetBrowserPane: React.FC = () => {
       {/* 3. Right Interactive Preview & History Panel (always mounted so Lightbox works even when side panel is collapsed) */}
       <AssetPreviewPanel
         entry={activeEntry}
+        allEntries={revisionEntries}
         activeProject={activeProject}
         browserRevSelector={browserRevSelector}
         latestRevId={revisions[0]?.id ?? null}
@@ -1848,6 +2236,9 @@ export const AssetBrowserPane: React.FC = () => {
         onSetLightboxOpen={setLightboxOpen}
         onStepEntry={stepEntry}
         onExportSingle={(rel) => handleExport([rel], false)}
+        onSyncSingle={(rel, revSel) =>
+          handleSyncPaths([rel], `单文件 ${getFileName(rel)}`, revSel ?? browserRevSelector)
+        }
         onPullMetadataBlob={handlePullSingle}
         onBackfillPsd={handleBackfillPsd}
         refreshingPsd={refreshingPsd}
@@ -1861,8 +2252,16 @@ export const AssetBrowserPane: React.FC = () => {
             setSelectedEntryPath(curPath);
           }
         }}
+        onPlaySpriteSheet={openSpriteSheetForEntry}
+        onUpdateTags={handleUpdateAssetTags}
         onContextMenu={handleEntryContextMenu}
         showToast={showToast}
+      />
+
+      <SequencePlayerModal
+        source={sequenceSource}
+        defaultBg={gridBg}
+        onClose={() => setSequenceSource(null)}
       />
     </div>
   );

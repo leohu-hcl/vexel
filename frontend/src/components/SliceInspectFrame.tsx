@@ -3,6 +3,9 @@ import { canvasBgClass, type CanvasBgMode } from "./assetBrowserUtils";
 
 export type SliceAnchorAlign = "center" | "top-left" | "bottom-center";
 
+export type ChannelViewMode = "rgba" | "r" | "g" | "b" | "alpha";
+export type TilePreviewMode = 1 | 2 | 3;
+
 export type NineSliceSymmetry = "hv" | "all" | "free";
 
 export interface NineSliceGuides {
@@ -213,16 +216,17 @@ export function measureAlphaBounds(
 }
 
 /**
- * Render an Alpha Channel + Faint-Noise Heatmap image:
- * - `alpha === 0`: solid dark `#090a0e`
- * - `1 <= alpha <= 15`: bright neon red `#ff2850` (immediately reveals dirty ghost alpha pixels!)
- * - `alpha > 15`: grayscale `[a, a, a]`
+ * Render an isolated channel view:
+ * - `"r" | "g" | "b"`: grayscale single channel (ideal for ORM / Mask / Normal inspection)
+ * - `"alpha"`: grayscale alpha + neon red `#ff2850` heatmap for faint ghost pixels (`1 <= a <= 15`)
  */
-export function buildAlphaInspectDataUrl(
+export function buildChannelInspectDataUrl(
   img: HTMLImageElement,
   srcKey: string,
+  channel: Exclude<ChannelViewMode, "rgba">,
 ): string | null {
-  const cached = alphaMapCache.get(srcKey);
+  const cacheKey = `${srcKey}::${channel}`;
+  const cached = alphaMapCache.get(cacheKey);
   if (cached) return cached;
 
   const natW = img.naturalWidth;
@@ -245,28 +249,39 @@ export function buildAlphaInspectDataUrl(
     ctx.drawImage(img, 0, 0, w, h);
     const imgData = ctx.getImageData(0, 0, w, h);
     const d = imgData.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const a = d[i + 3];
-      if (a === 0) {
-        d[i] = 9;
-        d[i + 1] = 10;
-        d[i + 2] = 14;
-        d[i + 3] = 255;
-      } else if (a <= 15) {
-        d[i] = 255;
-        d[i + 1] = 40;
-        d[i + 2] = 80;
-        d[i + 3] = 255;
-      } else {
-        d[i] = a;
-        d[i + 1] = a;
-        d[i + 2] = a;
+    if (channel === "alpha") {
+      for (let i = 0; i < d.length; i += 4) {
+        const a = d[i + 3];
+        if (a === 0) {
+          d[i] = 9;
+          d[i + 1] = 10;
+          d[i + 2] = 14;
+          d[i + 3] = 255;
+        } else if (a <= 15) {
+          d[i] = 255;
+          d[i + 1] = 40;
+          d[i + 2] = 80;
+          d[i + 3] = 255;
+        } else {
+          d[i] = a;
+          d[i + 1] = a;
+          d[i + 2] = a;
+          d[i + 3] = 255;
+        }
+      }
+    } else {
+      const chOffset = channel === "r" ? 0 : channel === "g" ? 1 : 2;
+      for (let i = 0; i < d.length; i += 4) {
+        const v = d[i + chOffset];
+        d[i] = v;
+        d[i + 1] = v;
+        d[i + 2] = v;
         d[i + 3] = 255;
       }
     }
     ctx.putImageData(imgData, 0, 0);
     const url = canvas.toDataURL("image/png");
-    cacheLru(alphaMapCache, MAX_ALPHA_MAP_CACHE, srcKey, url);
+    cacheLru(alphaMapCache, MAX_ALPHA_MAP_CACHE, cacheKey, url);
     return url;
   } catch {
     return null;
@@ -274,6 +289,13 @@ export function buildAlphaInspectDataUrl(
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+export function buildAlphaInspectDataUrl(
+  img: HTMLImageElement,
+  srcKey: string,
+): string | null {
+  return buildChannelInspectDataUrl(img, srcKey, "alpha");
 }
 
 export function getOrCapturePixelBuffer(img: HTMLImageElement, srcKey: string) {
@@ -410,6 +432,8 @@ interface SliceCanvasBoxProps {
   showTrimBox?: boolean;
   showCrosshair?: boolean;
   alphaInspectMode?: boolean;
+  channelMode?: ChannelViewMode;
+  tileMode?: TilePreviewMode;
   nineSlice?: NineSliceGuides | null;
   nineSliceSymmetry?: NineSliceSymmetry;
   onNineSliceChange?: (next: NineSliceGuides) => void;
@@ -422,6 +446,7 @@ interface SliceCanvasBoxProps {
   onBoundsReady?: (bounds: AlphaBounds | null) => void;
   onNaturalSize?: (w: number, h: number) => void;
   className?: string;
+  children?: React.ReactNode;
 }
 
 export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
@@ -441,6 +466,8 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
   showTrimBox = true,
   showCrosshair = false,
   alphaInspectMode = false,
+  channelMode,
+  tileMode = 1,
   nineSlice = null,
   nineSliceSymmetry = "hv",
   onNineSliceChange,
@@ -453,6 +480,7 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
   onBoundsReady,
   onNaturalSize,
   className = "",
+  children,
 }) => {
   const boxRef = React.useRef<HTMLDivElement | null>(null);
   const imgRef = React.useRef<HTMLImageElement | null>(null);
@@ -460,9 +488,10 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
     w: knownWidth ?? 0,
     h: knownHeight ?? 0,
   });
+  const effectiveChannel: ChannelViewMode = channelMode ?? (alphaInspectMode ? "alpha" : "rgba");
   const [bounds, setBounds] = useState<AlphaBounds | null>(() => getCachedAlphaBounds(src));
-  const [alphaMapUrl, setAlphaMapUrl] = useState<string | null>(
-    () => alphaMapCache.get(src) ?? null,
+  const [channelMapUrl, setChannelMapUrl] = useState<string | null>(() =>
+    effectiveChannel !== "rgba" ? alphaMapCache.get(`${src}::${effectiveChannel}`) ?? null : null,
   );
   const [draggingEdge, setDraggingEdge] = useState<NineSliceEdge | null>(null);
   const [hoverEdge, setHoverEdge] = useState<NineSliceEdge | null>(null);
@@ -477,7 +506,9 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
     setNatSize({ w: knownWidth ?? 0, h: knownHeight ?? 0 });
     const cached = getCachedAlphaBounds(src);
     setBounds(cached);
-    setAlphaMapUrl(alphaMapCache.get(src) ?? null);
+    setChannelMapUrl(
+      effectiveChannel !== "rgba" ? alphaMapCache.get(`${src}::${effectiveChannel}`) ?? null : null,
+    );
     onBoundsReady?.(cached);
     if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
       onImageReady?.(imgRef.current);
@@ -486,11 +517,21 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
   }, [src, knownWidth, knownHeight]);
 
   useEffect(() => {
-    if (!alphaInspectMode || alphaMapUrl || !imgRef.current?.complete) return;
-    if (imgRef.current.naturalWidth > 0) {
-      setAlphaMapUrl(buildAlphaInspectDataUrl(imgRef.current, src));
+    if (effectiveChannel === "rgba") {
+      setChannelMapUrl(null);
+      return;
     }
-  }, [alphaInspectMode, alphaMapUrl, src]);
+    const cached = alphaMapCache.get(`${src}::${effectiveChannel}`);
+    if (cached) {
+      setChannelMapUrl(cached);
+      return;
+    }
+    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      setChannelMapUrl(buildChannelInspectDataUrl(imgRef.current, src, effectiveChannel));
+    } else {
+      setChannelMapUrl(null);
+    }
+  }, [effectiveChannel, src]);
 
   const effectiveW = natSize.w || knownWidth || 0;
   const effectiveH = natSize.h || knownHeight || 0;
@@ -528,8 +569,8 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
     const measured = measureAlphaBounds(img, src);
     setBounds(measured);
     onBoundsReady?.(measured);
-    if (alphaInspectMode) {
-      setAlphaMapUrl(buildAlphaInspectDataUrl(img, src));
+    if (effectiveChannel !== "rgba") {
+      setChannelMapUrl(buildChannelInspectDataUrl(img, src, effectiveChannel));
     }
   };
 
@@ -694,12 +735,12 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
         opacity,
       }}
       className={`relative shrink-0 ${canvasBgClass(
-        alphaInspectMode ? "dark" : canvasBg,
+        effectiveChannel !== "rgba" ? "dark" : canvasBg,
       )} ring-1 ring-indigo-400/80 shadow-[0_0_0_1px_rgba(0,0,0,0.75),0_10px_28px_rgba(0,0,0,0.55)] ${
         eyedropperActive ? "pointer-events-auto cursor-crosshair" : ""
       } ${fitted ? "" : "max-w-full max-h-full inline-flex"} ${className}`}
     >
-      {/* Hidden source img ensures measurement & alpha extraction stay active even when alpha heatmap is shown */}
+      {/* Hidden source img ensures measurement & channel extraction stay active even when channel/tile view is shown */}
       <img
         ref={imgRef}
         src={src}
@@ -711,7 +752,7 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
           imageRendering: pixelated ? "pixelated" : "auto",
         }}
         className={
-          alphaInspectMode && alphaMapUrl
+          tileMode > 1 || (effectiveChannel !== "rgba" && channelMapUrl)
             ? "hidden"
             : fitted
               ? "w-full h-full block select-none pointer-events-none"
@@ -719,20 +760,33 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
         }
       />
 
-      {alphaInspectMode && alphaMapUrl && (
-        <img
-          src={alphaMapUrl}
-          alt={`${alt} (Alpha)`}
-          draggable={false}
+      {tileMode > 1 ? (
+        <div
           style={{
+            backgroundImage: `url("${effectiveChannel !== "rgba" && channelMapUrl ? channelMapUrl : src}")`,
+            backgroundRepeat: "repeat",
+            backgroundSize: `${100 / tileMode}% ${100 / tileMode}%`,
             imageRendering: pixelated ? "pixelated" : "auto",
           }}
-          className={
-            fitted
-              ? "w-full h-full block select-none pointer-events-none"
-              : "max-w-full max-h-full object-contain block select-none pointer-events-none"
-          }
+          className="w-full h-full pointer-events-none"
         />
+      ) : (
+        effectiveChannel !== "rgba" &&
+        channelMapUrl && (
+          <img
+            src={channelMapUrl}
+            alt={`${alt} (${effectiveChannel.toUpperCase()})`}
+            draggable={false}
+            style={{
+              imageRendering: pixelated ? "pixelated" : "auto",
+            }}
+            className={
+              fitted
+                ? "w-full h-full block select-none pointer-events-none"
+                : "max-w-full max-h-full object-contain block select-none pointer-events-none"
+            }
+          />
+        )
       )}
 
       {/* Center Crosshair */}
@@ -944,6 +998,8 @@ export const SliceCanvasBox: React.FC<SliceCanvasBoxProps> = ({
           className="absolute pointer-events-none border border-dashed border-amber-400/95 shadow-[0_0_0_1px_rgba(0,0,0,0.55)]"
         />
       )}
+
+      {children}
     </div>
   );
 };
@@ -955,6 +1011,8 @@ interface SliceMetricsHudProps {
   showTrimBox: boolean;
   pixelSample?: PixelSample | null;
   alphaInspectMode?: boolean;
+  channelMode?: ChannelViewMode;
+  tileMode?: TilePreviewMode;
 }
 
 export const SliceMetricsHud: React.FC<SliceMetricsHudProps> = ({
@@ -964,7 +1022,10 @@ export const SliceMetricsHud: React.FC<SliceMetricsHudProps> = ({
   showTrimBox,
   pixelSample = null,
   alphaInspectMode = false,
+  channelMode,
+  tileMode = 1,
 }) => {
+  const effectiveChannel: ChannelViewMode = channelMode ?? (alphaInspectMode ? "alpha" : "rgba");
   const w = bounds?.width || width || 0;
   const h = bounds?.height || height || 0;
   if (!w || !h) return null;
@@ -1018,8 +1079,17 @@ export const SliceMetricsHud: React.FC<SliceMetricsHudProps> = ({
             微透明噪点 {bounds.faintNoisePixels}px
           </span>
         )}
-        {alphaInspectMode && (
-          <span className="text-pink-300">Alpha视图（红=微透明噪点 1~15）</span>
+        {effectiveChannel !== "rgba" && (
+          <span className="text-pink-300">
+            {effectiveChannel === "alpha"
+              ? "Alpha视图（红=微透明噪点 1~15）"
+              : `${effectiveChannel.toUpperCase()} 单通道视图`}
+          </span>
+        )}
+        {tileMode > 1 && (
+          <span className="text-teal-300">
+            无缝平铺 {tileMode}×{tileMode}
+          </span>
         )}
       </div>
 

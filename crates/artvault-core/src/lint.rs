@@ -211,6 +211,8 @@ mod tests {
                 has_alpha: true,
                 transparent_margin_pct: Some(50.0),
                 has_preview: false,
+                dhash: None,
+                dominant_colors: Vec::new(),
             }),
             ..Default::default()
         }

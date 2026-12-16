@@ -1,8 +1,10 @@
 pub mod agent_review;
+pub mod analytics;
 pub mod config;
 pub mod db;
 pub mod diff;
 pub mod error;
+pub mod export_pipeline;
 pub mod handler;
 pub mod lint;
 pub mod models;
@@ -10,6 +12,7 @@ pub mod psd_handler;
 pub mod report;
 pub mod scanner;
 pub mod storage;
+pub mod webhook;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -22,19 +25,21 @@ use crate::error::{Result, VaultError};
 use crate::lint::CompiledLintRules;
 use crate::models::{
     AgentReviewConfig, AgentReviewRecord, AgentRiskLevel, AgentToolKind, AgentVerdict,
-    AuditLogEntry, DiffResult, ExportResult, ExportedFile, GcReport, PixelDiffSummary, Project,
-    ProjectConfig, ReviewProgress, ReviewStateRecord, ReviewStatus, ReviewUpdateRequest, Revision,
-    RevisionEntry, RevisionRef, ScanPreviewResult, ScanProgressEvent, SourceCheckResult,
-    StorageState, StorageStats, VaultVerifyReport,
+    AssetAnnotation, AuditLogEntry, CreateAnnotationRequest, DiffResult, ExportProcessOptions,
+    ExportResult, GcReport, GovernanceReport, PixelDiffSummary, Project, ProjectConfig,
+    ProjectOverviewItem, ProjectProfileBundle, ProjectTagCount, ReviewProgress, ReviewStateRecord,
+    ReviewStatus, ReviewUpdateRequest, Revision, RevisionEntry, RevisionRef, ScanPreviewResult,
+    ScanProgressEvent, SourceCheckResult, StorageStats, SyncResult, VaultVerifyReport,
+    VisualFeatureBackfillResult,
 };
-use crate::report::write_report_file;
+use crate::report::write_report_file_with_options;
 use crate::scanner::{
     dry_run_scan, dry_run_scan_with_hooks, ingest_snapshot, ingest_snapshot_with_hooks,
     pull_metadata_only_entry_checked, refresh_psd_previews_for_revision,
 };
 use crate::storage::{
     blob_path, check_source_accessible, dir_size_bytes, ensure_vault_dirs, existing_preview_path,
-    export_blob_copy, hash_file_sha256, sweep_orphaned_files, thumb_path,
+    hash_file_sha256, sweep_orphaned_files, thumb_path,
 };
 
 pub struct VaultEngine {
@@ -193,6 +198,7 @@ impl VaultEngine {
                     match status {
                         ReviewStatus::Pending => progress.pending += 1,
                         ReviewStatus::Approved => progress.approved += 1,
+                        ReviewStatus::Rejected => progress.rejected += 1,
                         ReviewStatus::Synced => progress.synced += 1,
                         ReviewStatus::Ignored => progress.ignored += 1,
                     }
@@ -354,6 +360,7 @@ impl VaultEngine {
         let review_map = self.db.get_review_states_map(&project.id)?;
         let last_synced_notes = self.db.get_last_synced_notes_map(&project.id)?;
         let agent_reviews = self.db.get_latest_agent_reviews_map(&project.id)?;
+        let tags_map = self.db.get_project_asset_tags_map(&project.id)?;
         // Evaluate lint rules dynamically & attach review / sync / agent metadata
         let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
         let path_set_lower: std::collections::HashSet<String> = entries
@@ -395,6 +402,9 @@ impl VaultEngine {
             }
             e.last_consumer_note = last_synced_notes.get(&e.rel_path).cloned();
             e.agent_review = agent_reviews.get(&key).cloned();
+            if let Some(t) = tags_map.get(&e.rel_path) {
+                e.tags = t.clone();
+            }
         }
         Ok(entries)
     }
@@ -493,6 +503,14 @@ impl VaultEngine {
 
         if let Some(st) = status_filter {
             items.retain(|i| i.review_status == st);
+        }
+
+        // Attach current-version canvas annotations so both UI & `artvault-cli diff --json` see rework pins
+        let ann_map = self.db.list_project_annotations_map(&project.id)?;
+        for it in &mut items {
+            if let Some(anns) = ann_map.get(&(it.rel_path.clone(), it.content_fingerprint.clone())) {
+                it.annotations = anns.clone();
+            }
         }
 
         Ok(DiffResult {
@@ -729,6 +747,11 @@ impl VaultEngine {
         })
     }
 
+    pub fn resolve_revision(&self, project_id: &str, selector: &str) -> Result<Revision> {
+        let project = self.db.get_project(project_id)?;
+        self.db.resolve_revision(&project.id, selector)
+    }
+
     pub fn export_files(
         &self,
         project_id: &str,
@@ -737,82 +760,59 @@ impl VaultEngine {
         output_dir: &Path,
         flat: bool,
     ) -> Result<ExportResult> {
-        let project = self.db.get_project(project_id)?;
-        let rev = self.db.resolve_revision(&project.id, revision_selector)?;
-        let entries = self.db.get_revision_entries(&rev.id)?;
-        std::fs::create_dir_all(output_dir)?;
+        self.export_files_with_options(
+            project_id,
+            revision_selector,
+            rel_paths,
+            output_dir,
+            flat,
+            &ExportProcessOptions::default(),
+        )
+    }
 
-        let targets: Vec<String> = match rel_paths {
-            Some(list) if !list.is_empty() => list.to_vec(),
-            _ => entries.iter().map(|e| e.rel_path.clone()).collect(),
-        };
+    pub fn export_files_with_options(
+        &self,
+        project_id: &str,
+        revision_selector: &str,
+        rel_paths: Option<&[String]>,
+        output_dir: &Path,
+        flat: bool,
+        opts: &ExportProcessOptions,
+    ) -> Result<ExportResult> {
+        crate::export_pipeline::export_files_processed(
+            self,
+            project_id,
+            revision_selector,
+            rel_paths,
+            output_dir,
+            flat,
+            opts,
+        )
+    }
 
-        let mut exported = Vec::new();
-        let mut skipped_metadata_only = Vec::new();
-        let mut missing = Vec::new();
-        let mut used_flat_names: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-
-        for target in targets {
-            let norm_target = target.replace('\\', "/");
-            match entries.iter().find(|e| e.rel_path == norm_target) {
-                None => missing.push(norm_target),
-                Some(entry) => {
-                    if entry.storage_state == StorageState::MetadataOnly {
-                        skipped_metadata_only.push(entry.rel_path.clone());
-                        continue;
-                    }
-                    let dest = if flat {
-                        let fname = Path::new(&entry.rel_path)
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("asset");
-                        let key = fname.to_lowercase();
-                        let final_name = if used_flat_names.insert(key) {
-                            fname.to_string()
-                        } else {
-                            let stem = Path::new(fname)
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or(fname);
-                            let ext = Path::new(fname).extension().and_then(|s| s.to_str());
-                            let mut idx = 1usize;
-                            loop {
-                                let cand = match ext {
-                                    Some(e) if !e.is_empty() => format!("{}__{}.{}", stem, idx, e),
-                                    _ => format!("{}__{}", stem, idx),
-                                };
-                                if used_flat_names.insert(cand.to_lowercase()) {
-                                    break cand;
-                                }
-                                idx += 1;
-                            }
-                        };
-                        output_dir.join(final_name)
-                    } else {
-                        let mut p = output_dir.to_path_buf();
-                        for seg in entry.rel_path.split('/') {
-                            p.push(seg);
-                        }
-                        p
-                    };
-                    let bytes = export_blob_copy(&self.vault_root, &entry.sha256, &dest)?;
-                    exported.push(ExportedFile {
-                        rel_path: entry.rel_path.clone(),
-                        output_path: dest.to_string_lossy().to_string(),
-                        sha256: entry.sha256.clone(),
-                        size: bytes,
-                    });
-                }
-            }
-        }
-
-        Ok(ExportResult {
-            output_dir: output_dir.to_string_lossy().to_string(),
-            exported,
-            skipped_metadata_only,
-            missing,
-        })
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_to_target_project(
+        &mut self,
+        project_id: &str,
+        from_selector: Option<&str>,
+        revision_selector: &str,
+        rel_paths: Option<&[String]>,
+        status_filter: Option<ReviewStatus>,
+        target_root_override: Option<&Path>,
+        opts: &ExportProcessOptions,
+        dry_run: bool,
+    ) -> Result<SyncResult> {
+        crate::export_pipeline::sync_to_target_project(
+            self,
+            project_id,
+            from_selector,
+            revision_selector,
+            rel_paths,
+            status_filter,
+            target_root_override,
+            opts,
+            dry_run,
+        )
     }
 
     pub fn compute_pixel_diff_by_sha(
@@ -861,8 +861,311 @@ impl VaultEngine {
         format: &str,
         output_path: &Path,
     ) -> Result<String> {
-        let diff = self.diff(project_id, from_selector, to_selector, None)?;
-        write_report_file(&self.vault_root, &diff, format, output_path)
+        self.generate_report_with_options(project_id, from_selector, to_selector, format, output_path, false)
+    }
+
+    pub fn generate_report_with_options(
+        &self,
+        project_id: &str,
+        from_selector: Option<&str>,
+        to_selector: &str,
+        format: &str,
+        output_path: &Path,
+        only_rejected: bool,
+    ) -> Result<String> {
+        let filter = if only_rejected {
+            Some(ReviewStatus::Rejected)
+        } else {
+            None
+        };
+        let diff = self.diff(project_id, from_selector, to_selector, filter)?;
+        let annotations = self.db.list_project_annotations_map(&diff.project_id)?;
+        write_report_file_with_options(
+            &self.vault_root,
+            &diff,
+            &annotations,
+            format,
+            output_path,
+            only_rejected,
+        )
+    }
+
+    pub fn list_annotations(
+        &self,
+        project_id: &str,
+        rel_path: &str,
+    ) -> Result<Vec<AssetAnnotation>> {
+        let project = self.db.get_project(project_id)?;
+        self.db.list_annotations(&project.id, rel_path)
+    }
+
+    pub fn add_annotation(&self, req: &CreateAnnotationRequest) -> Result<AssetAnnotation> {
+        let project = self.db.get_project(&req.project_id)?;
+        let mut norm = req.clone();
+        norm.project_id = project.id;
+        self.db.insert_annotation(&norm)
+    }
+
+    /// Convenience helper for CLI / external Agent Skill: resolves `content_fingerprint` automatically.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_annotation_by_path(
+        &self,
+        project_id: &str,
+        revision_selector: &str,
+        rel_path: &str,
+        kind: &str,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        comment: &str,
+        author: &str,
+    ) -> Result<AssetAnnotation> {
+        let project = self.db.get_project(project_id)?;
+        let rev = self.db.resolve_revision(&project.id, revision_selector)?;
+        let entries = self.db.get_revision_entries(&rev.id)?;
+        let norm_rel = rel_path.replace('\\', "/");
+        let fp = if let Some(entry) = entries.iter().find(|e| e.rel_path == norm_rel) {
+            entry.sha256.clone()
+        } else {
+            let baseline_sel = project.baseline_revision_id.as_deref().unwrap_or("prev");
+            let diff_res = self.diff(&project.id, Some(baseline_sel), &rev.id, None)?;
+            diff_res
+                .items
+                .into_iter()
+                .find(|i| i.rel_path == norm_rel)
+                .map(|i| i.content_fingerprint)
+                .ok_or_else(|| {
+                    VaultError::NotFound(format!(
+                        "在版本 r{:03} 及其差异中未找到路径: {}",
+                        rev.seq_no, norm_rel
+                    ))
+                })?
+        };
+        self.db.insert_annotation(&CreateAnnotationRequest {
+            project_id: project.id,
+            rel_path: norm_rel,
+            content_fingerprint: fp,
+            kind: kind.to_string(),
+            x,
+            y,
+            w,
+            h,
+            comment: comment.to_string(),
+            author: author.to_string(),
+        })
+    }
+
+    pub fn update_annotation(
+        &self,
+        id: i64,
+        comment: Option<&str>,
+        resolved: Option<bool>,
+    ) -> Result<()> {
+        self.db.update_annotation(id, comment, resolved)
+    }
+
+    pub fn delete_annotation(&self, id: i64) -> Result<()> {
+        self.db.delete_annotation(id)
+    }
+
+    pub fn set_asset_tags(
+        &self,
+        project_id: &str,
+        rel_path: &str,
+        tags: &[String],
+        source: &str,
+    ) -> Result<Vec<String>> {
+        let project = self.db.get_project(project_id)?;
+        self.db.set_asset_tags(&project.id, rel_path, tags, source)
+    }
+
+    pub fn batch_add_asset_tag(
+        &self,
+        project_id: &str,
+        rel_paths: &[String],
+        tag: &str,
+        source: &str,
+    ) -> Result<usize> {
+        let project = self.db.get_project(project_id)?;
+        self.db
+            .batch_add_asset_tag(&project.id, rel_paths, tag, source)
+    }
+
+    pub fn list_project_tags(&self, project_id: &str) -> Result<Vec<ProjectTagCount>> {
+        let project = self.db.get_project(project_id)?;
+        self.db.list_project_tags(&project.id)
+    }
+
+    /// Export a sanitized, machine-independent project norm bundle (`.artvault-profile.json`).
+    pub fn export_project_profile(&self, project_id: &str) -> Result<ProjectProfileBundle> {
+        let project = self.db.get_project(project_id)?;
+        let c = project.config;
+        Ok(ProjectProfileBundle {
+            schema_version: 1,
+            exported_at: chrono::Utc::now().timestamp_millis(),
+            source_project_name: project.name,
+            include_globs: c.include_globs,
+            ignore_globs: c.ignore_globs,
+            large_file_threshold_mb: c.large_file_threshold_mb,
+            large_file_policy: c.large_file_policy,
+            large_file_extensions: c.large_file_extensions,
+            large_ext_policy: c.large_ext_policy,
+            lint_rules: c.lint_rules,
+            ai_custom_prompt: c.ai_custom_prompt,
+            ai_shared_asset_globs: c.ai_shared_asset_globs,
+            sync_mappings: c.sync_mappings,
+            default_export_options: c.default_export_options,
+        })
+    }
+
+    /// Import a shared project rule bundle onto an existing project without overwriting local paths or webhook secrets.
+    pub fn apply_project_profile(
+        &self,
+        project_id: &str,
+        bundle: &ProjectProfileBundle,
+    ) -> Result<Project> {
+        let project = self.db.get_project(project_id)?;
+        let mut cfg = project.config.clone();
+        cfg.include_globs = bundle.include_globs.clone();
+        cfg.ignore_globs = bundle.ignore_globs.clone();
+        cfg.large_file_threshold_mb = bundle.large_file_threshold_mb;
+        cfg.large_file_policy = bundle.large_file_policy;
+        cfg.large_file_extensions = bundle.large_file_extensions.clone();
+        cfg.large_ext_policy = bundle.large_ext_policy;
+        cfg.lint_rules = bundle.lint_rules.clone();
+        cfg.ai_custom_prompt = bundle.ai_custom_prompt.clone();
+        cfg.ai_shared_asset_globs = bundle.ai_shared_asset_globs.clone();
+        cfg.sync_mappings = bundle.sync_mappings.clone();
+        cfg.default_export_options = bundle.default_export_options.clone();
+        self.db
+            .update_project(&project.id, &project.name, &project.source_path, &cfg)
+    }
+
+    /// Aggregate multi-project dashboard metrics across all projects in the vault.
+    pub fn get_workspace_overview(&self) -> Result<Vec<ProjectOverviewItem>> {
+        let projects = self.db.list_projects()?;
+        let mut out = Vec::with_capacity(projects.len());
+        for p in projects {
+            let revs = self.db.list_revisions(&p.id)?;
+            let latest = revs.first();
+            let review_progress = if latest.is_some() {
+                let from_sel = if revs.len() <= 1 {
+                    None
+                } else if p.baseline_revision_id.is_some() {
+                    Some("baseline")
+                } else {
+                    Some("prev")
+                };
+                self.diff(&p.id, from_sel, "latest", None)
+                    .map(|d| d.stats.review_progress)
+                    .unwrap_or_default()
+            } else {
+                ReviewProgress::default()
+            };
+
+            out.push(ProjectOverviewItem {
+                project_id: p.id,
+                project_name: p.name,
+                source_path: p.source_path,
+                scan_trigger_mode: p.config.scan_trigger_mode,
+                revision_count: p.revision_count,
+                baseline_seq: p.baseline_seq,
+                latest_seq: p.latest_seq,
+                latest_created_at: latest.map(|r| r.created_at),
+                latest_total_files: latest.map(|r| r.stats.total_files).unwrap_or(0),
+                latest_total_bytes: latest.map(|r| r.stats.total_bytes).unwrap_or(0),
+                latest_lint_warnings: latest.map(|r| r.stats.lint_warnings).unwrap_or(0),
+                review_progress,
+                webhook_enabled: p.config.webhook.enabled && !p.config.webhook.url.trim().is_empty(),
+                has_sync_target: !p.config.target_project_root.trim().is_empty(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Push a concise summary of the current Diff funnel to the project's configured chat Webhook.
+    pub fn send_diff_summary_webhook(
+        &self,
+        project_id: &str,
+        from_selector: Option<&str>,
+        to_selector: &str,
+    ) -> Result<String> {
+        let project = self.db.get_project(project_id)?;
+        if !project.config.webhook.enabled || project.config.webhook.url.trim().is_empty() {
+            return Err(VaultError::InvalidArgument(
+                "当前项目尚未启用群通知 Webhook，请先在「项目配置 → 群通知 Webhook」中填写地址并启用".into(),
+            ));
+        }
+        let diff = self.diff(&project.id, from_selector, to_selector, None)?;
+        let from_lbl = diff
+            .from_revision
+            .as_ref()
+            .map(|r| format!("r{:03}", r.seq_no))
+            .unwrap_or_else(|| "empty".into());
+        let to_lbl = format!("r{:03}", diff.to_revision.seq_no);
+        let rp = &diff.stats.review_progress;
+        let title = format!(
+            "ArtVault 变更摘要 · {} ({} → {})",
+            project.name, from_lbl, to_lbl
+        );
+        let mut lines = vec![
+            format!(
+                "• 变更总览：共 {} 项（新增 {} / 修改 {} / 重命名 {} / 删除 {}）",
+                diff.stats.total,
+                diff.stats.added,
+                diff.stats.modified,
+                diff.stats.renamed,
+                diff.stats.deleted
+            ),
+            format!(
+                "• 审核漏斗：待审 {} · 打回返修 {} · 已放行 {} · 已同步 {} · 忽略 {}",
+                rp.pending, rp.rejected, rp.approved, rp.synced, rp.ignored
+            ),
+        ];
+        if diff.stats.dimension_changed > 0 || diff.stats.with_lint_warnings > 0 {
+            lines.push(format!(
+                "• 风险提示：尺寸变动 {} 项 · 静态体检告警 {} 项",
+                diff.stats.dimension_changed, diff.stats.with_lint_warnings
+            ));
+        }
+        let rejected_sample: Vec<String> = diff
+            .items
+            .iter()
+            .filter(|i| i.review_status == ReviewStatus::Rejected)
+            .take(5)
+            .map(|i| i.rel_path.clone())
+            .collect();
+        if !rejected_sample.is_empty() {
+            lines.push(format!("• 待返修示例：{}", rejected_sample.join(", ")));
+        }
+        crate::webhook::send_webhook_message(&project.config.webhook, &title, &lines)
+    }
+
+    pub fn get_governance_report(
+        &self,
+        project_id: &str,
+        revision_selector: &str,
+        similarity_max_distance: u32,
+    ) -> Result<GovernanceReport> {
+        crate::analytics::analyze_governance(self, project_id, revision_selector, similarity_max_distance)
+    }
+
+    pub fn get_governance_report_with_options(
+        &self,
+        project_id: &str,
+        revision_selector: &str,
+        options: crate::analytics::SimilarityOptions,
+    ) -> Result<GovernanceReport> {
+        crate::analytics::analyze_governance_with_options(self, project_id, revision_selector, options)
+    }
+
+    pub fn backfill_visual_features(
+        &self,
+        project_id: &str,
+        revision_selector: &str,
+    ) -> Result<VisualFeatureBackfillResult> {
+        crate::analytics::backfill_visual_features(self, project_id, revision_selector)
     }
 
     pub fn list_audit_logs(&self, project_id: &str, limit: usize) -> Result<Vec<AuditLogEntry>> {
@@ -1515,5 +1818,565 @@ mod tests {
         let iph = ingest_phases.lock().unwrap().clone();
         assert!(iph.iter().any(|p| p == "storing"));
         assert!(iph.iter().any(|p| p == "committing"));
+    }
+
+    #[test]
+    fn v2_phase1_rejected_status_annotations_and_rework_report() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+        let report_dir = tempdir().unwrap();
+
+        write_test_png(&nas_dir.path().join("btn_ok.png"), 64, 32, [255, 64, 64, 255]);
+        write_test_png(&nas_dir.path().join("btn_cancel.png"), 64, 32, [64, 64, 255, 255]);
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        let proj = engine
+            .create_project("返修测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap();
+        let diff = engine.diff(&proj.id, None, "r1", None).unwrap();
+        let ok_item = diff.items.iter().find(|i| i.rel_path == "btn_ok.png").unwrap();
+
+        // Mark btn_ok.png as rejected and drop 2 visual annotations
+        engine
+            .update_review(&ReviewUpdateRequest {
+                project_id: proj.id.clone(),
+                rel_path: "btn_ok.png".into(),
+                content_fingerprint: ok_item.content_fingerprint.clone(),
+                status: Some(ReviewStatus::Rejected),
+                human_note: Some("圆角描边被切".into()),
+                consumer_note: None,
+                actor: "human".into(),
+            })
+            .unwrap();
+
+        let a1 = engine
+            .add_annotation(&CreateAnnotationRequest {
+                project_id: proj.id.clone(),
+                rel_path: "btn_ok.png".into(),
+                content_fingerprint: ok_item.content_fingerprint.clone(),
+                kind: "pin".into(),
+                x: 0.92,
+                y: 0.12,
+                w: 0.0,
+                h: 0.0,
+                comment: "右上角描边裁切 2px".into(),
+                author: "human".into(),
+            })
+            .unwrap();
+        let a2 = engine
+            .add_annotation(&CreateAnnotationRequest {
+                project_id: proj.id.clone(),
+                rel_path: "btn_ok.png".into(),
+                content_fingerprint: ok_item.content_fingerprint.clone(),
+                kind: "rect".into(),
+                x: 0.1,
+                y: 0.2,
+                w: 0.3,
+                h: 0.4,
+                comment: "文字阴影过重".into(),
+                author: "human".into(),
+            })
+            .unwrap();
+        assert_eq!(a1.seq_no, 1);
+        assert_eq!(a2.seq_no, 2);
+
+        // Toggle resolved & verify persistence
+        engine.update_annotation(a2.id, None, Some(true)).unwrap();
+        let anns = engine.list_annotations(&proj.id, "btn_ok.png").unwrap();
+        assert_eq!(anns.len(), 2);
+        assert!(!anns[0].resolved);
+        assert!(anns[1].resolved);
+
+        // Diff progress tracks rejected separately from pending
+        let diff_after = engine.diff(&proj.id, None, "r1", None).unwrap();
+        assert_eq!(diff_after.stats.review_progress.rejected, 1);
+        assert_eq!(diff_after.stats.review_progress.pending, 1);
+
+        // Rework report includes only rejected items + numbered annotations
+        let md_path = report_dir.path().join("rework.md");
+        engine
+            .generate_report_with_options(&proj.id, None, "r1", "md", &md_path, true)
+            .unwrap();
+        let md = std::fs::read_to_string(&md_path).unwrap();
+        assert!(md.contains("返修工单"));
+        assert!(md.contains("btn_ok.png"));
+        assert!(!md.contains("btn_cancel.png"));
+        assert!(md.contains("右上角描边裁切 2px"));
+
+        // Cleanup deletion works
+        engine.delete_annotation(a1.id).unwrap();
+        assert_eq!(engine.list_annotations(&proj.id, "btn_ok.png").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn v2_phase2_spine_json_and_atlas_region_inspection() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+
+        std::fs::write(
+            nas_dir.path().join("boss.atlas"),
+            "boss.png\nsize: 1024,1024\nformat: RGBA8888\nhead\n  rotate: false\n  xy: 2, 2\nbody\n  rotate: false\n  xy: 100, 2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            nas_dir.path().join("boss.json"),
+            r#"{"skeleton":{"spine":"4.1.24"},"bones":[{"name":"root"},{"name":"head"}],"slots":[{"name":"head_slot"}],"skins":[{"name":"default"},{"name":"gold"}],"animations":{"idle":{},"attack":{}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            nas_dir.path().join("config.json"),
+            r#"{"version":1,"items":[1,2,3]}"#,
+        )
+        .unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        let proj = engine
+            .create_project("Spine详解测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap();
+        let entries = engine.get_revision_entries(&proj.id, "r1").unwrap();
+
+        let atlas = entries.iter().find(|e| e.rel_path == "boss.atlas").unwrap();
+        assert_eq!(atlas.meta.spine.as_ref().unwrap().region_count, 2);
+
+        let skel = entries.iter().find(|e| e.rel_path == "boss.json").unwrap();
+        assert_eq!(skel.asset_kind, crate::models::AssetKind::Spine);
+        let sm = skel.meta.spine.as_ref().unwrap();
+        assert_eq!(sm.spine_version.as_deref(), Some("4.1.24"));
+        assert_eq!(sm.bone_count, 2);
+        assert_eq!(sm.slot_count, 1);
+        assert_eq!(sm.skin_names, vec!["default", "gold"]);
+        assert_eq!(sm.animation_names, vec!["attack", "idle"]);
+
+        // Non-Spine JSON stays Generic
+        let plain = entries.iter().find(|e| e.rel_path == "config.json").unwrap();
+        assert_eq!(plain.asset_kind, crate::models::AssetKind::Generic);
+    }
+
+    #[test]
+    fn v2_phase3_export_trim_align4_and_unity_meta_sync() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+        let unity_dir = tempdir().unwrap();
+
+        // Create a 10x10 RGBA PNG with a 3x3 opaque center (3..6, 3..6)
+        let ui_dir = nas_dir.path().join("UI").join("Buttons");
+        std::fs::create_dir_all(&ui_dir).unwrap();
+        let mut img = image::RgbaImage::from_pixel(10, 10, image::Rgba([0, 0, 0, 0]));
+        for y in 3..6 {
+            for x in 3..6 {
+                img.put_pixel(x, y, image::Rgba([255, 80, 40, 255]));
+            }
+        }
+        img.save(ui_dir.join("btn_ok.png")).unwrap();
+
+        // Pre-populate existing Unity target file + .meta with known GUID and spriteBorder
+        let unity_target_dir = unity_dir.path().join("Assets").join("Art").join("Buttons");
+        std::fs::create_dir_all(&unity_target_dir).unwrap();
+        let unity_png = unity_target_dir.join("btn_ok.png");
+        let unity_meta = unity_target_dir.join("btn_ok.png.meta");
+        std::fs::write(&unity_png, b"old-unity-texture").unwrap();
+        std::fs::write(
+            &unity_meta,
+            "fileFormatVersion: 2\nguid: deadbeef1234567890abcdef12345678\nTextureImporter:\n  spriteMode: 1\n  spriteBorder: {x: 0, y: 0, z: 0, w: 0}\n  userData: keep-me\n",
+        )
+        .unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        cfg.target_project_root = unity_dir.path().to_string_lossy().to_string();
+        cfg.sync_mappings = vec![crate::models::SyncPathMapping {
+            source_prefix: "UI/Buttons".into(),
+            target_dir: "Assets/Art/Buttons".into(),
+            enabled: true,
+        }];
+        let proj = engine
+            .create_project("Unity交付测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap();
+
+        // Approve and store 9-slice border in human_note
+        engine
+            .set_review_by_path(
+                &proj.id,
+                "r1",
+                "UI/Buttons/btn_ok.png",
+                Some(ReviewStatus::Approved),
+                Some("九宫格参数 [9-Slice L:12 B:14 R:10 T:16]".into()),
+                None,
+                "human",
+            )
+            .unwrap();
+
+        let opts = ExportProcessOptions {
+            trim_transparent: true,
+            pad_align_4: true,
+            write_unity_meta_border: true,
+            backup_before_overwrite: true,
+        };
+
+        // Dry run must NOT modify disk or review status
+        let preview = engine
+            .sync_to_target_project(&proj.id, None, "r1", None, Some(ReviewStatus::Approved), None, &opts, true)
+            .unwrap();
+        assert!(preview.dry_run);
+        assert_eq!(preview.previews.len(), 1);
+        assert_eq!(preview.previews[0].target_rel_path, "Assets/Art/Buttons/btn_ok.png");
+        assert!(preview.previews[0].will_overwrite);
+        assert!(preview.previews[0].has_unity_meta);
+        assert_eq!(preview.previews[0].nine_slice_border, Some([12, 14, 10, 16]));
+        assert_eq!(std::fs::read(&unity_png).unwrap(), b"old-unity-texture");
+
+        // Real sync writes trimmed+4x-padded PNG, backs up old file, updates .meta preserving GUID, marks synced
+        let res = engine
+            .sync_to_target_project(&proj.id, None, "r1", None, Some(ReviewStatus::Approved), None, &opts, false)
+            .unwrap();
+        assert_eq!(res.synced.len(), 1);
+        assert_eq!(res.meta_updated.len(), 1);
+        assert!(res.backup_dir.is_some());
+
+        // Exported image is 3x3 trimmed -> 4x4 padded
+        let synced_img = image::open(&unity_png).unwrap();
+        assert_eq!((synced_img.width(), synced_img.height()), (4, 4));
+
+        // Original CAS blob remains untouched at 10x10!
+        let entries = engine.get_revision_entries(&proj.id, "r1").unwrap();
+        let cas_img = image::ImageReader::open(engine.blob_file_path(&entries[0].sha256))
+            .unwrap()
+            .with_guessed_format()
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert_eq!((cas_img.width(), cas_img.height()), (10, 10));
+
+        // Unity .meta preserves original GUID & unrelated fields while updating spriteBorder
+        let meta_after = std::fs::read_to_string(&unity_meta).unwrap();
+        assert!(meta_after.contains("guid: deadbeef1234567890abcdef12345678"));
+        assert!(meta_after.contains("spriteBorder: {x: 12, y: 14, z: 10, w: 16}"));
+        assert!(meta_after.contains("userData: keep-me"));
+
+        // Review status auto-transitioned to Synced
+        let diff_after = engine.diff(&proj.id, None, "r1", None).unwrap();
+        assert_eq!(diff_after.items[0].review_status, ReviewStatus::Synced);
+        assert!(diff_after.items[0].consumer_note.contains("Assets/Art/Buttons/btn_ok.png"));
+    }
+
+    #[test]
+    fn v2_phase4_duplicate_dhash_similarity_and_vram_budget() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+
+        let ui_dir = nas_dir.path().join("UI").join("Icons");
+        let fx_dir = nas_dir.path().join("FX");
+        std::fs::create_dir_all(&ui_dir).unwrap();
+        std::fs::create_dir_all(&fx_dir).unwrap();
+
+        // Create a gradient image with strong red/blue structure
+        let mut base = image::RgbaImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                base.put_pixel(x, y, image::Rgba([(x * 4) as u8, 40, (y * 4) as u8, 255]));
+            }
+        }
+        base.save(ui_dir.join("icon_a.png")).unwrap();
+        // Exact duplicate in another folder
+        base.save(fx_dir.join("icon_a_copy.png")).unwrap();
+
+        // Visually nearly identical variant (tweak 1 pixel slightly) -> different SHA, tiny dHash distance
+        let mut variant = base.clone();
+        variant.put_pixel(32, 32, image::Rgba([130, 42, 130, 255]));
+        variant.save(ui_dir.join("icon_a_v2.png")).unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        let proj = engine
+            .create_project("治理分析测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap();
+
+        let report = engine.get_governance_report(&proj.id, "r1", 8).unwrap();
+        assert_eq!(report.total_images, 3);
+        assert_eq!(report.indexed_visual_images, 3);
+        assert_eq!(report.unindexed_visual_images, 0);
+        // 1 exact duplicate group (icon_a.png & icon_a_copy.png)
+        assert_eq!(report.exact_duplicate_groups.len(), 1);
+        assert_eq!(report.exact_duplicate_groups[0].items.len(), 2);
+        assert!(report.exact_duplicate_wasted_bytes > 0);
+        // 1 visual similar group (icon_a.png & icon_a_v2.png)
+        assert_eq!(report.similar_groups.len(), 1);
+        assert_eq!(report.similar_groups[0].items.len(), 2);
+        assert!(report.similar_groups[0].similarity_pct >= 90);
+        // VRAM check: 3 images of 64x64 => 3 * 64 * 64 * 4 = 49152 bytes RGBA32
+        assert_eq!(report.total_vram_rgba32_bytes, 3 * 64 * 64 * 4);
+        assert_eq!(report.total_vram_astc_4x4_bytes, 3 * 16 * 16 * 16);
+
+        // Dominant colors extracted automatically
+        let entries = engine.get_revision_entries(&proj.id, "r1").unwrap();
+        assert!(!entries[0].meta.image.as_ref().unwrap().dominant_colors.is_empty());
+    }
+
+    #[test]
+    fn v2_phase5_dominant_colors_and_asset_tags() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+
+        // Pure crimson red button (64x64) and pure blue icon (32x32)
+        let red_img = image::RgbaImage::from_pixel(64, 64, image::Rgba([220, 30, 30, 255]));
+        red_img.save(nas_dir.path().join("btn_red.png")).unwrap();
+        let blue_img = image::RgbaImage::from_pixel(32, 32, image::Rgba([30, 100, 230, 255]));
+        blue_img.save(nas_dir.path().join("ico_blue.png")).unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        let proj = engine
+            .create_project("素材库标签测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap();
+
+        // Set individual & batch tags
+        let saved = engine
+            .set_asset_tags(
+                &proj.id,
+                "btn_red.png",
+                &["按钮".into(), "#高亮".into(), "按钮".into()],
+                "human",
+            )
+            .unwrap();
+        assert_eq!(saved, vec!["按钮", "高亮"]);
+
+        let added = engine
+            .batch_add_asset_tag(
+                &proj.id,
+                &["btn_red.png".into(), "ico_blue.png".into()],
+                "通用UI",
+                "human",
+            )
+            .unwrap();
+        assert_eq!(added, 2);
+
+        let project_tags = engine.list_project_tags(&proj.id).unwrap();
+        assert_eq!(project_tags[0].tag, "通用UI");
+        assert_eq!(project_tags[0].count, 2);
+
+        let entries = engine.get_revision_entries(&proj.id, "r1").unwrap();
+        let red = entries.iter().find(|e| e.rel_path == "btn_red.png").unwrap();
+        assert!(red.tags.contains(&"按钮".to_string()));
+        assert!(red.tags.contains(&"通用UI".to_string()));
+        let red_colors = &red.meta.image.as_ref().unwrap().dominant_colors;
+        assert_eq!(red_colors.first().map(|s| s.as_str()), Some("#DC1E1E"));
+    }
+
+    #[test]
+    fn v2_phase6_profile_bundle_overview_and_webhook_payloads() {
+        let vault_dir = tempdir().unwrap();
+        let nas_a = tempdir().unwrap();
+        let nas_b = tempdir().unwrap();
+
+        let img = image::RgbaImage::from_pixel(32, 32, image::Rgba([20, 180, 90, 255]));
+        img.save(nas_a.path().join("ui_ok.png")).unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg_a = ProjectConfig::default();
+        cfg_a.stability_window_secs = 0;
+        cfg_a.ai_custom_prompt = "统一采用扁平描边规范".into();
+        cfg_a.target_project_root = "D:\\Private\\LocalUnity".into();
+        cfg_a.webhook = crate::models::WebhookConfig {
+            enabled: true,
+            provider: "feishu".into(),
+            url: "https://secret.example.invalid/hook/123".into(),
+            notify_on_nas_change: true,
+            notify_on_auto_ingest: true,
+        };
+        cfg_a.sync_mappings = vec![crate::models::SyncPathMapping {
+            source_prefix: "UI".into(),
+            target_dir: "Assets/Art/UI".into(),
+            enabled: true,
+        }];
+        let proj_a = engine
+            .create_project("项目A", &nas_a.path().to_string_lossy(), Some(cfg_a))
+            .unwrap();
+        engine.ingest(&proj_a.id, "manual", "r1", &[], true, false).unwrap();
+
+        // Export profile bundle and ensure local paths / secrets are NOT serialized
+        let bundle = engine.export_project_profile(&proj_a.id).unwrap();
+        let json = serde_json::to_string(&bundle).unwrap();
+        assert!(json.contains("统一采用扁平描边规范"));
+        assert!(!json.contains("Private"));
+        assert!(!json.contains("secret.example.invalid"));
+
+        // Apply bundle to Project B and verify rules copied while local path stays intact
+        let proj_b = engine
+            .create_project("项目B", &nas_b.path().to_string_lossy(), None)
+            .unwrap();
+        let updated_b = engine.apply_project_profile(&proj_b.id, &bundle).unwrap();
+        assert_eq!(updated_b.source_path, proj_b.source_path);
+        assert_eq!(updated_b.config.ai_custom_prompt, "统一采用扁平描边规范");
+        assert_eq!(updated_b.config.sync_mappings.len(), 1);
+        assert!(!updated_b.config.webhook.enabled);
+
+        // Workspace overview aggregates both projects cleanly
+        let overview = engine.get_workspace_overview().unwrap();
+        assert_eq!(overview.len(), 2);
+        let ov_a = overview.iter().find(|o| o.project_id == proj_a.id).unwrap();
+        assert_eq!(ov_a.latest_total_files, 1);
+        assert_eq!(ov_a.review_progress.pending, 1);
+        assert!(ov_a.webhook_enabled);
+        assert!(ov_a.has_sync_target);
+
+        // Webhook payload formatting across Feishu / WeCom / DingTalk
+        let lines = vec!["• 新增 2 项".to_string()];
+        let f = crate::webhook::build_webhook_payload("feishu", "测试标题", &lines);
+        assert_eq!(f["msg_type"], "text");
+        let w = crate::webhook::build_webhook_payload("wecom", "测试标题", &lines);
+        assert_eq!(w["msgtype"], "markdown");
+        let d = crate::webhook::build_webhook_payload("dingtalk", "测试标题", &lines);
+        assert_eq!(d["msgtype"], "markdown");
+    }
+
+    #[test]
+    fn agent_rework_annotations_roundtrip_and_diff_hydration() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+
+        let img1 = image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 40, 40, 255]));
+        img1.save(nas_dir.path().join("btn.png")).unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        let proj = engine
+            .create_project("Agent批注测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+        engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap();
+
+        // Human adds a rework pin on r1 via CLI helper
+        let old_ann = engine
+            .add_annotation_by_path(
+                &proj.id,
+                "r1",
+                "btn.png",
+                "pin",
+                0.2,
+                0.3,
+                0.0,
+                0.0,
+                "左上角白边未清干净",
+                "human",
+            )
+            .unwrap();
+
+        // Artist uploads modified r2
+        let img2 = image::RgbaImage::from_pixel(64, 64, image::Rgba([40, 200, 80, 255]));
+        img2.save(nas_dir.path().join("btn.png")).unwrap();
+        engine.ingest(&proj.id, "manual", "r2", &[], true, false).unwrap();
+
+        let diff_r2 = engine.diff(&proj.id, Some("r1"), "r2", None).unwrap();
+        let item = &diff_r2.items[0];
+        let existing = engine.list_annotations(&proj.id, "btn.png").unwrap();
+
+        // Simulate AI review JSON resolving old_ann and adding a new AI rect annotation
+        let ai_json = format!(
+            r#"{{
+                "verdict": "needs_review",
+                "risk": "medium",
+                "summary": "左上角白边已修，但右下角新增描边缺口",
+                "findings": ["右下角有 2px 描边断层"],
+                "suggested_note": "",
+                "resolved_annotation_ids": [{}],
+                "annotations": [
+                    {{"kind": "rect", "x": 0.75, "y": 0.75, "w": 0.2, "h": 0.2, "comment": "右下角描边断层"}}
+                ],
+                "suggested_tags": ["按钮", "返修"]
+            }}"#,
+            old_ann.id
+        );
+        let extras = crate::agent_review::extract_agent_extras(&ai_json);
+        assert_eq!(extras.resolved_annotation_ids, vec![old_ann.id]);
+        assert_eq!(extras.annotations.len(), 1);
+        assert_eq!(extras.suggested_tags, vec!["按钮", "返修"]);
+
+        crate::agent_review::apply_agent_annotations_and_tags(
+            &engine,
+            &proj.id,
+            &item.rel_path,
+            &item.content_fingerprint,
+            "agent:agy",
+            &existing,
+            &extras,
+        );
+
+        // Verify old_ann was resolved, new AI pin created, and diff hydrates it
+        let all_after = engine.list_annotations(&proj.id, "btn.png").unwrap();
+        assert_eq!(all_after.len(), 2);
+        assert!(all_after.iter().find(|a| a.id == old_ann.id).unwrap().resolved);
+        let ai_pin = all_after.iter().find(|a| a.author == "agent:agy").unwrap();
+        assert_eq!(ai_pin.kind, "rect");
+        assert_eq!(ai_pin.comment, "右下角描边断层");
+
+        let diff_hydrated = engine.diff(&proj.id, Some("r1"), "r2", None).unwrap();
+        assert_eq!(diff_hydrated.items[0].annotations.len(), 1);
+        assert_eq!(diff_hydrated.items[0].annotations[0].author, "agent:agy");
+    }
+
+    #[test]
+    fn spine_unity_atlas_txt_and_skel_bytes_detection() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+
+        let dir = nas_dir.path().join("spine").join("Hei3fan");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("skeletons.atlas.txt"),
+            "\nskeletons.png\nsize: 852,2004\nformat: RGBA8888\npart_a\n  xy: 2, 2\n",
+        )
+        .unwrap();
+        // Simulated Spine 3.8 binary skel header containing version string "3.8.99"
+        std::fs::write(
+            dir.join("hei3fan.skel.bytes"),
+            b"\x09abcdef123\x073.8.99\x00\x00\x00\x00",
+        )
+        .unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        let proj = engine
+            .create_project("UnitySpine检测", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+        engine.ingest(&proj.id, "manual", "r1", &[], true, false).unwrap();
+
+        let entries = engine.get_revision_entries(&proj.id, "r1").unwrap();
+        let atlas = entries
+            .iter()
+            .find(|e| e.rel_path.ends_with("skeletons.atlas.txt"))
+            .unwrap();
+        assert_eq!(atlas.asset_kind, crate::models::AssetKind::Spine);
+        assert_eq!(atlas.meta.spine.as_ref().unwrap().role, "atlas");
+        assert_eq!(atlas.meta.spine.as_ref().unwrap().atlas_pages, vec!["skeletons.png"]);
+        assert_eq!(atlas.meta.spine.as_ref().unwrap().region_count, 1);
+
+        let skel = entries
+            .iter()
+            .find(|e| e.rel_path.ends_with("hei3fan.skel.bytes"))
+            .unwrap();
+        assert_eq!(skel.asset_kind, crate::models::AssetKind::Spine);
+        assert_eq!(skel.meta.spine.as_ref().unwrap().role, "skeleton");
+        assert_eq!(
+            skel.meta.spine.as_ref().unwrap().spine_version.as_deref(),
+            Some("3.8.99")
+        );
     }
 }

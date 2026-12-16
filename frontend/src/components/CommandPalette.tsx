@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Command,
+  Cpu,
   FileBarChart2,
   FileImage,
   FolderPlus,
@@ -8,6 +9,7 @@ import {
   GitCompareArrows,
   History,
   Keyboard,
+  LayoutDashboard,
   Moon,
   Radar,
   Search,
@@ -52,6 +54,7 @@ const SHORTCUT_GROUPS: {
       ["J / ↓", "跳转到下一条可见差异项"],
       ["K / ↑", "跳转到上一条可见差异项"],
       ["A", "将当前项标记为「放行给 Agent」"],
+      ["R", "将当前项标记为「已打回返修」"],
       ["S", "将当前项标记为「已同步」"],
       ["I", "将当前项标记为「忽略」"],
     ],
@@ -128,6 +131,18 @@ export const CommandPalette: React.FC = () => {
     const currentTheme = globalConfig?.theme === "light" ? "light" : "dark";
     const nextTheme = currentTheme === "light" ? "dark" : "light";
 
+    if (projects.length > 0) {
+      list.push({
+        id: "act-tab-dashboard",
+        group: "快捷操作",
+        label: "打开「多项目工作台总览」",
+        subtitle: "查看所有项目的待审/返修/待同步汇总并一键巡检",
+        keywords: "dashboard overview home projects 总览 首页 多项目 巡检",
+        icon: <LayoutDashboard className="w-3.5 h-3.5 text-indigo-400" />,
+        run: () => setActiveTab("dashboard"),
+      });
+    }
+
     if (activeProjectId) {
       list.push({
         id: "act-scan",
@@ -161,6 +176,14 @@ export const CommandPalette: React.FC = () => {
         keywords: "lint warnings 体检 规范 告警",
         icon: <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />,
         run: () => setActiveTab("lint"),
+      });
+      list.push({
+        id: "act-tab-governance",
+        group: "快捷操作",
+        label: "切换到「资产治理」（重复/相似雷达与显存预算）",
+        keywords: "governance duplicate similar vram astc dhash 治理 重复 相似 显存 预算",
+        icon: <Cpu className="w-3.5 h-3.5 text-indigo-400" />,
+        run: () => setActiveTab("governance"),
       });
       list.push({
         id: "act-tab-audit",

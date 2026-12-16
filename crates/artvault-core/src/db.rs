@@ -6,10 +6,10 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::error::{Result, VaultError};
 use crate::models::{
-    AgentReviewRecord, AgentRiskLevel, AgentVerdict, AssetKind, AssetMeta, AuditLogEntry,
-    DirectoryAgentReviewRecord, LintWarning, Project, ProjectConfig, ReviewProgress,
-    ReviewStateRecord, ReviewStatus, ReviewUpdateRequest, Revision, RevisionEntry, RevisionStats,
-    StorageState,
+    AgentReviewRecord, AgentRiskLevel, AgentVerdict, AssetAnnotation, AssetKind, AssetMeta,
+    AuditLogEntry, CreateAnnotationRequest, DirectoryAgentReviewRecord, LintWarning, Project,
+    ProjectConfig, ProjectTagCount, ReviewProgress, ReviewStateRecord, ReviewStatus,
+    ReviewUpdateRequest, Revision, RevisionEntry, RevisionStats, StorageState,
 };
 use crate::storage::blob_cache_key;
 
@@ -51,6 +51,15 @@ impl Database {
 
     pub fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
+    }
+
+    pub fn update_blob_meta(&self, sha256: &str, meta: &AssetMeta) -> Result<()> {
+        let meta_json = serde_json::to_string(meta)?;
+        self.conn.execute(
+            "UPDATE blobs SET meta_json = ?1 WHERE sha256 = ?2",
+            params![meta_json, sha256],
+        )?;
+        Ok(())
     }
 
     fn migrate(&self) -> Result<()> {
@@ -182,7 +191,35 @@ impl Database {
                 dimension_changed INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (revision_id, rel_path)
             );
-            CREATE INDEX IF NOT EXISTS idx_rev_deltas_rev ON revision_deltas(revision_id);",
+            CREATE INDEX IF NOT EXISTS idx_rev_deltas_rev ON revision_deltas(revision_id);
+
+            CREATE TABLE IF NOT EXISTS asset_annotations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                rel_path TEXT NOT NULL,
+                content_fingerprint TEXT NOT NULL,
+                seq_no INTEGER NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'pin',
+                x REAL NOT NULL,
+                y REAL NOT NULL,
+                w REAL NOT NULL DEFAULT 0,
+                h REAL NOT NULL DEFAULT 0,
+                comment TEXT NOT NULL DEFAULT '',
+                resolved INTEGER NOT NULL DEFAULT 0,
+                author TEXT NOT NULL DEFAULT 'human',
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_annotations_project_path ON asset_annotations(project_id, rel_path, id ASC);
+
+            CREATE TABLE IF NOT EXISTS asset_tags (
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                rel_path TEXT NOT NULL,
+                tag TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'human',
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (project_id, rel_path, tag)
+            );
+            CREATE INDEX IF NOT EXISTS idx_asset_tags_project_tag ON asset_tags(project_id, tag);",
         )?;
 
         // Backwards-compatible additive column migration for incremental delta cache
@@ -225,9 +262,18 @@ impl Database {
         let dar_max: i64 = self
             .conn
             .query_row("SELECT COALESCE(MAX(id), 0) FROM directory_agent_reviews", [], |r| r.get(0))?;
+        let ann_cnt: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM asset_annotations", [], |r| r.get(0))?;
+        let ann_res: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(SUM(resolved), 0) FROM asset_annotations", [], |r| r.get(0))?;
+        let tag_cnt: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM asset_tags", [], |r| r.get(0))?;
         Ok(format!(
-            "{}:{}:{}:{}:{}:{}",
-            rev_cnt, rev_max, hist_max, proj_max, ar_max, dar_max
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            rev_cnt, rev_max, hist_max, proj_max, ar_max, dar_max, ann_cnt, ann_res, tag_cnt
         ))
     }
 
@@ -496,6 +542,7 @@ impl Database {
                 consumer_note: String::new(),
                 last_consumer_note: None,
                 agent_review: None,
+                tags: Vec::new(),
             })
         })?;
         let mut out = Vec::new();
@@ -1524,5 +1571,266 @@ impl Database {
     pub fn checkpoint_wal(&self) -> Result<()> {
         let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(())
+    }
+
+    pub fn list_annotations(
+        &self,
+        project_id: &str,
+        rel_path: &str,
+    ) -> Result<Vec<AssetAnnotation>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, project_id, rel_path, content_fingerprint, seq_no, kind, x, y, w, h, comment, resolved, author, created_at
+             FROM asset_annotations
+             WHERE project_id = ?1 AND rel_path = ?2
+             ORDER BY created_at ASC, seq_no ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id, rel_path], |r| {
+            Ok(AssetAnnotation {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                rel_path: r.get(2)?,
+                content_fingerprint: r.get(3)?,
+                seq_no: r.get(4)?,
+                kind: r.get(5)?,
+                x: r.get(6)?,
+                y: r.get(7)?,
+                w: r.get(8)?,
+                h: r.get(9)?,
+                comment: r.get(10)?,
+                resolved: r.get::<_, i64>(11)? != 0,
+                author: r.get(12)?,
+                created_at: r.get(13)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_project_annotations_map(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<(String, String), Vec<AssetAnnotation>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, project_id, rel_path, content_fingerprint, seq_no, kind, x, y, w, h, comment, resolved, author, created_at
+             FROM asset_annotations
+             WHERE project_id = ?1
+             ORDER BY seq_no ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok(AssetAnnotation {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                rel_path: r.get(2)?,
+                content_fingerprint: r.get(3)?,
+                seq_no: r.get(4)?,
+                kind: r.get(5)?,
+                x: r.get(6)?,
+                y: r.get(7)?,
+                w: r.get(8)?,
+                h: r.get(9)?,
+                comment: r.get(10)?,
+                resolved: r.get::<_, i64>(11)? != 0,
+                author: r.get(12)?,
+                created_at: r.get(13)?,
+            })
+        })?;
+        let mut map: HashMap<(String, String), Vec<AssetAnnotation>> = HashMap::new();
+        for r in rows {
+            let ann = r?;
+            map.entry((ann.rel_path.clone(), ann.content_fingerprint.clone()))
+                .or_default()
+                .push(ann);
+        }
+        Ok(map)
+    }
+
+    pub fn insert_annotation(&self, req: &CreateAnnotationRequest) -> Result<AssetAnnotation> {
+        let now = Utc::now().timestamp_millis();
+        let next_seq: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(seq_no), 0) + 1 FROM asset_annotations
+             WHERE project_id = ?1 AND rel_path = ?2 AND content_fingerprint = ?3",
+            params![req.project_id, req.rel_path, req.content_fingerprint],
+            |r| r.get(0),
+        )?;
+        let kind = if req.kind == "rect" { "rect" } else { "pin" };
+        let author = if req.author.trim().is_empty() {
+            "human"
+        } else {
+            req.author.trim()
+        };
+        self.conn.execute(
+            "INSERT INTO asset_annotations
+             (project_id, rel_path, content_fingerprint, seq_no, kind, x, y, w, h, comment, resolved, author, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11, ?12)",
+            params![
+                req.project_id,
+                req.rel_path,
+                req.content_fingerprint,
+                next_seq,
+                kind,
+                req.x.clamp(0.0, 1.0),
+                req.y.clamp(0.0, 1.0),
+                req.w.clamp(0.0, 1.0),
+                req.h.clamp(0.0, 1.0),
+                req.comment.trim(),
+                author,
+                now
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        Ok(AssetAnnotation {
+            id,
+            project_id: req.project_id.clone(),
+            rel_path: req.rel_path.clone(),
+            content_fingerprint: req.content_fingerprint.clone(),
+            seq_no: next_seq,
+            kind: kind.to_string(),
+            x: req.x.clamp(0.0, 1.0),
+            y: req.y.clamp(0.0, 1.0),
+            w: req.w.clamp(0.0, 1.0),
+            h: req.h.clamp(0.0, 1.0),
+            comment: req.comment.trim().to_string(),
+            resolved: false,
+            author: author.to_string(),
+            created_at: now,
+        })
+    }
+
+    pub fn update_annotation(
+        &self,
+        id: i64,
+        comment: Option<&str>,
+        resolved: Option<bool>,
+    ) -> Result<()> {
+        if let Some(c) = comment {
+            self.conn.execute(
+                "UPDATE asset_annotations SET comment = ?1 WHERE id = ?2",
+                params![c.trim(), id],
+            )?;
+        }
+        if let Some(r) = resolved {
+            self.conn.execute(
+                "UPDATE asset_annotations SET resolved = ?1 WHERE id = ?2",
+                params![if r { 1 } else { 0 }, id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_annotation(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM asset_annotations WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn get_project_asset_tags_map(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, Vec<String>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rel_path, tag FROM asset_tags WHERE project_id = ?1 ORDER BY tag ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for r in rows {
+            let (rel, tag) = r?;
+            map.entry(rel).or_default().push(tag);
+        }
+        Ok(map)
+    }
+
+    pub fn set_asset_tags(
+        &self,
+        project_id: &str,
+        rel_path: &str,
+        tags: &[String],
+        source: &str,
+    ) -> Result<Vec<String>> {
+        let norm_rel = rel_path.replace('\\', "/");
+        let now = Utc::now().timestamp_millis();
+        let src = if source.trim().is_empty() {
+            "human"
+        } else {
+            source.trim()
+        };
+        let mut clean: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for t in tags {
+            let s = t.trim().trim_start_matches('#').trim().to_string();
+            if s.is_empty() {
+                continue;
+            }
+            if seen.insert(s.to_lowercase()) {
+                clean.push(s);
+            }
+        }
+        self.conn.execute(
+            "DELETE FROM asset_tags WHERE project_id = ?1 AND rel_path = ?2",
+            params![project_id, norm_rel],
+        )?;
+        for tag in &clean {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO asset_tags (project_id, rel_path, tag, source, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![project_id, norm_rel, tag, src, now],
+            )?;
+        }
+        clean.sort();
+        Ok(clean)
+    }
+
+    pub fn batch_add_asset_tag(
+        &self,
+        project_id: &str,
+        rel_paths: &[String],
+        tag: &str,
+        source: &str,
+    ) -> Result<usize> {
+        let clean_tag = tag.trim().trim_start_matches('#').trim();
+        if clean_tag.is_empty() || rel_paths.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().timestamp_millis();
+        let src = if source.trim().is_empty() {
+            "human"
+        } else {
+            source.trim()
+        };
+        let mut added = 0usize;
+        for rel in rel_paths {
+            let norm = rel.replace('\\', "/");
+            let changed = self.conn.execute(
+                "INSERT OR IGNORE INTO asset_tags (project_id, rel_path, tag, source, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![project_id, norm, clean_tag, src, now],
+            )?;
+            added += changed;
+        }
+        Ok(added)
+    }
+
+    pub fn list_project_tags(&self, project_id: &str) -> Result<Vec<ProjectTagCount>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT tag, COUNT(*) AS cnt FROM asset_tags
+             WHERE project_id = ?1
+             GROUP BY tag
+             ORDER BY cnt DESC, tag ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok(ProjectTagCount {
+                tag: r.get(0)?,
+                count: r.get::<_, i64>(1)? as usize,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 }

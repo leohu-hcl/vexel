@@ -221,6 +221,26 @@ async fn run_scheduled_poll_cycle(
                                         notice.deleted
                                     ))
                                     .show();
+                                if proj.config.webhook.enabled
+                                    && proj.config.webhook.notify_on_nas_change
+                                    && !proj.config.webhook.url.trim().is_empty()
+                                {
+                                    let wh = proj.config.webhook.clone();
+                                    let title = format!("ArtVault — {} 发现 NAS 资源更新", pname);
+                                    let lines = vec![format!(
+                                        "• 共 {} 项变更：新增 {} / 修改 {} / 重命名 {} / 删除 {}",
+                                        notice.total,
+                                        notice.added,
+                                        notice.modified,
+                                        notice.renamed,
+                                        notice.deleted
+                                    )];
+                                    tokio::task::spawn_blocking(move || {
+                                        let _ = artvault_core::webhook::send_webhook_message(
+                                            &wh, &title, &lines,
+                                        );
+                                    });
+                                }
                             }
                         } else {
                             last_alert_sig.remove(&proj.id);
@@ -267,6 +287,22 @@ async fn run_scheduled_poll_cycle(
                                 r.stats.added, r.stats.modified, r.stats.renamed, r.stats.deleted
                             ))
                             .show();
+                        if proj.config.webhook.enabled
+                            && proj.config.webhook.notify_on_auto_ingest
+                            && !proj.config.webhook.url.trim().is_empty()
+                        {
+                            let wh = proj.config.webhook.clone();
+                            let title = format!("ArtVault — {} 已自动入库 r{:03}", pname, r.seq_no);
+                            let lines = vec![format!(
+                                "• 新增 {} / 修改 {} / 重命名 {} / 删除 {}",
+                                r.stats.added, r.stats.modified, r.stats.renamed, r.stats.deleted
+                            )];
+                            tokio::task::spawn_blocking(move || {
+                                let _ = artvault_core::webhook::send_webhook_message(
+                                    &wh, &title, &lines,
+                                );
+                            });
+                        }
                     }
                     Some(None) => {}
                     None => {

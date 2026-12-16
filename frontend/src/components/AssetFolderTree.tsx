@@ -12,6 +12,7 @@ import {
   Layers,
   Minimize2,
   Maximize2,
+  Rocket,
   ShieldAlert,
 } from "lucide-react";
 import { api, formatBytes } from "../api/tauri";
@@ -38,6 +39,7 @@ interface AssetFolderTreeProps {
   onSelectDir: (dirPath: string) => void;
   onToggleIncludeSubdirs: (v: boolean) => void;
   onExportDir: (dirPath: string, recursive: boolean, flat: boolean) => void;
+  onSyncDir: (dirPath: string, recursive: boolean) => void;
   onReviewDir: (dirPath: string, includeSubdirs: boolean) => void;
   onViewDirReport: (dirPath: string) => void;
   showToast: (kind: "success" | "info" | "error", text: string) => void;
@@ -123,6 +125,7 @@ export const AssetFolderTree: React.FC<AssetFolderTreeProps> = ({
   onSelectDir,
   onToggleIncludeSubdirs,
   onExportDir,
+  onSyncDir,
   onReviewDir,
   onViewDirReport,
   showToast,
@@ -203,6 +206,21 @@ export const AssetFolderTree: React.FC<AssetFolderTreeProps> = ({
               label: "查看上次目录 AI 审核报告",
               icon: <FileText className="w-3.5 h-3.5 text-indigo-400" />,
               onClick: () => onViewDirReport(node.path),
+            },
+          ]
+        : []),
+      { type: "separator" },
+      {
+        label: `同步此目录到引擎 (${node.totalCount})...`,
+        icon: <Rocket className="w-3.5 h-3.5 text-emerald-400" />,
+        onClick: () => onSyncDir(node.path, true),
+      },
+      ...(node.directCount > 0 && node.directCount !== node.totalCount
+        ? [
+            {
+              label: `仅同步当前层到引擎 (${node.directCount})...`,
+              icon: <Rocket className="w-3.5 h-3.5 text-emerald-400/80" />,
+              onClick: () => onSyncDir(node.path, false),
             },
           ]
         : []),
@@ -326,6 +344,17 @@ export const AssetFolderTree: React.FC<AssetFolderTreeProps> = ({
           )}
 
           <span className="truncate flex-1">{node.name}</span>
+
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onSyncDir(node.path, node.path === "" ? true : includeSubdirs);
+            }}
+            title={`同步「${node.path || "全部目录"}」到目标引擎工程`}
+            className="hidden group-hover:flex shrink-0 p-0.5 rounded hover:bg-emerald-500/20 text-emerald-400 cursor-pointer"
+          >
+            <Rocket className="w-3 h-3" />
+          </button>
 
           {directoryReviews[node.path] && (
             <button

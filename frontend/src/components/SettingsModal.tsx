@@ -104,6 +104,13 @@ export const SettingsModal: React.FC = () => {
   const [gcReport, setGcReport] = useState<GcReport | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [verifyReport, setVerifyReport] = useState<VaultVerifyReport | null>(null);
+  const contentScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (contentScrollRef.current) {
+      contentScrollRef.current.scrollTop = 0;
+    }
+  }, [tab]);
 
   useEffect(() => {
     if (settingsModalOpen && globalConfig) {
@@ -338,13 +345,22 @@ export const SettingsModal: React.FC = () => {
 # 4. Agent 写入 Unity 后回写同步状态与 Unity 目标路径（桌面端会自动刷新变绿）
 "${cliBin}" review set --project "${activeProjectName}" --path "大厅/btn_buy.png" --status synced --by agent --consumer-note "Assets/UI/Lobby/btn_buy.png" --json
 
-# 5. 全部消化完毕后推进当前 UI 基线
+# 5. Agent 打回返修并写入画布红框批注 / 核销历史返修项
+"${cliBin}" annotate list --project "${activeProjectName}" --path "大厅/btn_buy.png" --only-unresolved --json
+"${cliBin}" annotate add --project "${activeProjectName}" --path "大厅/btn_buy.png" --kind rect --x 0.72 --y 0.12 --w 0.2 --h 0.18 --comment "右上角描边裁切 2px" --by agent:codex --json
+"${cliBin}" review set --project "${activeProjectName}" --path "大厅/btn_buy.png" --status rejected --by agent --human-note "请修补右上角描边" --json
+"${cliBin}" report --project "${activeProjectName}" --from baseline --to latest --only-rejected --format html --out "D:\\tmp\\rework.html"
+
+# 6. 按项目目录映射一键同步到 Unity 工程（支持自动裁边/4x对齐/.meta 九宫格回写）
+"${cliBin}" sync --project "${activeProjectName}" --from baseline --rev latest --status approved --write-unity-meta --json
+
+# 7. 全部消化完毕后推进当前 UI 基线
 "${cliBin}" baseline set --project "${activeProjectName}" --rev latest --json`;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl bg-bg-surface border border-border-strong rounded-2xl shadow-2xl flex flex-col max-h-[88vh] overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-border-subtle flex items-center justify-between">
+      <div className="w-full max-w-3xl h-[min(680px,86vh)] bg-bg-surface border border-border-strong rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div className="shrink-0 px-5 py-3.5 border-b border-border-subtle flex items-center justify-between">
           <h3 className="text-sm font-semibold text-text-primary">全局设置与 Agent 审核配置</h3>
           <button
             onClick={() => setSettingsModalOpen(false)}
@@ -354,7 +370,7 @@ export const SettingsModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="px-5 pt-2.5 border-b border-border-subtle flex gap-5 text-xs">
+        <div className="shrink-0 px-5 pt-2.5 border-b border-border-subtle flex gap-5 text-xs">
           <button
             onClick={() => setTab("general")}
             className={`pb-2.5 border-b-2 font-medium cursor-pointer flex items-center gap-1.5 ${
@@ -390,7 +406,7 @@ export const SettingsModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+        <div ref={contentScrollRef} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5 text-xs">
           {tab === "general" && (
             <>
               <div>

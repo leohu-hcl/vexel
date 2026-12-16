@@ -16,6 +16,7 @@ export const ReportModal: React.FC = () => {
   } = useVaultStore();
 
   const [format, setFormat] = useState<"html" | "md">("html");
+  const [onlyRejected, setOnlyRejected] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [lastPath, setLastPath] = useState<string | null>(null);
 
@@ -37,7 +38,8 @@ export const ReportModal: React.FC = () => {
     ? formatRevSeq(diffResult.from_revision.seq_no)
     : "init";
   const toLbl = formatRevSeq(diffResult.to_revision.seq_no);
-  const defaultFileName = `ArtVault_${diffResult.project_name}_${fromLbl}_to_${toLbl}.${format}`;
+  const rejectedCount = diffResult.stats.review_progress.rejected ?? 0;
+  const defaultFileName = `ArtVault_${onlyRejected ? "Rework_" : ""}${diffResult.project_name}_${fromLbl}_to_${toLbl}.${format}`;
 
   const handleGenerate = async (choosePath: boolean) => {
     let customPath: string | null = null;
@@ -54,6 +56,7 @@ export const ReportModal: React.FC = () => {
         toSelector,
         format,
         customPath,
+        onlyRejected,
       );
       setLastPath(saved);
       showToast("success", `报告已生成: ${saved}`);
@@ -90,8 +93,31 @@ export const ReportModal: React.FC = () => {
               {fromLbl} → {toLbl}
             </strong>
             （共 {diffResult.stats.total} 项变更，其中 {diffResult.stats.dimension_changed} 项尺寸变化，
-            {diffResult.stats.with_lint_warnings} 项规范告警）
+            {diffResult.stats.with_lint_warnings} 项规范告警，{rejectedCount} 项已打回返修）
           </div>
+
+          <label
+            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border cursor-pointer transition ${
+              onlyRejected
+                ? "bg-rose-500/12 border-rose-500/45 text-rose-200"
+                : "bg-bg-base/50 border-border-subtle text-text-secondary hover:border-border-strong"
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={onlyRejected}
+                onChange={(e) => setOnlyRejected(e.target.checked)}
+                className="accent-rose-500"
+              />
+              <span>
+                <strong>仅导出「美术返修工单」</strong>（只包含已打回项 + 画布编号批注清单）
+              </span>
+            </span>
+            <span className="font-mono text-[11px] shrink-0">
+              {rejectedCount} 项
+            </span>
+          </label>
 
           <div className="grid grid-cols-2 gap-3">
             <button

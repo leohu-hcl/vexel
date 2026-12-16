@@ -415,6 +415,7 @@ fn scanned_to_pseudo_entries(files: &[ScannedFile], registry: &HandlerRegistry) 
                 consumer_note: String::new(),
                 last_consumer_note: None,
                 agent_review: None,
+                tags: Vec::new(),
             }
         })
         .collect()
@@ -987,6 +988,11 @@ pub fn pull_metadata_only_entry_checked(
         }
         tx.execute(
             "UPDATE agent_reviews SET content_fingerprint = ?1
+             WHERE project_id = ?2 AND rel_path = ?3 AND content_fingerprint = ?4",
+            params![sha256, project.id, rel_path, old_sha256],
+        )?;
+        tx.execute(
+            "UPDATE asset_annotations SET content_fingerprint = ?1
              WHERE project_id = ?2 AND rel_path = ?3 AND content_fingerprint = ?4",
             params![sha256, project.id, rel_path, old_sha256],
         )?;

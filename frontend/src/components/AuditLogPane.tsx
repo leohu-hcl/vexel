@@ -8,6 +8,7 @@ import { openContextMenu } from "./ContextMenu";
 const STATUS_ZH: Record<string, string> = {
   pending: "待审核",
   approved: "已放行",
+  rejected: "已打回返修",
   synced: "已同步",
   ignored: "已忽略",
 };
@@ -155,6 +156,7 @@ export const AuditLogPane: React.FC = () => {
             >
               <option value="all">全部目标状态</option>
               <option value="approved">已放行</option>
+              <option value="rejected">已打回返修</option>
               <option value="synced">已同步</option>
               <option value="ignored">已忽略</option>
               <option value="pending">待审核</option>

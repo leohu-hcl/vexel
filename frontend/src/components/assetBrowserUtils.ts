@@ -96,8 +96,19 @@ export function isPsdAsset(entry: RevisionEntry): boolean {
   return ext === "psd" || ext === "psb";
 }
 
+export function isSpineAtlasPath(relPath: string): boolean {
+  const lower = relPath.toLowerCase();
+  return lower.endsWith(".atlas") || lower.endsWith(".atlas.txt");
+}
+
+export function isSpineBinarySkelPath(relPath: string): boolean {
+  const lower = relPath.toLowerCase();
+  return lower.endsWith(".skel") || lower.endsWith(".skel.bytes");
+}
+
 export function isSpineAsset(entry: RevisionEntry): boolean {
   if (entry.asset_kind === "spine") return true;
+  if (isSpineAtlasPath(entry.rel_path) || isSpineBinarySkelPath(entry.rel_path)) return true;
   const ext = getExtension(entry.rel_path);
   if (SPINE_EXTENSIONS.has(ext)) return true;
   const lower = entry.rel_path.toLowerCase();

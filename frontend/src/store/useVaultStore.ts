@@ -22,7 +22,7 @@ import type {
   StorageStats,
 } from "../types";
 
-export type ActiveTab = "diff" | "browser" | "lint" | "audit";
+export type ActiveTab = "dashboard" | "diff" | "browser" | "lint" | "governance" | "audit";
 export type ViewMode = "list" | "grid";
 export type SettingsTab = "general" | "agent" | "cli";
 
@@ -38,6 +38,14 @@ export interface ConfirmDialogOptions {
   confirmText?: string;
   cancelText?: string;
   danger?: boolean;
+}
+
+export interface SyncModalRequest {
+  title?: string;
+  fromSelector: string | null;
+  toSelector: string;
+  relPaths: string[] | null;
+  statusFilter?: ReviewStatus | null;
 }
 
 export interface ReviewUndoSnapshot {
@@ -107,6 +115,7 @@ interface VaultState {
   settingsModalOpen: boolean;
   settingsInitialTab: SettingsTab;
   reportModalOpen: boolean;
+  syncModalRequest: SyncModalRequest | null;
   commandPaletteOpen: boolean;
   shortcutsModalOpen: boolean;
   nasNotices: Record<string, NasChangeNotice>;
@@ -166,6 +175,8 @@ interface VaultState {
   setProjectModalMode: (mode: null | "create" | "edit") => void;
   setSettingsModalOpen: (open: boolean, initialTab?: SettingsTab) => void;
   setReportModalOpen: (open: boolean) => void;
+  openSyncModal: (req: SyncModalRequest) => void;
+  closeSyncModal: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setShortcutsModalOpen: (open: boolean) => void;
   setNasNotice: (notice: NasChangeNotice) => void;
@@ -276,6 +287,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   settingsModalOpen: false,
   settingsInitialTab: "general",
   reportModalOpen: false,
+  syncModalRequest: null,
   commandPaletteOpen: false,
   shortcutsModalOpen: false,
   nasNotices: {},
@@ -361,6 +373,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         s.projectModalMode !== null ||
         s.settingsModalOpen ||
         s.reportModalOpen ||
+        s.syncModalRequest !== null ||
         s.directoryReviewModalTarget !== null ||
         s.directoryReportModalDir !== null ||
         s.confirmDialog !== null ||
@@ -462,6 +475,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       settingsInitialTab: initialTab ?? (open ? s.settingsInitialTab : "general"),
     })),
   setReportModalOpen: (open) => set({ reportModalOpen: open }),
+  openSyncModal: (req) => set({ syncModalRequest: req }),
+  closeSyncModal: () => set({ syncModalRequest: null }),
 
   patchDiffItemAgentReview: (relPath, rec) => {
     const cur = get().diffResult;
@@ -475,7 +490,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         review_status: nextStatus,
       };
     });
-    const rp = { total: items.length, pending: 0, approved: 0, synced: 0, ignored: 0 };
+    const rp = { total: items.length, pending: 0, approved: 0, rejected: 0, synced: 0, ignored: 0 };
     for (const it of items) rp[it.review_status]++;
     set({
       diffResult: {
@@ -914,7 +929,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
               }
             : it,
         );
-        const rp = { total: items.length, pending: 0, approved: 0, synced: 0, ignored: 0 };
+        const rp = { total: items.length, pending: 0, approved: 0, rejected: 0, synced: 0, ignored: 0 };
         for (const it of items) rp[it.review_status]++;
         set({
           diffResult: {
@@ -1009,7 +1024,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
               }
             : it,
         );
-        const rp = { total: items.length, pending: 0, approved: 0, synced: 0, ignored: 0 };
+        const rp = { total: items.length, pending: 0, approved: 0, rejected: 0, synced: 0, ignored: 0 };
         for (const it of items) rp[it.review_status]++;
 
         // Auto-advance to next pending visible item when reviewing from Diff tab

@@ -308,6 +308,8 @@ impl PsdHandler {
                     format: ext,
                     transparent_margin_pct: None,
                     has_preview: false,
+                    dhash: None,
+                    dominant_colors: Vec::new(),
                 }),
                 psd: Some(PsdMeta {
                     width: header.width,

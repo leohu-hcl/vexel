@@ -157,6 +157,92 @@ fn compute_transparent_margin_pct(img: &DynamicImage) -> Option<f32> {
     Some((margin_pct.max(0.0).min(100.0)) as f32)
 }
 
+/// Compute 64-bit 9×8 horizontal gradient perceptual difference hash (dHash) encoded as 16-char hex.
+/// Premultiplies RGB by alpha so transparent pixels (`A=0`) with arbitrary bleed colors never skew gradients.
+pub fn compute_image_dhash(img: &DynamicImage) -> String {
+    let small = img.resize_exact(9, 8, FilterType::Triangle).to_rgba8();
+    let luma = |x: u32, y: u32| -> u32 {
+        let p = small.get_pixel(x, y).0;
+        let a = p[3] as u32;
+        let r = (p[0] as u32 * a) / 255;
+        let g = (p[1] as u32 * a) / 255;
+        let b = (p[2] as u32 * a) / 255;
+        // Standard Rec.601 luma scaled by 1000
+        299 * r + 587 * g + 114 * b
+    };
+    let mut bits: u64 = 0;
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            if luma(x, y) > luma(x + 1, y) {
+                bits |= 1u64 << (y * 8 + x);
+            }
+        }
+    }
+    format!("{:016x}", bits)
+}
+
+/// Extract up to 3 visually distinct dominant opaque colors (`#RRGGBB`) using quantized 4-bit RGB buckets.
+pub fn compute_dominant_colors(img: &DynamicImage) -> Vec<String> {
+    let small = if img.width() > 64 || img.height() > 64 {
+        img.thumbnail(64, 64)
+    } else {
+        img.clone()
+    };
+    let rgba = small.to_rgba8();
+    let mut buckets: std::collections::HashMap<(u8, u8, u8), (u64, u64, u64, u64)> =
+        std::collections::HashMap::new();
+    for p in rgba.pixels() {
+        if p[3] < 48 {
+            continue;
+        }
+        let key = (p[0] >> 4, p[1] >> 4, p[2] >> 4);
+        let entry = buckets.entry(key).or_insert((0, 0, 0, 0));
+        entry.0 += 1;
+        entry.1 += p[0] as u64;
+        entry.2 += p[1] as u64;
+        entry.3 += p[2] as u64;
+    }
+    if buckets.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted: Vec<(u64, u8, u8, u8)> = buckets
+        .into_values()
+        .map(|(cnt, sr, sg, sb)| {
+            (
+                cnt,
+                (sr / cnt).min(255) as u8,
+                (sg / cnt).min(255) as u8,
+                (sb / cnt).min(255) as u8,
+            )
+        })
+        .collect();
+    sorted.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut chosen: Vec<(u8, u8, u8)> = Vec::new();
+    for &(_, r, g, b) in &sorted {
+        if chosen.len() >= 3 {
+            break;
+        }
+        let distinct = chosen.iter().all(|&(cr, cg, cb)| {
+            let dr = r as i32 - cr as i32;
+            let dg = g as i32 - cg as i32;
+            let db = b as i32 - cb as i32;
+            dr * dr + dg * dg + db * db >= 38 * 38
+        });
+        if distinct {
+            chosen.push((r, g, b));
+        }
+    }
+    if chosen.is_empty() {
+        let (_, r, g, b) = sorted[0];
+        chosen.push((r, g, b));
+    }
+    chosen
+        .into_iter()
+        .map(|(r, g, b)| format!("#{:02X}{:02X}{:02X}", r, g, b))
+        .collect()
+}
+
 impl AssetHandler for ImageHandler {
     fn kind(&self) -> AssetKind {
         AssetKind::Image
@@ -196,6 +282,8 @@ impl AssetHandler for ImageHandler {
         let has_alpha = color.has_alpha();
         let color_type = format!("{:?}", color);
         let transparent_margin_pct = compute_transparent_margin_pct(&img);
+        let dhash = Some(compute_image_dhash(&img));
+        let dominant_colors = compute_dominant_colors(&img);
 
         // Non-web-native formats (TGA / TIFF / EXR) cannot be rendered directly by Chromium WebView2:
         // generate a high-res PNG preview (capped at 2048px) so UI diffing and AI review work natively.
@@ -255,6 +343,8 @@ impl AssetHandler for ImageHandler {
                     format: fmt,
                     transparent_margin_pct,
                     has_preview,
+                    dhash,
+                    dominant_colors,
                 }),
                 psd: None,
                 audio: None,
@@ -366,25 +456,132 @@ impl SpineHandler {
         matches!(ext, "atlas" | "skel" | "spine")
     }
 
-    /// Extract texture page filenames referenced by a Spine `.atlas` text file.
-    pub fn parse_atlas_pages(content: &str) -> Vec<String> {
+    pub fn is_atlas_path(rel_path: &str) -> bool {
+        let lower = rel_path.to_ascii_lowercase();
+        lower.ends_with(".atlas") || lower.ends_with(".atlas.txt")
+    }
+
+    pub fn is_binary_skel_path(rel_path: &str) -> bool {
+        let lower = rel_path.to_ascii_lowercase();
+        lower.ends_with(".skel") || lower.ends_with(".skel.bytes")
+    }
+
+    /// Best-effort Spine version sniff from the header of a binary `.skel` / `.skel.bytes` file.
+    pub fn sniff_binary_skel_version(path: &Path) -> Option<String> {
+        let mut f = fs::File::open(path).ok()?;
+        let mut buf = [0u8; 160];
+        let n = f.read(&mut buf).ok()?;
+        let slice = &buf[..n];
+        // Scan for ASCII version like "3.8.99", "4.0.64", "4.1.24", "4.2.33", "4.3.1"
+        for i in 0..slice.len().saturating_sub(3) {
+            let c = slice[i];
+            if (c == b'3' || c == b'4') && slice[i + 1] == b'.' && slice[i + 2].is_ascii_digit() {
+                let mut end = i + 2;
+                let mut dots = 1usize;
+                while end < slice.len() {
+                    let b = slice[end];
+                    if b.is_ascii_digit() {
+                        end += 1;
+                    } else if b == b'.' && dots < 2 && end + 1 < slice.len() && slice[end + 1].is_ascii_digit() {
+                        dots += 1;
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if let Ok(s) = std::str::from_utf8(&slice[i..end]) {
+                    if s.len() >= 3 && s.len() <= 16 {
+                        return Some(s.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Extract texture page filenames & region count from a Spine `.atlas` text file.
+    pub fn parse_atlas_info(content: &str) -> (Vec<String>, usize) {
         let mut pages = Vec::new();
+        let mut region_count = 0usize;
         for raw_line in content.lines() {
-            let line = raw_line.trim().trim_start_matches('\u{feff}');
-            if line.is_empty() || line.contains(':') {
+            let trimmed = raw_line.trim().trim_start_matches('\u{feff}');
+            if trimmed.is_empty() || trimmed.contains(':') {
                 continue;
             }
-            let lower = line.to_ascii_lowercase();
+            let lower = trimmed.to_ascii_lowercase();
             let looks_like_image = lower.ends_with(".png")
                 || lower.ends_with(".jpg")
                 || lower.ends_with(".jpeg")
                 || lower.ends_with(".webp")
                 || lower.ends_with(".tga");
-            if looks_like_image && !pages.iter().any(|p: &String| p == line) {
-                pages.push(line.to_string());
+            if looks_like_image {
+                if !pages.iter().any(|p: &String| p == trimmed) {
+                    pages.push(trimmed.to_string());
+                }
+            } else if !raw_line.starts_with(' ') && !raw_line.starts_with('\t') {
+                region_count += 1;
             }
         }
-        pages
+        (pages, region_count)
+    }
+
+    /// Detect & parse a Spine skeleton `.json` export (must contain `skeleton` + (`bones` or `animations`)).
+    pub fn try_parse_spine_json(path: &Path) -> Option<SpineMeta> {
+        let meta = fs::metadata(path).ok()?;
+        if meta.len() > 16 * 1024 * 1024 {
+            return None;
+        }
+        let raw = fs::read_to_string(path).ok()?;
+        let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let obj = val.as_object()?;
+        let skel = obj.get("skeleton")?.as_object()?;
+        let has_bones = obj.get("bones").and_then(|v| v.as_array()).is_some();
+        let has_anims = obj.get("animations").and_then(|v| v.as_object()).is_some();
+        if !has_bones && !has_anims {
+            return None;
+        }
+        let spine_version = skel
+            .get("spine")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let bone_count = obj
+            .get("bones")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let slot_count = obj
+            .get("slots")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let skin_names: Vec<String> = match obj.get("skins") {
+            // Spine 3.8+ array format: [{ "name": "default", ... }]
+            Some(serde_json::Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|s| s.get("name").and_then(|n| n.as_str()).map(|x| x.to_string()))
+                .take(64)
+                .collect(),
+            // Spine <=3.7 object format: { "default": { ... } }
+            Some(serde_json::Value::Object(map)) => map.keys().take(64).cloned().collect(),
+            _ => Vec::new(),
+        };
+        let mut animation_names: Vec<String> = obj
+            .get("animations")
+            .and_then(|v| v.as_object())
+            .map(|map| map.keys().take(128).cloned().collect())
+            .unwrap_or_default();
+        animation_names.sort();
+
+        Some(SpineMeta {
+            role: "skeleton".to_string(),
+            atlas_pages: Vec::new(),
+            region_count: 0,
+            spine_version,
+            bone_count,
+            slot_count,
+            skin_names,
+            animation_names,
+        })
     }
 }
 
@@ -395,6 +592,8 @@ impl AssetHandler for SpineHandler {
 
     fn can_handle(&self, rel_path: &str) -> bool {
         Self::is_supported_ext(&extension_lower(rel_path))
+            || Self::is_atlas_path(rel_path)
+            || Self::is_binary_skel_path(rel_path)
     }
 
     fn inspect(
@@ -405,21 +604,31 @@ impl AssetHandler for SpineHandler {
         _preview_out: &Path,
     ) -> Result<HandlerOutput> {
         let ext = extension_lower(rel_path);
-        let (role, atlas_pages) = if ext == "atlas" {
-            let pages = fs::read_to_string(blob_file)
-                .map(|txt| Self::parse_atlas_pages(&txt))
+        let (role, atlas_pages, region_count, spine_version) = if Self::is_atlas_path(rel_path) {
+            let (pages, rc) = fs::read_to_string(blob_file)
+                .map(|txt| Self::parse_atlas_info(&txt))
                 .unwrap_or_default();
-            ("atlas".to_string(), pages)
-        } else if ext == "skel" {
-            ("skeleton".to_string(), Vec::new())
+            ("atlas".to_string(), pages, rc, None)
+        } else if Self::is_binary_skel_path(rel_path) {
+            let ver = Self::sniff_binary_skel_version(blob_file);
+            ("skeleton".to_string(), Vec::new(), 0, ver)
         } else {
-            ("project".to_string(), Vec::new())
+            ("project".to_string(), Vec::new(), 0, None)
         };
         Ok(HandlerOutput {
             asset_kind: AssetKind::Spine,
             mime_type: guess_mime(&ext),
             meta: AssetMeta {
-                spine: Some(SpineMeta { role, atlas_pages }),
+                spine: Some(SpineMeta {
+                    role,
+                    atlas_pages,
+                    region_count,
+                    spine_version,
+                    bone_count: 0,
+                    slot_count: 0,
+                    skin_names: Vec::new(),
+                    animation_names: Vec::new(),
+                }),
                 ..AssetMeta::default()
             },
             has_thumb: false,
@@ -477,11 +686,26 @@ impl AssetHandler for GenericFileHandler {
     fn inspect(
         &self,
         rel_path: &str,
-        _blob_file: &Path,
+        blob_file: &Path,
         _thumb_out: &Path,
         _preview_out: &Path,
     ) -> Result<HandlerOutput> {
         let ext = extension_lower(rel_path);
+        // Upgrade Spine skeleton `.json` exports automatically with structured skeleton/skin/animation metadata
+        if ext == "json" {
+            if let Some(spine_meta) = SpineHandler::try_parse_spine_json(blob_file) {
+                return Ok(HandlerOutput {
+                    asset_kind: AssetKind::Spine,
+                    mime_type: guess_mime(&ext),
+                    meta: AssetMeta {
+                        spine: Some(spine_meta),
+                        ..AssetMeta::default()
+                    },
+                    has_thumb: false,
+                    has_preview: false,
+                });
+            }
+        }
         Ok(HandlerOutput {
             asset_kind: AssetKind::Generic,
             mime_type: guess_mime(&ext),

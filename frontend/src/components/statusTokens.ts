@@ -40,6 +40,16 @@ export const REVIEW_STATUS_TOKENS: Record<ReviewStatus, StatusStyleToken> = {
     iconColorClass: "text-sky-400",
     barClass: "bg-sky-500",
   },
+  rejected: {
+    label: "已打回返修",
+    shortLabel: "打回",
+    badgeClass: "bg-rose-500/18 text-rose-300 border-rose-500/40",
+    dotClass: "bg-rose-400",
+    activeBtnClass: "bg-rose-600 border-rose-500 text-white shadow-sm shadow-rose-600/30",
+    inactiveBtnHoverClass: "hover:text-rose-300",
+    iconColorClass: "text-rose-400",
+    barClass: "bg-rose-500",
+  },
   synced: {
     label: "已同步",
     shortLabel: "已同步",

@@ -6,7 +6,7 @@ use serde_json::json;
 
 use artvault_core::agent_review::detect_agent_tools;
 use artvault_core::config::{load_global_config, resolve_vault_root, save_global_config};
-use artvault_core::models::{AgentToolKind, ChangeType, ReviewStatus};
+use artvault_core::models::{AgentToolKind, ChangeType, ExportProcessOptions, ReviewStatus};
 use artvault_core::VaultEngine;
 
 #[derive(Parser)]
@@ -84,7 +84,7 @@ enum Commands {
         /// 目标版本（latest / r5）
         #[arg(long, default_value = "latest")]
         to: String,
-        /// 按审核门禁状态过滤（pending / approved / synced / ignored）
+        /// 按审核门禁状态过滤（pending / approved / rejected / synced / ignored）
         #[arg(long)]
         status: Option<String>,
     },
@@ -107,11 +107,58 @@ enum Commands {
         /// 扁平化导出（不保留子目录层级）
         #[arg(long)]
         flat: bool,
+        /// 导出 PNG 时自动裁去四周透明留白（不改动本地 CAS 原始文件）
+        #[arg(long)]
+        trim: bool,
+        /// 导出 PNG 时将画布居中补齐至 4 的倍数尺寸（不改动本地 CAS 原始文件）
+        #[arg(long)]
+        align4: bool,
+        /// 若导出位置已有 Unity `.meta` 且审核备注含九宫格参数，则无损回写 `spriteBorder`
+        #[arg(long)]
+        write_unity_meta: bool,
+    },
+    /// 按项目目录映射规则一键同步已放行资产到目标 Unity/游戏工程，并自动回写已同步状态
+    Sync {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "baseline")]
+        from: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+        /// 按审核状态筛选要同步的变更项（默认 approved）
+        #[arg(long, default_value = "approved")]
+        status: String,
+        /// 可选：逗号分隔的指定相对路径（覆盖 --status）
+        #[arg(long)]
+        paths: Option<String>,
+        /// 可选：覆盖项目配置中的目标引擎工程根目录
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// 导出 PNG 时自动裁去四周透明留白
+        #[arg(long)]
+        trim: bool,
+        /// 导出 PNG 时自动补齐至 4 的倍数尺寸
+        #[arg(long)]
+        align4: bool,
+        /// 若目标目录已存在 Unity `.meta` 且含九宫格备注，无损更新 `spriteBorder`
+        #[arg(long)]
+        write_unity_meta: bool,
+        /// 跳过覆盖前备份
+        #[arg(long)]
+        no_backup: bool,
+        /// 仅预演映射路径与覆盖清单，不实际写盘
+        #[arg(long)]
+        dry_run: bool,
     },
     /// 更新审核/消费状态并回写备注（供人工或 Agent Skill 回写落盘路径）
     Review {
         #[command(subcommand)]
         action: ReviewAction,
+    },
+    /// 读写画布返修图钉/红框批注（供外部 Agent Skill 读取历史返修项或在图上打标）
+    Annotate {
+        #[command(subcommand)]
+        action: AnnotateAction,
     },
     /// 设置当前 UI 基线版本
     Baseline {
@@ -130,9 +177,31 @@ enum Commands {
         format: String,
         #[arg(long)]
         out: PathBuf,
+        /// 仅导出已打回（rejected）条目的美术返修工单
+        #[arg(long)]
+        only_rejected: bool,
     },
     /// 查看本地仓库存储与 CAS 去重统计
     Stats,
+    /// 全库资产治理分析（精确重复、RGBA 视觉相似图、目录体积与显存预算）
+    Governance {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+        /// 视觉相似度最低阈值（70-99，越高越严格，默认 92）
+        #[arg(long, default_value_t = 92)]
+        min_similarity: u8,
+        /// 仅报告跨目录的相似贴图（排除同目录成套按钮/扑克等变体）
+        #[arg(long)]
+        cross_dir_only: bool,
+        /// 包含标注/效果图等 skip_lint_globs 文件（默认自动排除）
+        #[arg(long)]
+        include_skipped: bool,
+        /// 先为历史图片补算缺失的 dHash 与主色调索引
+        #[arg(long)]
+        backfill: bool,
+    },
     /// 清理不再被任何快照引用的孤立 CAS 对象与缩略图/预览缓存
     Gc {
         /// 仅预检统计可释放空间，不实际删除文件
@@ -198,6 +267,20 @@ enum ProjectAction {
     CheckSource {
         path: String,
     },
+    /// 导出脱敏后的项目规范包 (.artvault-profile.json)，方便团队共享体检/AI/映射规则
+    ExportProfile {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// 将团队规范包 (.artvault-profile.json) 应用到指定项目（保留本地路径与 Webhook 密钥）
+    ImportProfile {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -227,6 +310,56 @@ enum ReviewAction {
 }
 
 #[derive(Subcommand)]
+enum AnnotateAction {
+    /// 列出指定资产的当前与历史画布批注
+    List {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        path: String,
+        /// 仅列出尚未标记修复的批注
+        #[arg(long)]
+        only_unresolved: bool,
+    },
+    /// 在指定资产画布上添加图钉(pin)或红框(rect)返修批注（归一化 0~1 坐标）
+    Add {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+        /// pin 或 rect
+        #[arg(long, default_value = "pin")]
+        kind: String,
+        #[arg(long)]
+        x: f64,
+        #[arg(long)]
+        y: f64,
+        #[arg(long, default_value_t = 0.0)]
+        w: f64,
+        #[arg(long, default_value_t = 0.0)]
+        h: f64,
+        #[arg(long)]
+        comment: String,
+        #[arg(long, default_value = "agent:cli")]
+        by: String,
+    },
+    /// 将指定批注标记为已修复（加 --reopen 重新打开）
+    Resolve {
+        #[arg(long)]
+        id: i64,
+        #[arg(long)]
+        reopen: bool,
+    },
+    /// 删除指定批注
+    Delete {
+        #[arg(long)]
+        id: i64,
+    },
+}
+
+#[derive(Subcommand)]
 enum BaselineAction {
     Set {
         #[arg(long)]
@@ -250,7 +383,7 @@ enum RevisionAction {
 fn parse_status(s: &str) -> anyhow::Result<ReviewStatus> {
     ReviewStatus::from_str(&s.to_lowercase()).ok_or_else(|| {
         anyhow::anyhow!(
-            "无效的状态 '{}', 可选值: pending, approved, synced, ignored",
+            "无效的状态 '{}', 可选值: pending, approved, rejected, synced, ignored",
             s
         )
     })
@@ -342,6 +475,36 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     println!(
                         "源目录不可访问: {}",
                         res.error.unwrap_or_else(|| "未知错误".into())
+                    );
+                }
+            }
+            ProjectAction::ExportProfile { project, out } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let bundle = engine.export_project_profile(&project)?;
+                if let Some(parent) = out.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                std::fs::write(&out, serde_json::to_string_pretty(&bundle)?)?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&bundle)?);
+                } else {
+                    println!("已导出项目规范包至: {}", out.display());
+                }
+            }
+            ProjectAction::ImportProfile { project, file } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let raw = std::fs::read_to_string(&file)?;
+                let bundle: artvault_core::models::ProjectProfileBundle =
+                    serde_json::from_str(&raw)?;
+                let updated = engine.apply_project_profile(&project, &bundle)?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&updated)?);
+                } else {
+                    println!(
+                        "已将规范包（源自 {}）导入到项目 {}",
+                        bundle.source_project_name, updated.name
                     );
                 }
             }
@@ -485,6 +648,9 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             from,
             out,
             flat,
+            trim,
+            align4,
+            write_unity_meta,
         } => {
             let engine = open_engine(cli.vault.as_ref())?;
             let target_paths: Option<Vec<String>> = if let Some(p_str) = paths {
@@ -514,7 +680,20 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 None
             };
 
-            let res = engine.export_files(&project, &rev, target_paths.as_deref(), &out, flat)?;
+            let opts = ExportProcessOptions {
+                trim_transparent: trim,
+                pad_align_4: align4,
+                write_unity_meta_border: write_unity_meta,
+                backup_before_overwrite: false,
+            };
+            let res = engine.export_files_with_options(
+                &project,
+                &rev,
+                target_paths.as_deref(),
+                &out,
+                flat,
+                &opts,
+            )?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
@@ -524,6 +703,94 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     res.output_dir,
                     res.skipped_metadata_only.len(),
                     res.missing.len()
+                );
+            }
+        }
+        Commands::Sync {
+            project,
+            from,
+            rev,
+            status,
+            paths,
+            out,
+            trim,
+            align4,
+            write_unity_meta,
+            no_backup,
+            dry_run,
+        } => {
+            let mut engine = open_engine(cli.vault.as_ref())?;
+            let from_opt = if from.eq_ignore_ascii_case("empty") {
+                None
+            } else {
+                Some(from.as_str())
+            };
+            let explicit_paths: Option<Vec<String>> = paths.map(|p_str| {
+                p_str
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            });
+            let st_opt = if explicit_paths.is_some() {
+                None
+            } else {
+                Some(parse_status(&status)?)
+            };
+            let opts = ExportProcessOptions {
+                trim_transparent: trim,
+                pad_align_4: align4,
+                write_unity_meta_border: write_unity_meta,
+                backup_before_overwrite: !no_backup,
+            };
+            let res = engine.sync_to_target_project(
+                &project,
+                from_opt,
+                &rev,
+                explicit_paths.as_deref(),
+                st_opt,
+                out.as_deref(),
+                &opts,
+                dry_run,
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if res.dry_run {
+                println!(
+                    "同步预演 ({} 项，其中 {} 项与目标一致可跳过) -> {}",
+                    res.previews.len(),
+                    res.skipped_identical.len(),
+                    res.target_project_root
+                );
+                for p in &res.previews {
+                    let tag = if p.skipped_reason.as_deref() == Some("identical") {
+                        " [已一致·跳过]"
+                    } else if p.already_identical && p.meta_border_needs_update {
+                        " [仅更新 .meta]"
+                    } else if p.will_overwrite {
+                        " [覆盖]"
+                    } else {
+                        " [新建]"
+                    };
+                    println!(
+                        "  {} -> {}{}{}",
+                        p.rel_path,
+                        p.target_rel_path,
+                        tag,
+                        if p.meta_border_needs_update {
+                            " [.meta 九宫格]"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            } else {
+                println!(
+                    "同步完成：写入 {} 项，跳过一致 {} 项，更新 Unity .meta {} 项，目标目录 {}",
+                    res.synced.len(),
+                    res.skipped_identical.len(),
+                    res.meta_updated.len(),
+                    res.target_project_root
                 );
             }
         }
@@ -582,6 +849,97 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 }
             }
         },
+        Commands::Annotate { action } => match action {
+            AnnotateAction::List {
+                project,
+                path,
+                only_unresolved,
+            } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let mut anns = engine.list_annotations(&project, &path)?;
+                if only_unresolved {
+                    anns.retain(|a| !a.resolved);
+                }
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&anns)?);
+                } else if anns.is_empty() {
+                    println!("该资产暂无批注。");
+                } else {
+                    for a in anns {
+                        println!(
+                            "[id={}] #{} [{}] [{}] ({:.2},{:.2} {}x{}) by {} : {}",
+                            a.id,
+                            a.seq_no,
+                            if a.resolved { "已修" } else { "未结" },
+                            a.kind,
+                            a.x,
+                            a.y,
+                            a.w,
+                            a.h,
+                            a.author,
+                            a.comment
+                        );
+                    }
+                }
+            }
+            AnnotateAction::Add {
+                project,
+                path,
+                rev,
+                kind,
+                x,
+                y,
+                w,
+                h,
+                comment,
+                by,
+            } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let created = engine.add_annotation_by_path(
+                    &project, &rev, &path, &kind, x, y, w, h, &comment, &by,
+                )?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&created)?);
+                } else {
+                    println!(
+                        "已添加批注 [id={}] #{} -> {} ({})",
+                        created.id, created.seq_no, created.rel_path, created.comment
+                    );
+                }
+            }
+            AnnotateAction::Resolve { id, reopen } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                engine.update_annotation(id, None, Some(!reopen))?;
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "id": id,
+                            "resolved": !reopen
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "已将批注 id={} 标记为 {}",
+                        id,
+                        if reopen { "未修复" } else { "已修复" }
+                    );
+                }
+            }
+            AnnotateAction::Delete { id } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                engine.delete_annotation(id)?;
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({ "ok": true, "deleted_id": id }))?
+                    );
+                } else {
+                    println!("已删除批注 id={}", id);
+                }
+            }
+        },
         Commands::Baseline { action } => match action {
             BaselineAction::Set { project, rev } => {
                 let engine = open_engine(cli.vault.as_ref())?;
@@ -603,6 +961,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             to,
             format,
             out,
+            only_rejected,
         } => {
             let engine = open_engine(cli.vault.as_ref())?;
             let from_opt = if from.eq_ignore_ascii_case("empty") {
@@ -610,7 +969,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 Some(from.as_str())
             };
-            let saved = engine.generate_report(&project, from_opt, &to, &format, &out)?;
+            let saved = engine.generate_report_with_options(
+                &project,
+                from_opt,
+                &to,
+                &format,
+                &out,
+                only_rejected,
+            )?;
             if as_json {
                 println!(
                     "{}",
@@ -638,6 +1004,47 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     stats.total_unique_blobs,
                     stats.actual_disk_bytes,
                     stats.saved_bytes
+                );
+            }
+        }
+        Commands::Governance {
+            project,
+            rev,
+            min_similarity,
+            cross_dir_only,
+            include_skipped,
+            backfill,
+        } => {
+            let engine = open_engine(cli.vault.as_ref())?;
+            if backfill {
+                let bf = engine.backfill_visual_features(&project, &rev)?;
+                if !as_json {
+                    println!(
+                        "视觉特征补算完成：新增 {}，跳过 {}，失败 {}",
+                        bf.updated, bf.skipped, bf.failed
+                    );
+                }
+            }
+            let opts = artvault_core::analytics::SimilarityOptions {
+                min_similarity_pct: min_similarity.clamp(70, 99),
+                cross_dir_only,
+                exclude_skip_lint: !include_skipped,
+            };
+            let report = engine.get_governance_report_with_options(&project, &rev, opts)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "资产治理 r{:03}: 总文件 {} (图片 {}, 已建视觉索引 {}) | 精确重复 {} 组 (浪费 {} B) | 视觉相似 {} 组 | RGBA32 显存 {} B / ASTC 4x4 {} B",
+                    report.revision_seq,
+                    report.total_files,
+                    report.total_images,
+                    report.indexed_visual_images,
+                    report.exact_duplicate_groups.len(),
+                    report.exact_duplicate_wasted_bytes,
+                    report.similar_groups.len(),
+                    report.total_vram_rgba32_bytes,
+                    report.total_vram_astc_4x4_bytes
                 );
             }
         }

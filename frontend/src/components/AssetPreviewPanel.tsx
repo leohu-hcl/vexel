@@ -12,9 +12,9 @@ import {
   Database,
   Download,
   DownloadCloud,
-  Eye,
   FileCode2,
   FileQuestion,
+  Film,
   FolderOpen,
   Grid3X3,
   History,
@@ -24,9 +24,13 @@ import {
   Minimize2,
   Music,
   Pipette,
+  Plus,
+  Repeat,
+  Rocket,
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  Tag,
   Type,
   Video,
   X,
@@ -62,6 +66,7 @@ import {
 } from "./assetBrowserUtils";
 import {
   type AlphaBounds,
+  type ChannelViewMode,
   computeFittedSliceBox,
   loadBoolPref,
   type NineSliceGuides,
@@ -71,6 +76,7 @@ import {
   SLICE_PREF_KEYS,
   SliceCanvasBox,
   SliceMetricsHud,
+  type TilePreviewMode,
   useMeasuredStage,
   zoomAroundCursor,
 } from "./SliceInspectFrame";
@@ -88,9 +94,13 @@ import {
   saveNineSlicePreset,
 } from "./NineSliceTools";
 import { REVIEW_STATUS_TOKENS } from "./statusTokens";
+import { SpinePreviewCanvas } from "./SpinePreviewCanvas";
+import { resolveSpineBundleForEntry } from "./spineRuntime";
+import { resolveTargetRelPath } from "./SyncProjectModal";
 
 interface AssetPreviewPanelProps {
   entry: RevisionEntry | null;
+  allEntries?: RevisionEntry[];
   activeProject: Project | null;
   browserRevSelector: string;
   latestRevId: string | null;
@@ -103,6 +113,7 @@ interface AssetPreviewPanelProps {
   onSetLightboxOpen: (open: boolean) => void;
   onStepEntry: (delta: number) => void;
   onExportSingle: (relPath: string) => void;
+  onSyncSingle?: (relPath: string, revSelector?: string) => void;
   onPullMetadataBlob: (relPath: string) => Promise<void>;
   onBackfillPsd: () => Promise<void>;
   refreshingPsd: boolean;
@@ -112,6 +123,8 @@ interface AssetPreviewPanelProps {
   ) => Promise<void>;
   onJumpToDiff: (fromSel: string, toSel: string, relPath: string) => Promise<void>;
   onSelectRevision: (revId: string) => Promise<void>;
+  onPlaySpriteSheet?: (entry: RevisionEntry) => void;
+  onUpdateTags?: (entry: RevisionEntry, tags: string[]) => Promise<void>;
   onContextMenu: (e: React.MouseEvent, entry: RevisionEntry) => void;
   showToast: (kind: "success" | "info" | "error", text: string) => void;
 }
@@ -315,6 +328,7 @@ const TextPreviewBox: React.FC<{
 
 export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   entry,
+  allEntries = [],
   activeProject,
   latestRevId,
   defaultCanvasBg,
@@ -326,12 +340,15 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   onSetLightboxOpen,
   onStepEntry,
   onExportSingle,
+  onSyncSingle,
   onPullMetadataBlob,
   onBackfillPsd,
   refreshingPsd,
   onUpdateReview,
   onJumpToDiff,
   onSelectRevision,
+  onPlaySpriteSheet,
+  onUpdateTags,
   onContextMenu,
   showToast,
 }) => {
@@ -354,7 +371,8 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
     loadBoolPref(SLICE_PREF_KEYS.crosshair, false),
   );
   const [sliceBounds, setSliceBounds] = useState<AlphaBounds | null>(null);
-  const [alphaInspectMode, setAlphaInspectMode] = useState(false);
+  const [channelMode, setChannelMode] = useState<ChannelViewMode>("rgba");
+  const [tileMode, setTileMode] = useState<TilePreviewMode>(1);
   const [eyedropperOn, setEyedropperOn] = useState(false);
   const [pixelSample, setPixelSample] = useState<PixelSample | null>(null);
   const [nineSliceOpen, setNineSliceOpen] = useState(false);
@@ -402,6 +420,9 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   const [pulling, setPulling] = useState(false);
   const [exportingHistory, setExportingHistory] = useState(false);
   const [layersExpanded, setLayersExpanded] = useState(false);
+  const [tagDraft, setTagDraft] = useState("");
+  const [spineViewRawText, setSpineViewRawText] = useState(false);
+  const [spineFullscreen, setSpineFullscreen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(true);
   const [history, setHistory] = useState<AssetHistoryPoint[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -419,6 +440,8 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
     setLbZoom(1);
     setLbPan({ x: 0, y: 0 });
     setLayersExpanded(false);
+    setSpineViewRawText(false);
+    setSpineFullscreen(false);
     setLoadedImgEl(null);
     if (!entry) return;
     const w = entry.meta.image?.width ?? entry.meta.psd?.width ?? 0;
@@ -544,6 +567,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
       ? blobUrl(entry.sha256, entry.rel_path)
       : null;
   const isFont = isFontAsset(entry.rel_path) && entry.storage_state !== "metadata_only";
+  const spineBundle = resolveSpineBundleForEntry(entry, allEntries);
   const isText = !imgUrl && !isFont && isTextPreviewable(entry);
   const statusBadge = reviewStatusBadge(entry.review_status);
   const imgMeta = entry.meta.image;
@@ -729,6 +753,15 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
       { type: "header", label: `${revLabel} · ${fileName}` },
       ...(canExport
         ? [
+            ...(onSyncSingle
+              ? [
+                  {
+                    label: `同步 ${revLabel} 此文件到引擎...`,
+                    icon: <Rocket className="w-3.5 h-3.5 text-emerald-400" />,
+                    onClick: () => onSyncSingle(entry.rel_path, pt.revision_id),
+                  },
+                ]
+              : []),
             {
               label: `导出 ${revLabel} 此文件（直接存到所选目录）...`,
               icon: <Download className="w-3.5 h-3.5 text-emerald-400" />,
@@ -804,8 +837,36 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
             <div className="text-[10.5px] font-mono text-text-muted truncate mt-0.5 select-text" title={entry.rel_path}>
               {entry.rel_path}
             </div>
+            {activeProject &&
+              (activeProject.config.target_project_root ||
+                (activeProject.config.sync_mappings?.length ?? 0) > 0) && (
+                <div
+                  className="text-[10px] font-mono text-emerald-300/90 truncate mt-0.5 select-text"
+                  title="目标引擎工程映射落盘路径"
+                >
+                  → {resolveTargetRelPath(entry.rel_path, activeProject.config.sync_mappings)}
+                </div>
+              )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {spineBundle && isText && (
+              <button
+                onClick={() => setSpineViewRawText((v) => !v)}
+                title={spineViewRawText ? "切回 Spine 实时动画预览" : "查看原始 JSON / Atlas 文本"}
+                className="px-1.5 py-0.5 rounded bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[10px] text-text-secondary hover:text-text-primary cursor-pointer"
+              >
+                {spineViewRawText ? "看动画" : "看文本"}
+              </button>
+            )}
+            {spineBundle && (
+              <button
+                onClick={() => setSpineFullscreen(true)}
+                title="全屏预览 Spine 动画"
+                className="p-1 rounded hover:bg-bg-hover text-violet-300 hover:text-violet-200 cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            )}
             {imgUrl && (
               <button
                 onClick={() => onSetLightboxOpen(true)}
@@ -900,17 +961,53 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 >
                   <Crosshair className="w-3 h-3" />
                 </button>
+                <div
+                  className="inline-flex items-center rounded border border-border-subtle bg-bg-elevated p-0.5 text-[9.5px] font-mono"
+                  title="切换 RGBA / R / G / B / Alpha 单通道检视"
+                >
+                  {(
+                    [
+                      ["rgba", "全", "bg-indigo-600/30 text-indigo-200"],
+                      ["r", "R", "bg-rose-500/30 text-rose-200"],
+                      ["g", "G", "bg-emerald-500/30 text-emerald-200"],
+                      ["b", "B", "bg-sky-500/30 text-sky-200"],
+                      ["alpha", "A", "bg-pink-500/30 text-pink-200"],
+                    ] as [ChannelViewMode, string, string][]
+                  ).map(([ch, lbl, activeCls]) => (
+                    <button
+                      key={ch}
+                      onClick={() => setChannelMode(ch)}
+                      className={`px-1 py-0.2 rounded cursor-pointer transition ${
+                        channelMode === ch
+                          ? activeCls
+                          : "text-text-muted hover:text-text-primary"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
                 <button
-                  onClick={() => setAlphaInspectMode((v) => !v)}
-                  title="Alpha 通道与微透明噪点热力视图"
+                  onClick={() => setTileMode((m) => (m === 1 ? 2 : m === 2 ? 3 : 1))}
+                  title="无缝平铺预览（循环切换 1× / 2×2 / 3×3）"
                   className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
-                    alphaInspectMode
-                      ? "bg-pink-500/20 border-pink-400/55 text-pink-300"
+                    tileMode > 1
+                      ? "bg-teal-500/20 border-teal-400/55 text-teal-300"
                       : "bg-bg-elevated border-border-subtle text-text-muted hover:text-text-primary"
                   }`}
                 >
-                  <Eye className="w-3 h-3" />
+                  <Repeat className="w-3 h-3" />
+                  {tileMode > 1 ? `${tileMode}×` : ""}
                 </button>
+                {onPlaySpriteSheet && (
+                  <button
+                    onClick={() => onPlaySpriteSheet(entry)}
+                    title="按雪碧图 (Sprite Sheet) 切分播放序列帧动画"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border bg-bg-elevated border-border-subtle text-text-muted hover:text-indigo-300 hover:border-indigo-400/50 text-[10px] cursor-pointer transition"
+                  >
+                    <Film className="w-3 h-3" />
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     setEyedropperOn((v) => !v);
@@ -991,7 +1088,8 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 pixelated={zoom * inlineFitScale >= 2}
                 showTrimBox={showTrimBox}
                 showCrosshair={showCrosshair}
-                alphaInspectMode={alphaInspectMode}
+                channelMode={channelMode}
+                tileMode={tileMode}
                 nineSlice={nineSliceOpen ? nineSlice : null}
                 nineSliceSymmetry={nineSliceSymmetry}
                 onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
@@ -1016,9 +1114,18 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 bounds={sliceBounds}
                 showTrimBox={showTrimBox}
                 pixelSample={pixelSample}
-                alphaInspectMode={alphaInspectMode}
+                channelMode={channelMode}
+                tileMode={tileMode}
               />
             </div>
+          ) : spineBundle && !spineViewRawText ? (
+            <SpinePreviewCanvas
+              bundle={spineBundle}
+              defaultBg={canvasBg}
+              compact
+              onExpandFullscreen={() => setSpineFullscreen(true)}
+              onToast={showToast}
+            />
           ) : isFont ? (
             <FontPreviewBox
               url={blobUrl(entry.sha256, entry.rel_path)}
@@ -1228,6 +1335,95 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Dominant Colors Palette */}
+            {imgMeta?.dominant_colors && imgMeta.dominant_colors.length > 0 && (
+              <div className="pt-1.5 flex items-center gap-1.5 flex-wrap">
+                <span className="text-[10px] text-text-muted">主色调:</span>
+                {imgMeta.dominant_colors.map((hex) => (
+                  <button
+                    key={hex}
+                    onClick={() => {
+                      navigator.clipboard.writeText(hex).catch(() => {});
+                      showToast("info", `已复制主色色值 ${hex}`);
+                    }}
+                    title={`点击复制 ${hex}`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-bg-base border border-border-subtle hover:border-indigo-500/50 font-mono text-[10px] text-text-secondary cursor-pointer"
+                  >
+                    <span
+                      style={{ backgroundColor: hex }}
+                      className="w-2.5 h-2.5 rounded-full border border-white/25"
+                    />
+                    {hex}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Single-Asset Semantic Tags */}
+            {onUpdateTags && (
+              <div className="pt-1.5 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] text-text-muted inline-flex items-center gap-1">
+                    <Tag className="w-3 h-3 text-indigo-400" />
+                    资产语义标签
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {(entry.tags ?? []).map((t) => (
+                    <span
+                      key={t}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 text-[10px]"
+                    >
+                      #{t}
+                      <button
+                        onClick={() =>
+                          onUpdateTags(
+                            entry,
+                            (entry.tags ?? []).filter((x) => x !== t),
+                          )
+                        }
+                        title="移除标签"
+                        className="hover:text-rose-300 cursor-pointer"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                  <div className="inline-flex items-center gap-1 bg-bg-base border border-border-subtle rounded-full px-2 py-0.5">
+                    <input
+                      value={tagDraft}
+                      onChange={(e) => setTagDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && tagDraft.trim()) {
+                          const next = Array.from(
+                            new Set([...(entry.tags ?? []), tagDraft.trim().replace(/^#+/, "")]),
+                          );
+                          setTagDraft("");
+                          onUpdateTags(entry, next);
+                        }
+                      }}
+                      placeholder="+ 标签 (Enter)"
+                      className="w-20 bg-transparent text-[10px] text-text-primary placeholder:text-text-muted focus:outline-none"
+                    />
+                    {tagDraft.trim() && (
+                      <button
+                        onClick={() => {
+                          const next = Array.from(
+                            new Set([...(entry.tags ?? []), tagDraft.trim().replace(/^#+/, "")]),
+                          );
+                          setTagDraft("");
+                          onUpdateTags(entry, next);
+                        }}
+                        className="text-indigo-400 hover:text-indigo-200 cursor-pointer"
+                      >
+                        <Plus className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Review State, Notes, Unity Sync Path & Agent Verdict */}
@@ -1246,6 +1442,18 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 >
                   <CheckCircle2 className="w-2.5 h-2.5" />
                   放行
+                </button>
+                <button
+                  onClick={() => onUpdateReview(entry, { status: "rejected" })}
+                  title="标记为已打回返修"
+                  className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-0.5 cursor-pointer ${
+                    entry.review_status === "rejected"
+                      ? REVIEW_STATUS_TOKENS.rejected.activeBtnClass
+                      : "bg-bg-base border-border-subtle text-text-secondary hover:text-rose-300"
+                  }`}
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  打回
                 </button>
                 <button
                   onClick={() => onUpdateReview(entry, { status: "synced" })}
@@ -1344,6 +1552,86 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                   ),
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Spine Skeleton / Atlas Metadata */}
+          {entry.meta.spine && (
+            <div className="p-3 bg-violet-500/8 text-[11px] text-violet-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium flex items-center gap-1.5 text-violet-300">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Spine 资产详查
+                  {entry.meta.spine.spine_version && (
+                    <span className="px-1.5 py-0.2 rounded bg-violet-500/20 border border-violet-400/35 font-mono text-[9.5px]">
+                      v{entry.meta.spine.spine_version}
+                    </span>
+                  )}
+                </span>
+                <div className="flex items-center gap-1.5 font-mono text-[10px] text-violet-300/90">
+                  {entry.meta.spine.atlas_pages.length > 0 && (
+                    <span>{entry.meta.spine.atlas_pages.length} 页图集</span>
+                  )}
+                  {(entry.meta.spine.region_count ?? 0) > 0 && (
+                    <span>{entry.meta.spine.region_count} 切片</span>
+                  )}
+                  {(entry.meta.spine.bone_count ?? 0) > 0 && (
+                    <span>{entry.meta.spine.bone_count} 骨骼</span>
+                  )}
+                  {(entry.meta.spine.slot_count ?? 0) > 0 && (
+                    <span>{entry.meta.spine.slot_count} 插槽</span>
+                  )}
+                </div>
+              </div>
+              {entry.meta.spine.atlas_pages.length > 0 && (
+                <div className="space-y-0.5">
+                  <div className="text-[10px] text-text-muted">引用图集页 (Pages)</div>
+                  <div className="flex flex-wrap gap-1">
+                    {entry.meta.spine.atlas_pages.map((p, i) => (
+                      <span
+                        key={i}
+                        className="px-1.5 py-0.5 rounded bg-bg-elevated text-text-secondary font-mono text-[10px]"
+                      >
+                        {p}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {(entry.meta.spine.skin_names?.length ?? 0) > 0 && (
+                <div className="space-y-0.5">
+                  <div className="text-[10px] text-text-muted">
+                    皮肤列表 ({entry.meta.spine.skin_names!.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {entry.meta.spine.skin_names!.map((s, i) => (
+                      <span
+                        key={i}
+                        className="px-1.5 py-0.5 rounded bg-bg-elevated text-sky-300 font-mono text-[10px]"
+                      >
+                        {s}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {(entry.meta.spine.animation_names?.length ?? 0) > 0 && (
+                <div className="space-y-0.5">
+                  <div className="text-[10px] text-text-muted">
+                    动作列表 ({entry.meta.spine.animation_names!.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                    {entry.meta.spine.animation_names!.map((a, i) => (
+                      <span
+                        key={i}
+                        className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-400/25 text-violet-200 font-mono text-[10px]"
+                      >
+                        {a}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1518,13 +1806,25 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 从 NAS 补拉原文件
               </button>
             ) : (
-              <button
-                onClick={() => onExportSingle(entry.rel_path)}
-                className="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                导出此文件
-              </button>
+              <>
+                {onSyncSingle && (
+                  <button
+                    onClick={() => onSyncSingle(entry.rel_path)}
+                    title="按项目引擎映射规则将此文件直接同步到目标 Unity 工程"
+                    className="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Rocket className="w-3.5 h-3.5" />
+                    同步到引擎
+                  </button>
+                )}
+                <button
+                  onClick={() => onExportSingle(entry.rel_path)}
+                  className="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出此文件
+                </button>
+              </>
             )}
 
             <button
@@ -1562,6 +1862,42 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
           </div>
         </div>
       </div>
+      )}
+
+      {/* Fullscreen Spine Live Animation Modal */}
+      {spineFullscreen && spineBundle && (
+        <div
+          className="fixed inset-0 z-50 bg-black/88 backdrop-blur-sm flex flex-col p-5"
+          onClick={() => setSpineFullscreen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex-1 min-h-0 rounded-2xl border border-white/15 overflow-hidden flex flex-col shadow-2xl bg-[#101219]"
+          >
+            <div className="px-4 py-2 bg-neutral-950/90 border-b border-white/10 flex items-center justify-between gap-3 text-xs text-white">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-mono font-semibold truncate">{spineBundle.skeletonRelPath}</span>
+                <span className="text-[11px] font-mono text-white/55 truncate">
+                  图集: {spineBundle.atlasRelPath}
+                </span>
+              </div>
+              <button
+                onClick={() => setSpineFullscreen(false)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                title="关闭全屏 Spine 预览"
+              >
+                <Minimize2 className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0">
+              <SpinePreviewCanvas
+                bundle={spineBundle}
+                defaultBg={canvasBg}
+                onToast={showToast}
+              />
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Fullscreen QuickLook Lightbox */}
@@ -1648,18 +1984,55 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 <Crosshair className="w-3.5 h-3.5" />
                 十字线
               </button>
+              <div
+                className="inline-flex items-center rounded-lg border border-white/15 bg-white/10 p-0.5 text-[11px] font-mono"
+                title="RGBA / R / G / B / Alpha 单通道检视"
+              >
+                {(
+                  [
+                    ["rgba", "全彩", "bg-indigo-500/50 text-white"],
+                    ["r", "R", "bg-rose-500/50 text-white"],
+                    ["g", "G", "bg-emerald-500/50 text-white"],
+                    ["b", "B", "bg-sky-500/50 text-white"],
+                    ["alpha", "A", "bg-pink-500/50 text-white"],
+                  ] as [ChannelViewMode, string, string][]
+                ).map(([ch, lbl, activeCls]) => (
+                  <button
+                    key={ch}
+                    onClick={() => setChannelMode(ch)}
+                    className={`px-1.5 py-0.5 rounded cursor-pointer transition ${
+                      channelMode === ch ? activeCls : "text-white/70 hover:text-white"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
               <button
-                onClick={() => setAlphaInspectMode((v) => !v)}
-                title="Alpha 通道与微透明噪点热力视图"
+                onClick={() => setTileMode((m) => (m === 1 ? 2 : m === 2 ? 3 : 1))}
+                title="无缝贴图平铺预览（循环切换 1× / 2×2 / 3×3）"
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer ${
-                  alphaInspectMode
-                    ? "bg-pink-500/25 border-pink-400/55 text-pink-200"
+                  tileMode > 1
+                    ? "bg-teal-500/25 border-teal-400/55 text-teal-200"
                     : "bg-white/10 border-white/15 text-white/75 hover:text-white"
                 }`}
               >
-                <Eye className="w-3.5 h-3.5" />
-                Alpha
+                <Repeat className="w-3.5 h-3.5" />
+                {tileMode === 1 ? "平铺" : `${tileMode}×${tileMode}`}
               </button>
+              {onPlaySpriteSheet && (
+                <button
+                  onClick={() => {
+                    onSetLightboxOpen(false);
+                    onPlaySpriteSheet(entry);
+                  }}
+                  title="按雪碧图切分播放帧动画"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border bg-white/10 border-white/15 text-white/75 hover:text-white text-[11px] cursor-pointer"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  帧播放
+                </button>
+              )}
               <button
                 onClick={() => {
                   setEyedropperOn((v) => !v);
@@ -1810,7 +2183,8 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               pixelated={lbZoom * lbFitScale >= 2}
               showTrimBox={showTrimBox}
               showCrosshair={showCrosshair}
-              alphaInspectMode={alphaInspectMode}
+              channelMode={channelMode}
+                tileMode={tileMode}
               nineSlice={nineSliceOpen ? nineSlice : null}
               nineSliceSymmetry={nineSliceSymmetry}
               onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
@@ -1837,7 +2211,8 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               bounds={sliceBounds}
               showTrimBox={showTrimBox}
               pixelSample={pixelSample}
-              alphaInspectMode={alphaInspectMode}
+              channelMode={channelMode}
+                tileMode={tileMode}
             />
 
             <button

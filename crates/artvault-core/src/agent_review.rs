@@ -10,8 +10,9 @@ use crate::error::{Result, VaultError};
 use crate::lint::compile_globs;
 use crate::models::{
     AgentApplyMode, AgentModelOption, AgentProfileConfig, AgentReviewConfig, AgentReviewRecord,
-    AgentRiskLevel, AgentTestResult, AgentToolKind, AgentToolStatus, AgentVerdict, ChangeType,
-    DiffItem, ReviewStatus, ReviewUpdateRequest, RevisionEntry,
+    AgentRiskLevel, AgentTestResult, AgentToolKind, AgentToolStatus, AgentVerdict,
+    AssetAnnotation, ChangeType, CreateAnnotationRequest, DiffItem, ReviewStatus,
+    ReviewUpdateRequest, RevisionEntry,
 };
 use crate::storage::{blob_path, existing_preview_path};
 use crate::VaultEngine;
@@ -1264,9 +1265,148 @@ pub fn parse_agent_review_output(raw: &str) -> (AgentVerdict, AgentRiskLevel, St
     )
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ParsedAgentAnnotation {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub w: f64,
+    #[serde(default)]
+    pub h: f64,
+    #[serde(default)]
+    pub comment: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedAgentExtras {
+    pub annotations: Vec<ParsedAgentAnnotation>,
+    pub resolved_annotation_ids: Vec<i64>,
+    pub suggested_tags: Vec<String>,
+}
+
+fn format_annotations_context(
+    existing: &[AssetAnnotation],
+    current_fingerprint: &str,
+) -> String {
+    let unresolved_hist: Vec<&AssetAnnotation> = existing
+        .iter()
+        .filter(|a| a.content_fingerprint != current_fingerprint && !a.resolved)
+        .collect();
+    let current_anns: Vec<&AssetAnnotation> = existing
+        .iter()
+        .filter(|a| a.content_fingerprint == current_fingerprint)
+        .collect();
+
+    let mut out = String::new();
+    if !unresolved_hist.is_empty() {
+        out.push_str("- 【历史未结返修批注 — 请重点逐条核验新版是否已修复；若视觉确认已修好，请将其 id 填入 resolved_annotation_ids】：\n");
+        for a in unresolved_hist {
+            let loc = if a.kind == "rect" && a.w > 0.005 && a.h > 0.005 {
+                format!(
+                    "区域 x={:.2},y={:.2},w={:.2},h={:.2}",
+                    a.x, a.y, a.w, a.h
+                )
+            } else {
+                format!("坐标 x={:.2},y={:.2}", a.x, a.y)
+            };
+            out.push_str(&format!(
+                "  * [id={}] #{} ({}, 来源:{}): {}\n",
+                a.id, a.seq_no, loc, a.author, a.comment
+            ));
+        }
+    }
+    if !current_anns.is_empty() {
+        out.push_str("- 【当前版本已有画布批注（请勿重复标注同一问题）】：\n");
+        for a in current_anns {
+            out.push_str(&format!(
+                "  * [id={}] #{}{} ({}): {}\n",
+                a.id,
+                a.seq_no,
+                if a.resolved { " 已修" } else { "" },
+                a.author,
+                a.comment
+            ));
+        }
+    }
+    out
+}
+
+/// Persist AI-suggested canvas annotations, resolved historical IDs, and semantic tags cleanly.
+pub fn apply_agent_annotations_and_tags(
+    engine: &VaultEngine,
+    project_id: &str,
+    rel_path: &str,
+    content_fingerprint: &str,
+    author: &str,
+    existing: &[AssetAnnotation],
+    extras: &ParsedAgentExtras,
+) {
+    // 1. Resolve historical annotations belonging strictly to this asset
+    if !extras.resolved_annotation_ids.is_empty() {
+        let valid_hist_ids: std::collections::HashSet<i64> = existing
+            .iter()
+            .filter(|a| a.content_fingerprint != content_fingerprint && !a.resolved)
+            .map(|a| a.id)
+            .collect();
+        for &id in &extras.resolved_annotation_ids {
+            if valid_hist_ids.contains(&id) {
+                let _ = engine.update_annotation(id, None, Some(true));
+            }
+        }
+    }
+
+    // 2. Insert new AI canvas pins/rects (deduplicated against existing comments on this fingerprint)
+    if !extras.annotations.is_empty() {
+        let mut seen_comments: std::collections::HashSet<String> = existing
+            .iter()
+            .filter(|a| a.content_fingerprint == content_fingerprint)
+            .map(|a| a.comment.trim().to_lowercase())
+            .collect();
+        for ann in extras.annotations.iter().take(6) {
+            let comment = ann.comment.trim();
+            if comment.is_empty() {
+                continue;
+            }
+            if !seen_comments.insert(comment.to_lowercase()) {
+                continue;
+            }
+            let kind = if ann.kind.eq_ignore_ascii_case("rect") && ann.w > 0.005 && ann.h > 0.005 {
+                "rect"
+            } else {
+                "pin"
+            };
+            let _ = engine.add_annotation(&CreateAnnotationRequest {
+                project_id: project_id.to_string(),
+                rel_path: rel_path.to_string(),
+                content_fingerprint: content_fingerprint.to_string(),
+                kind: kind.to_string(),
+                x: ann.x.clamp(0.0, 1.0),
+                y: ann.y.clamp(0.0, 1.0),
+                w: ann.w.clamp(0.0, 1.0),
+                h: ann.h.clamp(0.0, 1.0),
+                comment: comment.to_string(),
+                author: author.to_string(),
+            });
+        }
+    }
+
+    // 3. Persist AI-suggested semantic tags
+    if !extras.suggested_tags.is_empty() {
+        let single_path = vec![rel_path.to_string()];
+        for tag in extras.suggested_tags.iter().take(5) {
+            let _ = engine.batch_add_asset_tag(project_id, &single_path, tag, "ai");
+        }
+    }
+}
+
 fn build_review_prompt(
     project_name: &str,
     item: &DiffItem,
+    existing_annotations: &[AssetAnnotation],
     tool: AgentToolKind,
     staging_dir: &Path,
     staged_images: &[String],
@@ -1351,6 +1491,10 @@ fn build_review_prompt(
     if let Some(prev_sync) = &item.last_consumer_note {
         p.push_str(&format!("- 历史 Unity 同步路径参考：{}\n", prev_sync));
     }
+    let ann_ctx = format_annotations_context(existing_annotations, &item.content_fingerprint);
+    if !ann_ctx.is_empty() {
+        p.push_str(&ann_ctx);
+    }
 
     if !staged_images.is_empty() {
         p.push_str("\n### 附带视觉审阅图片\n");
@@ -1382,7 +1526,12 @@ fn build_review_prompt(
   "risk": "low" | "medium" | "high",
   "summary": "一句简明中文结论（描述具体改了什么及是否可安全放行）",
   "findings": ["发现点1（视觉变化/尺寸风险/规范建议）", "发现点2"],
-  "suggested_note": "可选：建议留给后续 Unity 同步 Agent 的注意事项，无则为空字符串"
+  "suggested_note": "可选：建议留给后续 Unity 同步 Agent 的注意事项，无则为空字符串",
+  "annotations": [
+    {"kind": "pin" | "rect", "x": 0.85, "y": 0.15, "w": 0.12, "h": 0.12, "comment": "可选：仅当图上有明确局部缺陷时填写（归一化 0~1 坐标，无缺陷留空数组 []）"}
+  ],
+  "resolved_annotation_ids": [],
+  "suggested_tags": []
 }
 "#,
     );
@@ -1519,9 +1668,14 @@ pub fn run_agent_review_for_item(
         (Vec::new(), None)
     };
 
+    let existing_annotations = engine
+        .list_annotations(project_id, &item.rel_path)
+        .unwrap_or_default();
+
     let prompt = build_review_prompt(
         project_name,
         item,
+        &existing_annotations,
         tool,
         &staging,
         &staged_images,
@@ -1558,6 +1712,16 @@ pub fn run_agent_review_for_item(
     };
 
     let (verdict, risk, summary, findings, suggested_note) = parse_agent_review_output(&raw_output);
+    let extras = extract_agent_extras(&raw_output);
+    apply_agent_annotations_and_tags(
+        engine,
+        project_id,
+        &item.rel_path,
+        &item.content_fingerprint,
+        &format!("agent:{}", tool.as_str()),
+        &existing_annotations,
+        &extras,
+    );
 
     let applied_status = match cfg.apply_mode {
         AgentApplyMode::SuggestOnly => None,
@@ -1617,6 +1781,125 @@ pub fn run_agent_review_for_item(
         applied_status,
         duration_ms,
     )
+}
+
+/// Extract optional `annotations`, `resolved_annotation_ids`, and `suggested_tags` from single-item Agent JSON.
+pub fn extract_agent_extras(raw: &str) -> ParsedAgentExtras {
+    let trimmed = raw.trim();
+    let mut candidates: Vec<&str> = Vec::new();
+    let mut search = trimmed;
+    while let Some(start) = search.find("```") {
+        let rest = &search[start + 3..];
+        let body = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest);
+        if let Some(end) = body.find("```") {
+            candidates.push(body[..end].trim());
+            search = &body[end + 3..];
+        } else {
+            break;
+        }
+    }
+    if let (Some(first_brace), Some(last_brace)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        if last_brace > first_brace {
+            candidates.push(&trimmed[first_brace..=last_brace]);
+        }
+    }
+    for cand in candidates.into_iter().rev() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(cand) {
+            let mut extras = ParsedAgentExtras::default();
+            if let Some(arr) = v.get("annotations").and_then(|x| x.as_array()) {
+                for el in arr {
+                    if let Ok(ann) = serde_json::from_value::<ParsedAgentAnnotation>(el.clone()) {
+                        if !ann.comment.trim().is_empty() {
+                            extras.annotations.push(ann);
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = v.get("resolved_annotation_ids").and_then(|x| x.as_array()) {
+                for el in arr {
+                    if let Some(id) = el.as_i64() {
+                        extras.resolved_annotation_ids.push(id);
+                    }
+                }
+            }
+            if let Some(arr) = v.get("suggested_tags").and_then(|x| x.as_array()) {
+                for el in arr {
+                    if let Some(s) = el.as_str() {
+                        let t = s.trim().to_string();
+                        if !t.is_empty() {
+                            extras.suggested_tags.push(t);
+                        }
+                    }
+                }
+            }
+            return extras;
+        }
+    }
+    ParsedAgentExtras::default()
+}
+
+fn extract_batch_item_extras(raw: &str) -> std::collections::HashMap<String, ParsedAgentExtras> {
+    let mut map = std::collections::HashMap::new();
+    let trimmed = raw.trim();
+    let Some(first_brace) = trimmed.find('{') else {
+        return map;
+    };
+    let Some(last_brace) = trimmed.rfind('}') else {
+        return map;
+    };
+    if last_brace <= first_brace {
+        return map;
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&trimmed[first_brace..=last_brace])
+    else {
+        return map;
+    };
+    let Some(items) = v.get("items").and_then(|x| x.as_array()) else {
+        return map;
+    };
+    for it in items {
+        let Some(rel) = it.get("rel_path").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let norm_rel = rel.trim().replace('\\', "/");
+        let mut extras = ParsedAgentExtras::default();
+        if let Some(arr) = it.get("annotations").and_then(|x| x.as_array()) {
+            for el in arr {
+                if let Ok(ann) = serde_json::from_value::<ParsedAgentAnnotation>(el.clone()) {
+                    if !ann.comment.trim().is_empty() {
+                        extras.annotations.push(ann);
+                    }
+                }
+            }
+        }
+        if let Some(arr) = it.get("resolved_annotation_ids").and_then(|x| x.as_array()) {
+            for el in arr {
+                if let Some(id) = el.as_i64() {
+                    extras.resolved_annotation_ids.push(id);
+                }
+            }
+        }
+        if let Some(arr) = it.get("suggested_tags").and_then(|x| x.as_array()) {
+            for el in arr {
+                if let Some(s) = el.as_str() {
+                    let t = s.trim().to_string();
+                    if !t.is_empty() {
+                        extras.suggested_tags.push(t);
+                    }
+                }
+            }
+        }
+        if !extras.annotations.is_empty()
+            || !extras.resolved_annotation_ids.is_empty()
+            || !extras.suggested_tags.is_empty()
+        {
+            map.insert(norm_rel, extras);
+        }
+    }
+    map
 }
 
 #[derive(Debug, Deserialize)]
@@ -2003,6 +2286,13 @@ pub fn run_agent_review_for_chunk(
             if !item.human_note.is_empty() {
                 item_blocks.push_str(&format!("- 人工备注：{}\n", item.human_note));
             }
+            let existing_anns = engine
+                .list_annotations(project_id, &item.rel_path)
+                .unwrap_or_default();
+            let ann_ctx = format_annotations_context(&existing_anns, &item.content_fingerprint);
+            if !ann_ctx.is_empty() {
+                item_blocks.push_str(&ann_ctx);
+            }
 
             if cfg.attach_images {
                 let mut local_imgs = Vec::new();
@@ -2198,7 +2488,10 @@ pub fn run_agent_review_for_chunk(
       "risk": "low" | "medium" | "high",
       "summary": "针对该文件的简明中文结论",
       "findings": ["发现点1", "发现点2"],
-      "suggested_note": "可选：给后续 Unity 同步的提醒，无则为空字符串"
+      "suggested_note": "可选：给后续 Unity 同步的提醒，无则为空字符串",
+      "annotations": [],
+      "resolved_annotation_ids": [],
+      "suggested_tags": []
     }
   ]
 }
@@ -2239,6 +2532,7 @@ pub fn run_agent_review_for_chunk(
     };
 
     let parsed_opt = parse_agent_batch_output(&raw_output);
+    let batch_extras = extract_batch_item_extras(&raw_output);
     let mut out_results = Vec::with_capacity(items.len());
     let per_item_ms = duration_ms / (items.len().max(1) as u64);
     let returned_batch_summary;
@@ -2246,6 +2540,20 @@ pub fn run_agent_review_for_chunk(
     if let Some((batch_summary, parsed_items)) = parsed_opt {
         returned_batch_summary = batch_summary.clone();
         for item in items {
+            if let Some(extras) = batch_extras.get(&item.rel_path) {
+                let existing_anns = engine
+                    .list_annotations(project_id, &item.rel_path)
+                    .unwrap_or_default();
+                apply_agent_annotations_and_tags(
+                    engine,
+                    project_id,
+                    &item.rel_path,
+                    &item.content_fingerprint,
+                    &format!("agent:{}", tool.as_str()),
+                    &existing_anns,
+                    extras,
+                );
+            }
             let matched = parsed_items.iter().find(|p| p.0 == item.rel_path).or_else(|| {
                 let fname = item.rel_path.rsplit('/').next().unwrap_or(&item.rel_path);
                 parsed_items
@@ -2865,7 +3173,10 @@ pub fn run_agent_review_for_directory_chunk(
       "risk": "low" | "medium" | "high",
       "summary": "针对该文件的简明中文结论",
       "findings": ["发现点1", "发现点2"],
-      "suggested_note": "可选：给后续 Unity 同步的提醒，无则为空字符串"
+      "suggested_note": "可选：给后续 Unity 同步的提醒，无则为空字符串",
+      "annotations": [],
+      "resolved_annotation_ids": [],
+      "suggested_tags": []
     }
   ]
 }

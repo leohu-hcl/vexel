@@ -81,6 +81,124 @@ impl Default for LintRulesConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct SyncPathMapping {
+    /// NAS relative folder prefix (e.g. "UI/Icon" or "" as root catch-all)
+    pub source_prefix: String,
+    /// Target engine project relative folder (e.g. "Assets/Art/UI/Icon")
+    pub target_dir: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for SyncPathMapping {
+    fn default() -> Self {
+        Self {
+            source_prefix: String::new(),
+            target_dir: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportProcessOptions {
+    /// Trim outer transparent padding (alpha <= 2) on exported PNGs without mutating CAS blobs
+    pub trim_transparent: bool,
+    /// Center-pad exported PNGs with transparent pixels to nearest multiple of 4
+    pub pad_align_4: bool,
+    /// Losslessly update `spriteBorder` in existing Unity `.meta` files if 9-slice note exists
+    pub write_unity_meta_border: bool,
+    /// Copy overwritten target files into `<vault_root>/sync_backups/` before replacing
+    pub backup_before_overwrite: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebhookConfig {
+    pub enabled: bool,
+    /// "feishu" | "wecom" | "dingtalk" | "generic"
+    pub provider: String,
+    pub url: String,
+    pub notify_on_nas_change: bool,
+    pub notify_on_auto_ingest: bool,
+}
+
+impl Default for WebhookConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "feishu".to_string(),
+            url: String::new(),
+            notify_on_nas_change: true,
+            notify_on_auto_ingest: true,
+        }
+    }
+}
+
+/// Shareable, sanitized team project rule profile (`.artvault-profile.json`).
+/// Deliberately omits machine-specific absolute paths (`source_path`, `target_project_root`) and Webhook secrets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectProfileBundle {
+    pub schema_version: u32,
+    pub exported_at: i64,
+    pub source_project_name: String,
+    pub include_globs: Vec<String>,
+    pub ignore_globs: Vec<String>,
+    pub large_file_threshold_mb: u64,
+    pub large_file_policy: LargeFilePolicy,
+    pub large_file_extensions: Vec<String>,
+    pub large_ext_policy: LargeFilePolicy,
+    pub lint_rules: LintRulesConfig,
+    pub ai_custom_prompt: String,
+    pub ai_shared_asset_globs: Vec<String>,
+    pub sync_mappings: Vec<SyncPathMapping>,
+    pub default_export_options: ExportProcessOptions,
+}
+
+impl Default for ProjectProfileBundle {
+    fn default() -> Self {
+        let def = ProjectConfig::default();
+        Self {
+            schema_version: 1,
+            exported_at: 0,
+            source_project_name: String::new(),
+            include_globs: def.include_globs,
+            ignore_globs: def.ignore_globs,
+            large_file_threshold_mb: def.large_file_threshold_mb,
+            large_file_policy: def.large_file_policy,
+            large_file_extensions: def.large_file_extensions,
+            large_ext_policy: def.large_ext_policy,
+            lint_rules: def.lint_rules,
+            ai_custom_prompt: def.ai_custom_prompt,
+            ai_shared_asset_globs: def.ai_shared_asset_globs,
+            sync_mappings: def.sync_mappings,
+            default_export_options: def.default_export_options,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectOverviewItem {
+    pub project_id: String,
+    pub project_name: String,
+    pub source_path: String,
+    pub scan_trigger_mode: ScanTriggerMode,
+    pub revision_count: usize,
+    pub baseline_seq: Option<i64>,
+    pub latest_seq: Option<i64>,
+    pub latest_created_at: Option<i64>,
+    pub latest_total_files: usize,
+    pub latest_total_bytes: u64,
+    pub latest_lint_warnings: usize,
+    pub review_progress: ReviewProgress,
+    pub webhook_enabled: bool,
+    pub has_sync_target: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProjectConfig {
     pub scan_trigger_mode: ScanTriggerMode,
     pub poll_interval_minutes: u32,
@@ -99,6 +217,18 @@ pub struct ProjectConfig {
     /// Optional project-specific shared asset globs overriding global `shared_asset_globs` when non-empty.
     #[serde(default)]
     pub ai_shared_asset_globs: Vec<String>,
+    /// Optional local Unity / Unreal / Cocos project root directory for one-click sync.
+    #[serde(default)]
+    pub target_project_root: String,
+    /// Ordered directory prefix mappings from NAS relative path to target engine directory.
+    #[serde(default)]
+    pub sync_mappings: Vec<SyncPathMapping>,
+    /// Default preprocessing flags used by export & sync pipelines.
+    #[serde(default)]
+    pub default_export_options: ExportProcessOptions,
+    /// Strictly opt-in team chat webhook configuration (Feishu / WeCom / DingTalk / Generic).
+    #[serde(default)]
+    pub webhook: WebhookConfig,
 }
 
 impl Default for ProjectConfig {
@@ -134,6 +264,15 @@ impl Default for ProjectConfig {
             lint_rules: LintRulesConfig::default(),
             ai_custom_prompt: String::new(),
             ai_shared_asset_globs: Vec::new(),
+            target_project_root: String::new(),
+            sync_mappings: Vec::new(),
+            default_export_options: ExportProcessOptions {
+                trim_transparent: false,
+                pad_align_4: false,
+                write_unity_meta_border: true,
+                backup_before_overwrite: true,
+            },
+            webhook: WebhookConfig::default(),
         }
     }
 }
@@ -545,6 +684,10 @@ pub struct ImageMeta {
     pub transparent_margin_pct: Option<f32>,
     #[serde(default)]
     pub has_preview: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dhash: Option<String>,
+    #[serde(default)]
+    pub dominant_colors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -577,6 +720,18 @@ pub struct SpineMeta {
     pub role: String,
     #[serde(default)]
     pub atlas_pages: Vec<String>,
+    #[serde(default)]
+    pub region_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spine_version: Option<String>,
+    #[serde(default)]
+    pub bone_count: usize,
+    #[serde(default)]
+    pub slot_count: usize,
+    #[serde(default)]
+    pub skin_names: Vec<String>,
+    #[serde(default)]
+    pub animation_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -638,6 +793,7 @@ impl ChangeType {
 pub enum ReviewStatus {
     Pending,
     Approved,
+    Rejected,
     Synced,
     Ignored,
 }
@@ -647,6 +803,7 @@ impl ReviewStatus {
         match self {
             Self::Pending => "pending",
             Self::Approved => "approved",
+            Self::Rejected => "rejected",
             Self::Synced => "synced",
             Self::Ignored => "ignored",
         }
@@ -656,6 +813,7 @@ impl ReviewStatus {
         match s {
             "pending" => Some(Self::Pending),
             "approved" => Some(Self::Approved),
+            "rejected" => Some(Self::Rejected),
             "synced" => Some(Self::Synced),
             "ignored" => Some(Self::Ignored),
             _ => None,
@@ -668,8 +826,54 @@ pub struct ReviewProgress {
     pub total: usize,
     pub pending: usize,
     pub approved: usize,
+    #[serde(default)]
+    pub rejected: usize,
     pub synced: usize,
     pub ignored: usize,
+}
+
+fn default_pin_kind() -> String {
+    "pin".to_string()
+}
+
+fn default_human_author() -> String {
+    "human".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetAnnotation {
+    pub id: i64,
+    pub project_id: String,
+    pub rel_path: String,
+    pub content_fingerprint: String,
+    pub seq_no: i64,
+    pub kind: String, // "pin" | "rect"
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub comment: String,
+    pub resolved: bool,
+    pub author: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAnnotationRequest {
+    pub project_id: String,
+    pub rel_path: String,
+    pub content_fingerprint: String,
+    #[serde(default = "default_pin_kind")]
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub w: f64,
+    #[serde(default)]
+    pub h: f64,
+    pub comment: String,
+    #[serde(default = "default_human_author")]
+    pub author: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -748,6 +952,14 @@ pub struct RevisionEntry {
     pub last_consumer_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_review: Option<AgentReviewRecord>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectTagCount {
+    pub tag: String,
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -823,6 +1035,8 @@ pub struct DiffItem {
     pub updated_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_review: Option<AgentReviewRecord>,
+    #[serde(default)]
+    pub annotations: Vec<AssetAnnotation>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -941,6 +1155,38 @@ pub struct ExportResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncPreviewItem {
+    pub rel_path: String,
+    pub target_rel_path: String,
+    pub target_abs_path: String,
+    pub will_overwrite: bool,
+    #[serde(default)]
+    pub already_identical: bool,
+    #[serde(default)]
+    pub meta_border_needs_update: bool,
+    pub has_unity_meta: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nine_slice_border: Option<[u32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncResult {
+    pub dry_run: bool,
+    pub target_project_root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_dir: Option<String>,
+    pub synced: Vec<ExportedFile>,
+    pub meta_updated: Vec<String>,
+    #[serde(default)]
+    pub skipped_identical: Vec<String>,
+    pub skipped_metadata_only: Vec<String>,
+    pub missing: Vec<String>,
+    pub previews: Vec<SyncPreviewItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceCheckResult {
     pub accessible: bool,
     pub is_dir: bool,
@@ -990,4 +1236,83 @@ pub struct VaultVerifyReport {
     pub size_mismatches: Vec<String>,
     pub hash_mismatches: Vec<String>,
     pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateAssetItem {
+    pub rel_path: String,
+    pub sha256: String,
+    pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExactDuplicateGroup {
+    pub sha256: String,
+    pub file_size: u64,
+    pub wasted_bytes: u64,
+    pub items: Vec<DuplicateAssetItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimilarAssetGroup {
+    pub anchor_dhash: String,
+    pub max_distance: u32,
+    pub similarity_pct: u8,
+    pub items: Vec<DuplicateAssetItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectoryBudgetItem {
+    pub dir_path: String,
+    pub file_count: usize,
+    pub image_count: usize,
+    pub disk_bytes: u64,
+    pub delta_disk_bytes: i64,
+    pub vram_rgba32_bytes: u64,
+    pub vram_astc_4x4_bytes: u64,
+    pub vram_astc_6x6_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevisionTrendPoint {
+    pub seq_no: i64,
+    pub created_at: i64,
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GovernanceReport {
+    pub project_id: String,
+    pub revision_seq: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compare_seq: Option<i64>,
+    pub total_files: usize,
+    pub total_images: usize,
+    pub indexed_visual_images: usize,
+    pub unindexed_visual_images: usize,
+    pub total_disk_bytes: u64,
+    pub total_vram_rgba32_bytes: u64,
+    pub total_vram_astc_4x4_bytes: u64,
+    pub total_vram_astc_6x6_bytes: u64,
+    pub exact_duplicate_groups: Vec<ExactDuplicateGroup>,
+    pub exact_duplicate_wasted_bytes: u64,
+    pub similar_groups: Vec<SimilarAssetGroup>,
+    pub directory_budgets: Vec<DirectoryBudgetItem>,
+    pub revision_trend: Vec<RevisionTrendPoint>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VisualFeatureBackfillResult {
+    pub total_candidates: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub failed: usize,
 }

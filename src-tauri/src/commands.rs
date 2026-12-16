@@ -15,11 +15,13 @@ use artvault_core::config::{
 };
 use artvault_core::models::{
     AgentModelOption, AgentProfileConfig, AgentReviewConfig, AgentReviewRecord, AgentRiskLevel,
-    AgentTestResult, AgentToolKind, AgentToolStatus, AgentVerdict, AssetHistoryPoint,
-    AuditLogEntry, DiffResult, DirectoryAgentReviewRecord, DirectoryReviewRequest, ExportResult,
-    GcReport, GlobalConfig, PixelDiffSummary, Project, ProjectConfig, ReviewStateRecord,
-    ReviewStatus, ReviewUpdateRequest, Revision, RevisionEntry, ScanPreviewResult,
-    SourceCheckResult, StorageStats, VaultVerifyReport,
+    AgentTestResult, AgentToolKind, AgentToolStatus, AgentVerdict, AssetAnnotation,
+    AssetHistoryPoint, AuditLogEntry, CreateAnnotationRequest, DiffResult,
+    DirectoryAgentReviewRecord, DirectoryReviewRequest, ExportProcessOptions, ExportResult,
+    GcReport, GlobalConfig, GovernanceReport, PixelDiffSummary, Project, ProjectConfig,
+    ProjectOverviewItem, ProjectProfileBundle, ProjectTagCount, ReviewStateRecord, ReviewStatus,
+    ReviewUpdateRequest, Revision, RevisionEntry, ScanPreviewResult, SourceCheckResult,
+    StorageStats, SyncResult, VaultVerifyReport, VisualFeatureBackfillResult, WebhookConfig,
 };
 use artvault_core::storage::{check_source_accessible, normalize_source_path};
 use artvault_core::VaultEngine;
@@ -705,6 +707,73 @@ pub async fn verify_vault(
 }
 
 #[tauri::command]
+pub async fn get_governance_report(
+    state: State<'_, AppState>,
+    project_id: String,
+    revision_selector: String,
+    similarity_max_distance: Option<u32>,
+    min_similarity_pct: Option<u8>,
+    cross_dir_only: Option<bool>,
+    exclude_skip_lint: Option<bool>,
+) -> Result<GovernanceReport, String> {
+    let root = state.current_root()?;
+    let migrated = state.migrated_roots.clone();
+    let opts = if let Some(min_pct) = min_similarity_pct {
+        artvault_core::analytics::SimilarityOptions {
+            min_similarity_pct: min_pct.clamp(70, 99),
+            cross_dir_only: cross_dir_only.unwrap_or(false),
+            exclude_skip_lint: exclude_skip_lint.unwrap_or(true),
+        }
+    } else if let Some(max_dist) = similarity_max_distance {
+        let mut base = artvault_core::analytics::SimilarityOptions::from_legacy_distance(max_dist);
+        if let Some(c) = cross_dir_only {
+            base.cross_dir_only = c;
+        }
+        if let Some(e) = exclude_skip_lint {
+            base.exclude_skip_lint = e;
+        }
+        base
+    } else {
+        artvault_core::analytics::SimilarityOptions {
+            cross_dir_only: cross_dir_only.unwrap_or(false),
+            exclude_skip_lint: exclude_skip_lint.unwrap_or(true),
+            ..Default::default()
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        let engine = AppState::open_dedicated(&migrated, &root)?;
+        engine
+            .get_governance_report_with_options(&project_id, &revision_selector, opts)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn backfill_visual_features(
+    state: State<'_, AppState>,
+    project_id: String,
+    revision_selector: String,
+) -> Result<VisualFeatureBackfillResult, String> {
+    let root = state.current_root()?;
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    tokio::task::spawn_blocking(move || {
+        let engine = AppState::open_dedicated(&migrated, &root)?;
+        let res = engine
+            .backfill_visual_features(&project_id, &revision_selector)
+            .map_err(|e| e.to_string())?;
+        if res.updated > 0 {
+            AppState::note_self_marker(&self_marker, &engine);
+        }
+        Ok::<_, String>(res)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn export_files(
     state: State<'_, AppState>,
     project_id: String,
@@ -712,13 +781,329 @@ pub async fn export_files(
     rel_paths: Option<Vec<String>>,
     output_dir: String,
     flat: bool,
+    options: Option<ExportProcessOptions>,
 ) -> Result<ExportResult, String> {
     let root = state.current_root()?;
     tokio::task::spawn_blocking(move || {
         let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
         let out = PathBuf::from(&output_dir);
+        let opts = options.unwrap_or_default();
         engine
-            .export_files(&project_id, &revision_selector, rel_paths.as_deref(), &out, flat)
+            .export_files_with_options(
+                &project_id,
+                &revision_selector,
+                rel_paths.as_deref(),
+                &out,
+                flat,
+                &opts,
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn sync_to_target_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    from_selector: Option<String>,
+    revision_selector: String,
+    rel_paths: Option<Vec<String>>,
+    status_filter: Option<ReviewStatus>,
+    target_root_override: Option<String>,
+    options: Option<ExportProcessOptions>,
+    dry_run: bool,
+) -> Result<SyncResult, String> {
+    let root = state.current_root()?;
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let mut engine = AppState::open_dedicated(&migrated, &root)?;
+        let opts = options.unwrap_or_default();
+        let target_override = target_root_override
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let result = engine
+            .sync_to_target_project(
+                &project_id,
+                from_selector.as_deref(),
+                &revision_selector,
+                rel_paths.as_deref(),
+                status_filter,
+                target_override.as_deref(),
+                &opts,
+                dry_run,
+            )
+            .map_err(|e| e.to_string())?;
+        if !dry_run {
+            AppState::note_self_marker(&self_marker, &engine);
+        }
+        Ok::<_, String>(result)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if !dry_run {
+        let _ = app.emit("vault:data-updated", ());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn list_annotations(
+    state: State<'_, AppState>,
+    project_id: String,
+    rel_path: String,
+) -> Result<Vec<AssetAnnotation>, String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    tokio::task::spawn_blocking(move || {
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .list_annotations(&project_id, &rel_path)
+                .map_err(|e| e.to_string())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn add_annotation(
+    state: State<'_, AppState>,
+    req: CreateAnnotationRequest,
+) -> Result<AssetAnnotation, String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    tokio::task::spawn_blocking(move || {
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            let res = engine.add_annotation(&req).map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(res)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn update_annotation(
+    state: State<'_, AppState>,
+    id: i64,
+    comment: Option<String>,
+    resolved: Option<bool>,
+) -> Result<(), String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    tokio::task::spawn_blocking(move || {
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .update_annotation(id, comment.as_deref(), resolved)
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn delete_annotation(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    tokio::task::spawn_blocking(move || {
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine.delete_annotation(id).map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn set_asset_tags(
+    state: State<'_, AppState>,
+    project_id: String,
+    rel_path: String,
+    tags: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    tokio::task::spawn_blocking(move || {
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            let res = engine
+                .set_asset_tags(&project_id, &rel_path, &tags, "human")
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(res)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn batch_add_asset_tag(
+    state: State<'_, AppState>,
+    project_id: String,
+    rel_paths: Vec<String>,
+    tag: String,
+) -> Result<usize, String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    tokio::task::spawn_blocking(move || {
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            let res = engine
+                .batch_add_asset_tag(&project_id, &rel_paths, &tag, "human")
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(res)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_project_tags(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<ProjectTagCount>, String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    tokio::task::spawn_blocking(move || {
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .list_project_tags(&project_id)
+                .map_err(|e| e.to_string())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_project_profile(
+    state: State<'_, AppState>,
+    project_id: String,
+    output_path: String,
+) -> Result<String, String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    tokio::task::spawn_blocking(move || {
+        let bundle = AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            engine
+                .export_project_profile(&project_id)
+                .map_err(|e| e.to_string())
+        })?;
+        let out = PathBuf::from(&output_path);
+        if let Some(parent) = out.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        let json = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+        std::fs::write(&out, json).map_err(|e| e.to_string())?;
+        Ok(out.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn import_project_profile(
+    state: State<'_, AppState>,
+    project_id: String,
+    input_path: String,
+) -> Result<Project, String> {
+    let root = state.current_root()?;
+    let cache = state.engine_cache.clone();
+    let migrated = state.migrated_roots.clone();
+    let self_marker = state.last_self_marker.clone();
+    tokio::task::spawn_blocking(move || {
+        let raw = std::fs::read_to_string(&input_path).map_err(|e| e.to_string())?;
+        let bundle: ProjectProfileBundle =
+            serde_json::from_str(&raw).map_err(|e| format!("规范包 JSON 格式无效: {}", e))?;
+        AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
+            let res = engine
+                .apply_project_profile(&project_id, &bundle)
+                .map_err(|e| e.to_string())?;
+            AppState::note_self_marker(&self_marker, engine);
+            Ok(res)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_workspace_overview(
+    state: State<'_, AppState>,
+) -> Result<Vec<ProjectOverviewItem>, String> {
+    let root = state.current_root()?;
+    let migrated = state.migrated_roots.clone();
+    tokio::task::spawn_blocking(move || {
+        let engine = AppState::open_dedicated(&migrated, &root)?;
+        engine.get_workspace_overview().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn poll_all_projects_now(app: AppHandle) -> Result<crate::watcher::PollAllSummary, String> {
+    Ok(crate::watcher::trigger_immediate_poll_all(&app).await)
+}
+
+#[tauri::command]
+pub async fn test_project_webhook(
+    project_name: String,
+    webhook: WebhookConfig,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let title = format!("ArtVault 连通性测试 · {}", project_name);
+        let lines = vec![
+            "• 这是一条来自 ArtVault 桌面端的 Webhook 测试消息。".to_string(),
+            "• 若你收到本消息，说明群机器人地址与格式配置正确。".to_string(),
+        ];
+        artvault_core::webhook::send_webhook_message(&webhook, &title, &lines)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn send_diff_summary_webhook(
+    state: State<'_, AppState>,
+    project_id: String,
+    from_selector: Option<String>,
+    to_selector: String,
+) -> Result<String, String> {
+    let root = state.current_root()?;
+    let migrated = state.migrated_roots.clone();
+    tokio::task::spawn_blocking(move || {
+        let engine = AppState::open_dedicated(&migrated, &root)?;
+        engine
+            .send_diff_summary_webhook(&project_id, from_selector.as_deref(), &to_selector)
             .map_err(|e| e.to_string())
     })
     .await
@@ -733,8 +1118,10 @@ pub async fn generate_report(
     to_selector: String,
     format: String,
     output_path: Option<String>,
+    only_rejected: Option<bool>,
 ) -> Result<String, String> {
     let root = state.current_root()?;
+    let rejected_flag = only_rejected.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
         let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
         let dest = match output_path {
@@ -746,12 +1133,20 @@ pub async fn generate_report(
                 } else {
                     "html"
                 };
+                let prefix = if rejected_flag { "rework" } else { "report" };
                 root.join("reports")
-                    .join(format!("report_{}.{}", ts, ext))
+                    .join(format!("{}_{}.{}", prefix, ts, ext))
             }
         };
         engine
-            .generate_report(&project_id, from_selector.as_deref(), &to_selector, &format, &dest)
+            .generate_report_with_options(
+                &project_id,
+                from_selector.as_deref(),
+                &to_selector,
+                &format,
+                &dest,
+                rejected_flag,
+            )
             .map_err(|e| e.to_string())
     })
     .await

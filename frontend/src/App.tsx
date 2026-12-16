@@ -11,6 +11,7 @@ import { ContextMenuHost, useContextMenuStore } from "./components/ContextMenu";
 import { filterDiffItems } from "./components/diffFilterUtils";
 import { DirectoryReportModal } from "./components/DirectoryReportModal";
 import { DirectoryReviewModal } from "./components/DirectoryReviewModal";
+import { GovernancePane } from "./components/GovernancePane";
 import { HeaderBar } from "./components/HeaderBar";
 import { InspectorPane } from "./components/InspectorPane";
 import { LintCenterPane } from "./components/LintCenterPane";
@@ -20,6 +21,8 @@ import { ReportModal } from "./components/ReportModal";
 import { ScanPreviewModal } from "./components/ScanPreviewModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { SyncProjectModal } from "./components/SyncProjectModal";
+import { WorkspaceDashboard } from "./components/WorkspaceDashboard";
 import { useVaultStore } from "./store/useVaultStore";
 import type { AgentBatchProgressEvent, AutoIngestNotice, NasChangeNotice } from "./types";
 
@@ -39,12 +42,14 @@ export default function App() {
     onlyLint,
     onlyMetadataOnly,
     toasts,
+    syncModalRequest,
     bootstrap,
     refreshActiveProject,
     setSelectedDiffPath,
     updateItemReview,
     undoLastReview,
     setProjectModalMode,
+    closeSyncModal,
     setCommandPaletteOpen,
     setShortcutsModalOpen,
     setNasNotice,
@@ -191,6 +196,9 @@ export default function App() {
       } else if (curItem && (e.key === "a" || e.key === "A")) {
         e.preventDefault();
         updateItemReview(curItem, { status: "approved" });
+      } else if (curItem && (e.key === "r" || e.key === "R")) {
+        e.preventDefault();
+        updateItemReview(curItem, { status: "rejected" });
       } else if (curItem && (e.key === "s" || e.key === "S")) {
         e.preventDefault();
         updateItemReview(curItem, { status: "synced" });
@@ -249,16 +257,23 @@ export default function App() {
         </div>
       ) : (
         <main className="flex-1 flex min-h-0 overflow-hidden">
-          {activeProjectId && <Sidebar />}
-          {activeTab === "diff" && (
+          {activeTab === "dashboard" ? (
+            <WorkspaceDashboard />
+          ) : (
             <>
-              <ChangeListPane />
-              <InspectorPane />
+              {activeProjectId && <Sidebar />}
+              {activeTab === "diff" && (
+                <>
+                  <ChangeListPane />
+                  <InspectorPane />
+                </>
+              )}
+              {activeTab === "browser" && <AssetBrowserPane />}
+              {activeTab === "lint" && <LintCenterPane />}
+              {activeTab === "governance" && <GovernancePane />}
+              {activeTab === "audit" && <AuditLogPane />}
             </>
           )}
-          {activeTab === "browser" && <AssetBrowserPane />}
-          {activeTab === "lint" && <LintCenterPane />}
-          {activeTab === "audit" && <AuditLogPane />}
         </main>
       )}
 
@@ -268,6 +283,24 @@ export default function App() {
       <ProjectModal />
       <SettingsModal />
       <ReportModal />
+      <SyncProjectModal
+        open={Boolean(syncModalRequest)}
+        title={syncModalRequest?.title}
+        project={projects.find((p) => p.id === activeProjectId) ?? null}
+        fromSelector={syncModalRequest?.fromSelector ?? null}
+        toSelector={syncModalRequest?.toSelector ?? "latest"}
+        relPaths={syncModalRequest?.relPaths ?? null}
+        statusFilter={syncModalRequest?.statusFilter ?? null}
+        onClose={closeSyncModal}
+        onSynced={() => {
+          refreshActiveProject();
+        }}
+        onOpenMappings={() => {
+          closeSyncModal();
+          setProjectModalMode("edit");
+        }}
+        showToast={showToast}
+      />
       <DirectoryReviewModal />
       <DirectoryReportModal />
       <ConfirmDialog />

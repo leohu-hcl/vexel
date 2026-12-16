@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -5,7 +6,7 @@ use base64::Engine;
 use chrono::Local;
 
 use crate::error::Result;
-use crate::models::{ChangeType, DiffResult, ReviewStatus, StorageState};
+use crate::models::{AssetAnnotation, ChangeType, DiffResult, ReviewStatus, StorageState};
 use crate::storage::thumb_path;
 
 fn format_bytes(b: u64) -> String {
@@ -31,6 +32,7 @@ fn status_label(st: ReviewStatus) -> &'static str {
     match st {
         ReviewStatus::Pending => "待审核",
         ReviewStatus::Approved => "已放行",
+        ReviewStatus::Rejected => "已打回返修",
         ReviewStatus::Synced => "已同步",
         ReviewStatus::Ignored => "已忽略",
     }
@@ -52,6 +54,15 @@ fn load_thumb_data_uri(vault_root: &Path, key: Option<&str>) -> Option<String> {
 }
 
 pub fn generate_markdown_report(diff: &DiffResult) -> String {
+    let empty = HashMap::new();
+    generate_markdown_report_with_options(diff, &empty, false)
+}
+
+pub fn generate_markdown_report_with_options(
+    diff: &DiffResult,
+    annotations_map: &HashMap<(String, String), Vec<AssetAnnotation>>,
+    only_rejected: bool,
+) -> String {
     let now = Local::now().format("%Y-%m-%d %H:%M:%S");
     let from_label = diff
         .from_revision
@@ -60,11 +71,13 @@ pub fn generate_markdown_report(diff: &DiffResult) -> String {
         .unwrap_or_else(|| "初始空库".into());
     let to_label = format!("r{:03}", diff.to_revision.seq_no);
 
+    let title = if only_rejected {
+        format!("# ArtVault 美术返修工单 — {}\n\n", diff.project_name)
+    } else {
+        format!("# ArtVault 美术资源变更报告 — {}\n\n", diff.project_name)
+    };
     let mut md = String::new();
-    md.push_str(&format!(
-        "# ArtVault 美术资源变更报告 — {}\n\n",
-        diff.project_name
-    ));
+    md.push_str(&title);
     md.push_str(&format!("- **对比区间**: `{}` → `{}`\n", from_label, to_label));
     if !diff.to_revision.note.is_empty() {
         md.push_str(&format!("- **目标版本备注**: {}\n", diff.to_revision.note));
@@ -81,8 +94,9 @@ pub fn generate_markdown_report(diff: &DiffResult) -> String {
         diff.stats.with_lint_warnings
     ));
     md.push_str(&format!(
-        "- **审核进度**: 待审 {} / 已放行 {} / 已同步 {} / 已忽略 {}\n\n",
+        "- **审核进度**: 待审 {} / 已打回 {} / 已放行 {} / 已同步 {} / 已忽略 {}\n\n",
         diff.stats.review_progress.pending,
+        diff.stats.review_progress.rejected,
         diff.stats.review_progress.approved,
         diff.stats.review_progress.synced,
         diff.stats.review_progress.ignored
@@ -165,6 +179,15 @@ pub fn generate_markdown_report(diff: &DiffResult) -> String {
         if item.new_storage_state == Some(StorageState::MetadataOnly) {
             notes.push("仅元数据".into());
         }
+        if let Some(anns) = annotations_map.get(&(item.rel_path.clone(), item.content_fingerprint.clone())) {
+            let ann_str: Vec<String> = anns
+                .iter()
+                .map(|a| format!("#{}{}", a.seq_no, if a.resolved { "[已修]" } else { "" }) + ": " + &a.comment)
+                .collect();
+            if !ann_str.is_empty() {
+                notes.push(format!("批注: {}", ann_str.join("；")));
+            }
+        }
         let note_cell = if notes.is_empty() {
             "-".into()
         } else {
@@ -187,6 +210,16 @@ pub fn generate_markdown_report(diff: &DiffResult) -> String {
 }
 
 pub fn generate_html_report(vault_root: &Path, diff: &DiffResult) -> String {
+    let empty = HashMap::new();
+    generate_html_report_with_options(vault_root, diff, &empty, false)
+}
+
+pub fn generate_html_report_with_options(
+    vault_root: &Path,
+    diff: &DiffResult,
+    annotations_map: &HashMap<(String, String), Vec<AssetAnnotation>>,
+    only_rejected: bool,
+) -> String {
     let now = Local::now().format("%Y-%m-%d %H:%M:%S");
     let from_label = diff
         .from_revision
@@ -276,6 +309,25 @@ pub fn generate_html_report(vault_root: &Path, diff: &DiffResult) -> String {
                 html_escape(&item.consumer_note)
             ));
         }
+        if let Some(anns) = annotations_map.get(&(item.rel_path.clone(), item.content_fingerprint.clone())) {
+            if !anns.is_empty() {
+                let lis: String = anns
+                    .iter()
+                    .map(|a| {
+                        format!(
+                            r#"<li class="{cls}"><strong>#{seq}</strong> {msg}</li>"#,
+                            cls = if a.resolved { "resolved" } else { "" },
+                            seq = a.seq_no,
+                            msg = html_escape(&a.comment)
+                        )
+                    })
+                    .collect();
+                notes_html.push_str(&format!(
+                    r#"<div class="note ann"><strong>画布批注：</strong><ul>{}</ul></div>"#,
+                    lis
+                ));
+            }
+        }
 
         let size_str = match (item.old_size, item.new_size) {
             (Some(o), Some(n)) if o != n => format!("{} → {}", format_bytes(o), format_bytes(n)),
@@ -346,8 +398,12 @@ pub fn generate_html_report(vault_root: &Path, diff: &DiffResult) -> String {
   .type-renamed {{ background:#1e1b4b; color:#a5b4fc; }}
   .status-pending {{ background:#272e40; color:#cbd5e1; }}
   .status-approved {{ background:#172554; color:#93c5fd; }}
+  .status-rejected {{ background:#4c0519; color:#fda4af; }}
   .status-synced {{ background:#052e16; color:#86efac; }}
   .status-ignored {{ background:#27272a; color:#a1a1aa; }}
+  .note.ann {{ border-left:3px solid #f43f5e; }}
+  .note.ann ul {{ margin:4px 0 0 0; padding-left:16px; }}
+  .note.ann li.resolved {{ opacity:0.55; text-decoration:line-through; }}
   .dim-warn {{ background:#7f1d1d; color:#fecaca; }}
   .muted {{ background:var(--elev); color:var(--muted); }}
   .path {{ font-family:Consolas,monospace; font-size:12.5px; word-break:break-all; color:#dbeafe; }}
@@ -369,7 +425,7 @@ pub fn generate_html_report(vault_root: &Path, diff: &DiffResult) -> String {
 <div class="wrap">
   <header>
     <div>
-      <h1>ArtVault 美术资源变更报告 — {project}</h1>
+      <h1>{doc_title} — {project}</h1>
       <div class="meta">对比区间：<strong>{from} → {to}</strong>　|　生成时间：{now}　{rev_note}</div>
     </div>
   </header>
@@ -411,6 +467,7 @@ function filterCards(mode, btn) {{
 </body>
 </html>"#,
         project = html_escape(&diff.project_name),
+        doc_title = if only_rejected { "ArtVault 美术返修工单" } else { "ArtVault 美术资源变更报告" },
         from = from_label,
         to = to_label,
         now = now,
@@ -436,12 +493,26 @@ pub fn write_report_file(
     format: &str,
     output_path: &Path,
 ) -> Result<String> {
+    let empty = HashMap::new();
+    write_report_file_with_options(vault_root, diff, &empty, format, output_path, false)
+}
+
+pub fn write_report_file_with_options(
+    vault_root: &Path,
+    diff: &DiffResult,
+    annotations_map: &HashMap<(String, String), Vec<AssetAnnotation>>,
+    format: &str,
+    output_path: &Path,
+    only_rejected: bool,
+) -> Result<String> {
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
     let content = match format.to_lowercase().as_str() {
-        "md" | "markdown" => generate_markdown_report(diff),
-        _ => generate_html_report(vault_root, diff),
+        "md" | "markdown" => {
+            generate_markdown_report_with_options(diff, annotations_map, only_rejected)
+        }
+        _ => generate_html_report_with_options(vault_root, diff, annotations_map, only_rejected),
     };
     fs::write(output_path, content)?;
     Ok(output_path.to_string_lossy().to_string())

@@ -6,6 +6,7 @@ import {
   Check,
   Clock,
   Copy,
+  Cpu,
   Download,
   Edit3,
   FileBarChart2,
@@ -87,6 +88,11 @@ export const Sidebar: React.FC = () => {
       label: "规范体检",
       icon: <ShieldAlert className="w-3.5 h-3.5" />,
       badge: lintCount > 0 ? lintCount : undefined,
+    },
+    {
+      id: "governance",
+      label: "资产治理",
+      icon: <Cpu className="w-3.5 h-3.5" />,
     },
     {
       id: "audit",
@@ -391,8 +397,10 @@ export const Sidebar: React.FC = () => {
             const isActiveTarget =
               toSelector === rev.id || (toSelector === "latest" && idx === 0);
             const rp = rev.review_progress;
+            const rejectedCnt = rp.rejected ?? 0;
             const syncedPct = rp.total > 0 ? (rp.synced / rp.total) * 100 : 0;
             const approvedPct = rp.total > 0 ? (rp.approved / rp.total) * 100 : 0;
+            const rejectedPct = rp.total > 0 ? (rejectedCnt / rp.total) * 100 : 0;
             const ignoredPct = rp.total > 0 ? (rp.ignored / rp.total) * 100 : 0;
 
             return (
@@ -552,13 +560,21 @@ export const Sidebar: React.FC = () => {
                         title={`已放行 ${rp.approved}`}
                       />
                       <div
+                        style={{ width: `${rejectedPct}%` }}
+                        className="bg-rose-500 h-full"
+                        title={`已打回返修 ${rejectedCnt}`}
+                      />
+                      <div
                         style={{ width: `${ignoredPct}%` }}
                         className="bg-zinc-500 h-full"
                         title={`已忽略 ${rp.ignored}`}
                       />
                     </div>
                     <div className="mt-1 flex justify-between text-[10px] text-text-muted">
-                      <span>待审 {rp.pending}</span>
+                      <span>
+                        待审 {rp.pending}
+                        {rejectedCnt > 0 ? ` · 打回 ${rejectedCnt}` : ""}
+                      </span>
                       <span>
                         放行 {rp.approved} · 同步 {rp.synced}
                       </span>

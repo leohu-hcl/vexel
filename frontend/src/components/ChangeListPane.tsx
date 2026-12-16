@@ -22,8 +22,10 @@ import {
   Loader2,
   MessageSquareText,
   Pin,
+  Rocket,
   RotateCcw,
   Search,
+  Send,
   ShieldAlert,
   Sparkles,
   Square,
@@ -71,6 +73,8 @@ export const ChangeListPane: React.FC = () => {
     setAutoAdvanceOnReview,
     undoLastReview,
     setBaseline,
+    setReportModalOpen,
+    openSyncModal,
     askConfirm,
     runAgentReviewSingle,
     runAgentReviewBatch,
@@ -304,6 +308,11 @@ export const ChangeListPane: React.FC = () => {
           onClick: () => batchUpdateStatus(checkedItems, "approved"),
         },
         {
+          label: `批量打回返修 (${checkedItems.length})`,
+          icon: <RotateCcw className="w-3.5 h-3.5 text-rose-400" />,
+          onClick: () => batchUpdateStatus(checkedItems, "rejected"),
+        },
+        {
           label: "批量标记为已同步",
           icon: <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />,
           onClick: () => batchUpdateStatus(checkedItems, "synced"),
@@ -326,6 +335,26 @@ export const ChangeListPane: React.FC = () => {
           onClick: () => runAgentReviewBatch(checkedItems),
         },
         { type: "separator" },
+        {
+          label: `同步已选 ${checkedItems.length} 项到引擎...`,
+          icon: <Rocket className="w-3.5 h-3.5 text-emerald-400" />,
+          onClick: () => {
+            const paths = checkedItems
+              .filter((i) => i.change_type !== "deleted")
+              .map((i) => i.rel_path);
+            if (paths.length === 0) {
+              showToast("info", "所选条目中没有可同步的新增/修改文件");
+              return;
+            }
+            openSyncModal({
+              title: `已选 ${paths.length} 项变更`,
+              fromSelector: diffResult.from_revision?.id ?? null,
+              toSelector: diffResult.to_revision.id,
+              relPaths: paths,
+              statusFilter: null,
+            });
+          },
+        },
         {
           label: "批量导出选中文件...",
           icon: <Download className="w-3.5 h-3.5" />,
@@ -362,6 +391,13 @@ export const ChangeListPane: React.FC = () => {
         icon: <CheckCircle2 className="w-3.5 h-3.5 text-sky-400" />,
         checked: item.review_status === "approved",
         onClick: () => updateItemReview(item, { status: "approved" }),
+      },
+      {
+        label: "打回返修",
+        shortcut: "R",
+        icon: <RotateCcw className="w-3.5 h-3.5 text-rose-400" />,
+        checked: item.review_status === "rejected",
+        onClick: () => updateItemReview(item, { status: "rejected" }),
       },
       {
         label: "标记为已同步",
@@ -427,6 +463,45 @@ export const ChangeListPane: React.FC = () => {
       { type: "separator" },
       ...(item.change_type !== "deleted" && item.new_storage_state !== "metadata_only"
         ? [
+            {
+              label: "同步此文件到引擎...",
+              icon: <Rocket className="w-3.5 h-3.5 text-emerald-400" />,
+              onClick: () =>
+                openSyncModal({
+                  title: `单文件 ${fileName}`,
+                  fromSelector: diffResult.from_revision?.id ?? null,
+                  toSelector: diffResult.to_revision.id,
+                  relPaths: [item.rel_path],
+                  statusFilter: null,
+                }),
+            },
+            ...(() => {
+              const dirIdx = item.rel_path.lastIndexOf("/");
+              const itemDir = dirIdx > 0 ? item.rel_path.slice(0, dirIdx) : "";
+              const sameDirSyncable = diffResult.items
+                .filter((it) => {
+                  if (it.change_type === "deleted") return false;
+                  const i = it.rel_path.lastIndexOf("/");
+                  const d = i > 0 ? it.rel_path.slice(0, i) : "";
+                  return d === itemDir;
+                })
+                .map((it) => it.rel_path);
+              if (sameDirSyncable.length <= 1) return [];
+              return [
+                {
+                  label: `同步同目录变更到引擎 (${itemDir || "/"} · ${sameDirSyncable.length} 项)...`,
+                  icon: <Rocket className="w-3.5 h-3.5 text-emerald-400/80" />,
+                  onClick: () =>
+                    openSyncModal({
+                      title: `目录变更 ${itemDir || "/"}`,
+                      fromSelector: diffResult.from_revision?.id ?? null,
+                      toSelector: diffResult.to_revision.id,
+                      relPaths: sameDirSyncable,
+                      statusFilter: null,
+                    }),
+                },
+              ];
+            })(),
             {
               label: "导出新版文件...",
               icon: <Download className="w-3.5 h-3.5" />,
@@ -639,6 +714,7 @@ export const ChangeListPane: React.FC = () => {
             [
               ["all", `全部 ${diffResult.stats.total}`],
               ["pending", `待审 ${diffResult.stats.review_progress.pending}`],
+              ["rejected", `打回 ${diffResult.stats.review_progress.rejected ?? 0}`],
               ["approved", `已放行 ${diffResult.stats.review_progress.approved}`],
               ["synced", `已同步 ${diffResult.stats.review_progress.synced}`],
               ["ignored", `忽略 ${diffResult.stats.review_progress.ignored}`],
@@ -649,8 +725,12 @@ export const ChangeListPane: React.FC = () => {
               onClick={() => setFilters({ filterReviewStatus: val })}
               className={`px-2 py-0.5 rounded-full border transition cursor-pointer ${
                 filterReviewStatus === val
-                  ? "bg-indigo-600/20 border-indigo-500/50 text-indigo-300 font-medium"
-                  : "bg-bg-base/70 border-border-subtle text-text-secondary hover:text-text-primary"
+                  ? val === "rejected"
+                    ? "bg-rose-600/20 border-rose-500/50 text-rose-300 font-medium"
+                    : "bg-indigo-600/20 border-indigo-500/50 text-indigo-300 font-medium"
+                  : val === "rejected" && (diffResult.stats.review_progress.rejected ?? 0) > 0
+                    ? "bg-rose-500/10 border-rose-500/35 text-rose-300"
+                    : "bg-bg-base/70 border-border-subtle text-text-secondary hover:text-text-primary"
               }`}
             >
               {label}
@@ -717,18 +797,22 @@ export const ChangeListPane: React.FC = () => {
       {/* Agent Delivery Funnel Strip */}
       {activeProject && diffResult.stats.total > 0 && (() => {
         const rp = diffResult.stats.review_progress;
+        const rejectedCnt = rp.rejected ?? 0;
         const approvedItems = diffResult.items.filter((i) => i.review_status === "approved");
         const allDigested =
           rp.pending === 0 &&
           rp.approved === 0 &&
+          rejectedCnt === 0 &&
           activeProject.baseline_revision_id !== activeProject.latest_revision_id;
-        if (rp.approved === 0 && !allDigested) return null;
+        if (rp.approved === 0 && rejectedCnt === 0 && !allDigested) return null;
         return (
           <div
             className={`px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-[11px] ${
               allDigested
                 ? "border-emerald-500/35 bg-emerald-500/10"
-                : "border-sky-500/30 bg-sky-500/8"
+                : rejectedCnt > 0 && rp.approved === 0
+                  ? "border-rose-500/35 bg-rose-500/8"
+                  : "border-sky-500/30 bg-sky-500/8"
             }`}
           >
             {allDigested ? (
@@ -754,32 +838,90 @@ export const ChangeListPane: React.FC = () => {
             ) : (
               <>
                 <span className="text-sky-200 truncate">
-                  交付漏斗：待审 <strong>{rp.pending}</strong> →{" "}
+                  交付漏斗：待审 <strong>{rp.pending}</strong>
+                  {rejectedCnt > 0 && (
+                    <>
+                      {" "}
+                      · <strong className="text-rose-300">待返修 {rejectedCnt}</strong>
+                    </>
+                  )}
+                  {" → "}
                   <strong className="text-sky-300">待同步 {rp.approved}</strong> → 已同步{" "}
                   <strong>{rp.synced}</strong>
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    onClick={() => {
-                      const bin = cliInfo?.cli_exists ? `"${cliInfo.cli_path}"` : "artvault-cli";
-                      const cmd = `${bin} diff --project "${activeProject.name}" --from baseline --to latest --status approved --json`;
-                      navigator.clipboard.writeText(cmd);
-                      showToast("success", "已复制 Agent 待同步拉取指令，可直接粘贴给编程 Agent");
-                    }}
-                    title="复制可直接发给 Unity/编程 Agent 的 CLI 拉取指令"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-bg-elevated hover:bg-bg-hover border border-sky-500/35 text-sky-300 text-[10.5px] cursor-pointer"
-                  >
-                    <Terminal className="w-3 h-3" />
-                    复制 Agent 指令
-                  </button>
-                  <button
-                    onClick={() => handleBatchExport(approvedItems)}
-                    title={`一键导出全部 ${approvedItems.length} 项已放行文件`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-medium cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" />
-                    导出已放行 ({approvedItems.length})
-                  </button>
+                  {activeProject.config.webhook?.enabled &&
+                    activeProject.config.webhook?.url?.trim() && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            await api.sendDiffSummaryWebhook(
+                              activeProject.id,
+                              diffResult.from_revision?.id ?? null,
+                              diffResult.to_revision.id,
+                            );
+                            showToast("success", "已推送本轮变更摘要到群机器人");
+                          } catch (e) {
+                            showToast("error", `推送到群失败: ${String(e)}`);
+                          }
+                        }}
+                        title="将当前对比范围的变更与返修/放行漏斗一键推送到项目群 Webhook"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary text-[10.5px] cursor-pointer"
+                      >
+                        <Send className="w-3 h-3 text-sky-400" />
+                        推送到群
+                      </button>
+                    )}
+                  {rejectedCnt > 0 && (
+                    <button
+                      onClick={() => setReportModalOpen(true)}
+                      title="打开报告面板导出仅含已打回条目与画布批注的美术返修工单"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-[10.5px] font-medium cursor-pointer"
+                    >
+                      返修工单 ({rejectedCnt})
+                    </button>
+                  )}
+                  {rp.approved > 0 && (
+                    <>
+                      <button
+                        onClick={() => {
+                          const bin = cliInfo?.cli_exists ? `"${cliInfo.cli_path}"` : "artvault-cli";
+                          const cmd = `${bin} diff --project "${activeProject.name}" --from baseline --to latest --status approved --json`;
+                          navigator.clipboard.writeText(cmd);
+                          showToast("success", "已复制 Agent 待同步拉取指令，可直接粘贴给编程 Agent");
+                        }}
+                        title="复制可直接发给 Unity/编程 Agent 的 CLI 拉取指令"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-bg-elevated hover:bg-bg-hover border border-sky-500/35 text-sky-300 text-[10.5px] cursor-pointer"
+                      >
+                        <Terminal className="w-3 h-3" />
+                        复制 Agent 指令
+                      </button>
+                      <button
+                        onClick={() =>
+                          openSyncModal({
+                            title: `已放行变更 (${approvedItems.length} 项)`,
+                            fromSelector: diffResult.from_revision?.id ?? null,
+                            toSelector: diffResult.to_revision.id,
+                            relPaths: null,
+                            statusFilter: "approved",
+                          })
+                        }
+                        title={`按项目映射规则一键同步全部 ${approvedItems.length} 项已放行文件到目标引擎工程`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-medium cursor-pointer"
+                      >
+                        <Rocket className="w-3 h-3" />
+                        同步到工程 ({approvedItems.length})
+                      </button>
+                      <button
+                        onClick={() => handleBatchExport(approvedItems)}
+                        title={`一键导出全部 ${approvedItems.length} 项已放行文件`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-medium cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                        导出已放行 ({approvedItems.length})
+                      </button>
+                    </>
+                  )}
                 </div>
               </>
             )}
@@ -1019,6 +1161,28 @@ export const ChangeListPane: React.FC = () => {
                         {dirItems.length}
                       </span>
                     </button>
+                    {dirItems.some((i) => i.change_type !== "deleted") && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const paths = dirItems
+                            .filter((i) => i.change_type !== "deleted")
+                            .map((i) => i.rel_path);
+                          openSyncModal({
+                            title: `目录变更 ${dir}`,
+                            fromSelector: diffResult.from_revision?.id ?? null,
+                            toSelector: diffResult.to_revision.id,
+                            relPaths: paths,
+                            statusFilter: null,
+                          });
+                        }}
+                        title={`将该目录「${dir}」下的变更文件同步到目标引擎工程`}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-600/15 hover:bg-emerald-600/30 border border-emerald-500/35 text-emerald-300 text-[10px] cursor-pointer shrink-0"
+                      >
+                        <Rocket className="w-2.5 h-2.5" />
+                        同步目录
+                      </button>
+                    )}
                   </div>
                   {!collapsed && (
                     <div className="space-y-1 pl-2">
@@ -1089,8 +1253,30 @@ export const ChangeListPane: React.FC = () => {
             忽略
           </button>
           <button
+            onClick={() => {
+              const paths = checkedItems
+                .filter((i) => i.change_type !== "deleted")
+                .map((i) => i.rel_path);
+              if (paths.length === 0) {
+                showToast("info", "所选条目中没有可同步的新增/修改文件");
+                return;
+              }
+              openSyncModal({
+                title: `已选 ${paths.length} 项变更`,
+                fromSelector: diffResult.from_revision?.id ?? null,
+                toSelector: diffResult.to_revision.id,
+                relPaths: paths,
+                statusFilter: null,
+              });
+            }}
+            className="ml-auto flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-medium cursor-pointer"
+          >
+            <Rocket className="w-3 h-3" />
+            同步选中
+          </button>
+          <button
             onClick={() => handleBatchExport()}
-            className="ml-auto flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-[11px] font-medium cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-[11px] font-medium cursor-pointer"
           >
             <Download className="w-3 h-3" />
             导出选中

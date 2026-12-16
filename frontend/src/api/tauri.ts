@@ -9,19 +9,26 @@ import type {
   AgentTestResult,
   AgentToolKind,
   AgentToolStatus,
+  AssetAnnotation,
   AssetHistoryPoint,
   AuditLogEntry,
   CliInfo,
+  CreateAnnotationRequest,
   DiffResult,
   DirectoryAgentReviewRecord,
   DirectoryReviewRequest,
   DirectoryReviewRunResult,
+  ExportProcessOptions,
   ExportResult,
   GcReport,
   GlobalConfig,
+  GovernanceReport,
   PixelDiffSummary,
+  PollAllSummary,
   Project,
   ProjectConfig,
+  ProjectOverviewItem,
+  ProjectTagCount,
   PsdRefreshResult,
   ReviewStateRecord,
   ReviewStatus,
@@ -31,7 +38,10 @@ import type {
   ScanPreviewResult,
   SourceCheckResult,
   StorageStats,
+  SyncResult,
   VaultVerifyReport,
+  VisualFeatureBackfillResult,
+  WebhookConfig,
 } from "../types";
 
 const PROTOCOL_BASE = navigator.userAgent.includes("Windows")
@@ -110,6 +120,24 @@ export async function pickSaveReportPath(format: "html" | "md", defaultName: str
         : [{ name: "Markdown 变更单", extensions: ["md"] }],
   });
   return res ?? null;
+}
+
+export async function pickSaveProfilePath(defaultName: string): Promise<string | null> {
+  const res = await save({
+    title: "导出项目规范包 (.artvault-profile.json)",
+    defaultPath: defaultName,
+    filters: [{ name: "ArtVault 项目规范包", extensions: ["json"] }],
+  });
+  return res ?? null;
+}
+
+export async function pickOpenProfilePath(): Promise<string | null> {
+  const res = await open({
+    title: "选择要导入的团队规范包 (.artvault-profile.json)",
+    multiple: false,
+    filters: [{ name: "ArtVault 项目规范包", extensions: ["json"] }],
+  });
+  return typeof res === "string" ? res : null;
 }
 
 export const api = {
@@ -203,6 +231,41 @@ export const api = {
     invoke<ReviewStateRecord[]>("batch_update_review", { requests }),
   listAuditLogs: (projectId: string, limit = 200) =>
     invoke<AuditLogEntry[]>("list_audit_logs", { projectId, limit }),
+  listAnnotations: (projectId: string, relPath: string) =>
+    invoke<AssetAnnotation[]>("list_annotations", { projectId, relPath }),
+  addAnnotation: (req: CreateAnnotationRequest) =>
+    invoke<AssetAnnotation>("add_annotation", { req }),
+  updateAnnotation: (id: number, comment?: string | null, resolved?: boolean | null) =>
+    invoke<void>("update_annotation", {
+      id,
+      comment: comment ?? null,
+      resolved: resolved ?? null,
+    }),
+  deleteAnnotation: (id: number) => invoke<void>("delete_annotation", { id }),
+  setAssetTags: (projectId: string, relPath: string, tags: string[]) =>
+    invoke<string[]>("set_asset_tags", { projectId, relPath, tags }),
+  batchAddAssetTag: (projectId: string, relPaths: string[], tag: string) =>
+    invoke<number>("batch_add_asset_tag", { projectId, relPaths, tag }),
+  listProjectTags: (projectId: string) =>
+    invoke<ProjectTagCount[]>("list_project_tags", { projectId }),
+  exportProjectProfile: (projectId: string, outputPath: string) =>
+    invoke<string>("export_project_profile", { projectId, outputPath }),
+  importProjectProfile: (projectId: string, inputPath: string) =>
+    invoke<Project>("import_project_profile", { projectId, inputPath }),
+  getWorkspaceOverview: () => invoke<ProjectOverviewItem[]>("get_workspace_overview"),
+  pollAllProjectsNow: () => invoke<PollAllSummary>("poll_all_projects_now"),
+  testProjectWebhook: (projectName: string, webhook: WebhookConfig) =>
+    invoke<string>("test_project_webhook", { projectName, webhook }),
+  sendDiffSummaryWebhook: (
+    projectId: string,
+    fromSelector: string | null,
+    toSelector: string,
+  ) =>
+    invoke<string>("send_diff_summary_webhook", {
+      projectId,
+      fromSelector,
+      toSelector,
+    }),
   getAgentReviewRawOutput: (reviewId: number) =>
     invoke<string>("get_agent_review_raw_output", { reviewId }),
 
@@ -212,6 +275,7 @@ export const api = {
     relPaths: string[] | null,
     outputDir: string,
     flat = false,
+    options?: ExportProcessOptions | null,
   ) =>
     invoke<ExportResult>("export_files", {
       projectId,
@@ -219,6 +283,27 @@ export const api = {
       relPaths,
       outputDir,
       flat,
+      options: options ?? null,
+    }),
+  syncToTargetProject: (params: {
+    projectId: string;
+    fromSelector?: string | null;
+    revisionSelector: string;
+    relPaths?: string[] | null;
+    statusFilter?: ReviewStatus | null;
+    targetRootOverride?: string | null;
+    options?: ExportProcessOptions | null;
+    dryRun: boolean;
+  }) =>
+    invoke<SyncResult>("sync_to_target_project", {
+      projectId: params.projectId,
+      fromSelector: params.fromSelector ?? null,
+      revisionSelector: params.revisionSelector,
+      relPaths: params.relPaths ?? null,
+      statusFilter: params.statusFilter ?? null,
+      targetRootOverride: params.targetRootOverride ?? null,
+      options: params.options ?? null,
+      dryRun: params.dryRun,
     }),
   generateReport: (
     projectId: string,
@@ -226,6 +311,7 @@ export const api = {
     toSelector: string,
     format: "html" | "md",
     outputPath?: string | null,
+    onlyRejected = false,
   ) =>
     invoke<string>("generate_report", {
       projectId,
@@ -233,10 +319,32 @@ export const api = {
       toSelector,
       format,
       outputPath: outputPath ?? null,
+      onlyRejected,
     }),
   getStorageStats: () => invoke<StorageStats>("get_storage_stats"),
   runGc: (dryRun: boolean) => invoke<GcReport>("run_gc", { dryRun }),
   verifyVault: (fullHash = false) => invoke<VaultVerifyReport>("verify_vault", { fullHash }),
+  getGovernanceReport: (
+    projectId: string,
+    revisionSelector: string,
+    options?: {
+      minSimilarityPct?: number;
+      crossDirOnly?: boolean;
+      excludeSkipLint?: boolean;
+    },
+  ) =>
+    invoke<GovernanceReport>("get_governance_report", {
+      projectId,
+      revisionSelector,
+      minSimilarityPct: options?.minSimilarityPct ?? 92,
+      crossDirOnly: options?.crossDirOnly ?? false,
+      excludeSkipLint: options?.excludeSkipLint ?? true,
+    }),
+  backfillVisualFeatures: (projectId: string, revisionSelector: string) =>
+    invoke<VisualFeatureBackfillResult>("backfill_visual_features", {
+      projectId,
+      revisionSelector,
+    }),
   getDefaultAgentBasePrompt: () => invoke<string>("get_default_agent_base_prompt"),
   detectAgentTools: () => invoke<AgentToolStatus[]>("detect_agent_tools"),
   fetchAgentModels: (tool: AgentToolKind, customPath?: string | null) =>

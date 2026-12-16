@@ -7,18 +7,19 @@ import {
   Database,
   Download,
   DownloadCloud,
-  Eye,
   FileQuestion,
   FolderOpen,
   Grid,
   Grid3X3,
   Layers,
   Loader2,
+  MapPin,
   Maximize2,
   MoveHorizontal,
   Music,
   Palette,
   Pipette,
+  Repeat,
   RotateCcw,
   ScanEye,
   Sparkles,
@@ -28,10 +29,17 @@ import {
 } from "lucide-react";
 import { api, blobUrl, formatBytes, previewUrl } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
-import type { DiffItem, PixelDiffSummary } from "../types";
+import type { AssetAnnotation, DiffItem, PixelDiffSummary } from "../types";
+import {
+  AnnotationCanvasOverlay,
+  AnnotationControlBar,
+  composeAnnotatedImageToClipboard,
+  type DraftAnnotationShape,
+} from "./AnnotationTools";
 import { copyImageUrlToClipboard, openContextMenu } from "./ContextMenu";
 import {
   type AlphaBounds,
+  type ChannelViewMode,
   computeFittedSliceBox,
   loadBoolPref,
   type NineSliceGuides,
@@ -42,6 +50,7 @@ import {
   type SliceAnchorAlign,
   SliceCanvasBox,
   SliceMetricsHud,
+  type TilePreviewMode,
   useMeasuredStage,
   zoomAroundCursor,
 } from "./SliceInspectFrame";
@@ -56,11 +65,14 @@ import {
   parseNineSliceFromNote,
   saveNineSlicePreset,
 } from "./NineSliceTools";
+import { SpinePreviewCanvas } from "./SpinePreviewCanvas";
+import { resolveSpineBundleForEntry, type SpineBundleSpec } from "./spineRuntime";
 
 export type DiffViewMode = "side" | "swipe" | "overlay" | "pixel";
 export type CanvasBg = "checker" | "dark" | "light" | "gray";
 
 interface Props {
+  projectId?: string;
   item: DiffItem;
   defaultBg?: string;
   onPullMetadataBlob?: () => Promise<void>;
@@ -71,10 +83,12 @@ interface Props {
   onExportOld?: () => void;
   onOpenNas?: () => void;
   onApplyNineSliceNote?: (guides: NineSliceGuides) => void;
+  onRejectItem?: () => void;
   onToast?: (kind: "success" | "info" | "error", text: string) => void;
 }
 
 export const VisualDiffCanvas: React.FC<Props> = ({
+  projectId,
   item,
   defaultBg = "checker",
   onPullMetadataBlob,
@@ -85,6 +99,7 @@ export const VisualDiffCanvas: React.FC<Props> = ({
   onExportOld,
   onOpenNas,
   onApplyNineSliceNote,
+  onRejectItem,
   onToast,
 }) => {
   const isPsdFile =
@@ -127,7 +142,8 @@ export const VisualDiffCanvas: React.FC<Props> = ({
   );
   const [activeBounds, setActiveBounds] = useState<AlphaBounds | null>(null);
   const [anchorAlign, setAnchorAlign] = useState<SliceAnchorAlign>("center");
-  const [alphaInspectMode, setAlphaInspectMode] = useState<boolean>(false);
+  const [channelMode, setChannelMode] = useState<ChannelViewMode>("rgba");
+  const [tileMode, setTileMode] = useState<TilePreviewMode>(1);
   const [eyedropperOn, setEyedropperOn] = useState<boolean>(false);
   const [altHeld, setAltHeld] = useState<boolean>(false);
   const [pixelSample, setPixelSample] = useState<PixelSample | null>(null);
@@ -135,6 +151,11 @@ export const VisualDiffCanvas: React.FC<Props> = ({
   const [nineSliceSymmetry, setNineSliceSymmetry] = useState<NineSliceSymmetry>("hv");
   const [nineSlicePreviewOpen, setNineSlicePreviewOpen] = useState<boolean>(true);
   const [primaryImgEl, setPrimaryImgEl] = useState<HTMLImageElement | null>(null);
+  const [annotateMode, setAnnotateMode] = useState<boolean>(false);
+  const [annotations, setAnnotations] = useState<AssetAnnotation[]>([]);
+  const [showHistoryPins, setShowHistoryPins] = useState<boolean>(false);
+  const [spineDiffSide, setSpineDiffSide] = useState<"new" | "old">("new");
+  const revisionEntries = useVaultStore((s) => s.revisionEntries);
   const [nineSlice, setNineSlice] = useState<NineSliceGuides>({
     top: 16,
     right: 16,
@@ -142,7 +163,101 @@ export const VisualDiffCanvas: React.FC<Props> = ({
     left: 16,
   });
 
-  const eyedropperActive = eyedropperOn || (altHeld && !nineSliceOpen);
+  const eyedropperActive = eyedropperOn || (altHeld && !nineSliceOpen && !annotateMode);
+
+  // Load current + historical annotations for this asset
+  useEffect(() => {
+    if (!projectId) {
+      setAnnotations([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listAnnotations(projectId, item.rel_path)
+      .then((rows) => {
+        if (cancelled) return;
+        setAnnotations(rows);
+        const hasUnresolvedHist = rows.some(
+          (a) => a.content_fingerprint !== item.content_fingerprint && !a.resolved,
+        );
+        setShowHistoryPins(hasUnresolvedHist);
+      })
+      .catch(() => {
+        if (!cancelled) setAnnotations([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, item.rel_path, item.content_fingerprint]);
+
+  const currentAnnotations = React.useMemo(
+    () => annotations.filter((a) => a.content_fingerprint === item.content_fingerprint),
+    [annotations, item.content_fingerprint],
+  );
+  const historyAnnotations = React.useMemo(
+    () => annotations.filter((a) => a.content_fingerprint !== item.content_fingerprint),
+    [annotations, item.content_fingerprint],
+  );
+
+  const handleCreateAnnotation = async (shape: DraftAnnotationShape, comment: string) => {
+    if (!projectId) return;
+    try {
+      const created = await api.addAnnotation({
+        project_id: projectId,
+        rel_path: item.rel_path,
+        content_fingerprint: item.content_fingerprint,
+        kind: shape.kind,
+        x: shape.x,
+        y: shape.y,
+        w: shape.w,
+        h: shape.h,
+        comment,
+        author: "human",
+      });
+      setAnnotations((prev) => [...prev, created]);
+      onToast?.("success", `已添加批注 #${created.seq_no}`);
+    } catch (e) {
+      onToast?.("error", `添加批注失败: ${String(e)}`);
+    }
+  };
+
+  const handleToggleAnnotationResolved = async (ann: AssetAnnotation) => {
+    try {
+      await api.updateAnnotation(ann.id, null, !ann.resolved);
+      setAnnotations((prev) =>
+        prev.map((a) => (a.id === ann.id ? { ...a, resolved: !a.resolved } : a)),
+      );
+    } catch (e) {
+      onToast?.("error", `更新批注状态失败: ${String(e)}`);
+    }
+  };
+
+  const handleDeleteAnnotation = async (ann: AssetAnnotation) => {
+    try {
+      await api.deleteAnnotation(ann.id);
+      setAnnotations((prev) => prev.filter((a) => a.id !== ann.id));
+    } catch (e) {
+      onToast?.("error", `删除批注失败: ${String(e)}`);
+    }
+  };
+
+  const handleCopyAnnotatedImage = async () => {
+    if (!primaryImgEl) {
+      onToast?.("info", "图片尚未加载完成，请稍后再试");
+      return;
+    }
+    try {
+      await composeAnnotatedImageToClipboard(
+        primaryImgEl,
+        item.rel_path,
+        currentAnnotations,
+        item.human_note,
+      );
+      onToast?.("success", "已合成带编号红框返修图到剪贴板，可直接 Ctrl+V 发给美术");
+    } catch (e) {
+      onToast?.("error", `合成返修图失败: ${String(e)}`);
+    }
+  };
 
   const toggleTrimBox = () => {
     setShowTrimBox((p) => {
@@ -226,6 +341,7 @@ export const VisualDiffCanvas: React.FC<Props> = ({
     setPixelError(null);
     setPixelSample(null);
     setPrimaryImgEl(null);
+    setSpineDiffSide("new");
     const fromNote = parseNineSliceFromNote(item.human_note);
     const fromSaved = loadSavedNineSlice(item.rel_path);
     const initial =
@@ -699,6 +815,86 @@ export const VisualDiffCanvas: React.FC<Props> = ({
     );
   }
 
+  // Live Spine WebGL Animation Preview for Spine bundles (.json / .skel / .skel.bytes / .atlas / .atlas.txt)
+  const spineDiffBundle: SpineBundleSpec | null = React.useMemo(() => {
+    if (canCompareImages || canShowSingleImage) return null;
+    const activeSha =
+      spineDiffSide === "old" && item.old_sha256 ? item.old_sha256 : item.new_sha256 ?? item.old_sha256;
+    const activeRel =
+      spineDiffSide === "old" && item.old_path ? item.old_path : item.rel_path;
+    const activeStorage =
+      spineDiffSide === "old" ? item.old_storage_state : item.new_storage_state ?? item.old_storage_state;
+    if (!activeSha || activeStorage === "metadata_only") return null;
+
+    const syntheticEntry = {
+      revision_id: "",
+      rel_path: activeRel,
+      sha256: activeSha,
+      size: item.new_size ?? item.old_size ?? 0,
+      source_mtime_ms: 0,
+      storage_state: "stored" as const,
+      asset_kind: item.asset_kind,
+      mime_type: item.mime_type,
+      meta: (spineDiffSide === "old" ? item.old_meta : item.new_meta) ?? item.new_meta ?? item.old_meta ?? {},
+      lint_warnings: [],
+      thumb_key: null,
+    };
+    const patchedList = [
+      syntheticEntry,
+      ...revisionEntries.filter((e) => e.rel_path !== activeRel),
+    ];
+    return resolveSpineBundleForEntry(syntheticEntry, patchedList);
+  }, [canCompareImages, canShowSingleImage, item, spineDiffSide, revisionEntries]);
+
+  if (!canCompareImages && !canShowSingleImage && spineDiffBundle) {
+    const canSwitchOldNew =
+      item.change_type === "modified" &&
+      !!item.old_sha256 &&
+      !!item.new_sha256 &&
+      item.old_storage_state !== "metadata_only" &&
+      item.new_storage_state !== "metadata_only";
+    return (
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[#101219]">
+        {canSwitchOldNew && (
+          <div className="px-3 py-1.5 border-b border-border-subtle bg-bg-surface flex items-center justify-between gap-2 text-xs">
+            <span className="text-violet-300 font-medium">
+              Spine 实时动画差异预览（同目录图集自动配对）
+            </span>
+            <div className="flex items-center bg-bg-base border border-border-subtle rounded-lg p-0.5 text-[11px]">
+              <button
+                onClick={() => setSpineDiffSide("old")}
+                className={`px-2.5 py-0.5 rounded-md cursor-pointer transition ${
+                  spineDiffSide === "old"
+                    ? "bg-amber-600 text-white font-medium"
+                    : "text-text-secondary hover:text-text-primary"
+                }`}
+              >
+                旧版 (Before)
+              </button>
+              <button
+                onClick={() => setSpineDiffSide("new")}
+                className={`px-2.5 py-0.5 rounded-md cursor-pointer transition ${
+                  spineDiffSide === "new"
+                    ? "bg-indigo-600 text-white font-medium"
+                    : "text-text-secondary hover:text-text-primary"
+                }`}
+              >
+                新版 (After)
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="flex-1 min-h-0">
+          <SpinePreviewCanvas
+            bundle={spineDiffBundle}
+            defaultBg={bg}
+            onToast={onToast}
+          />
+        </div>
+      </div>
+    );
+  }
+
   // Generic non-image asset fallback
   if (!canCompareImages && !canShowSingleImage) {
     return (
@@ -829,17 +1025,45 @@ export const VisualDiffCanvas: React.FC<Props> = ({
               <Crosshair className="w-3 h-3" />
               十字线
             </button>
+            <div
+              className="inline-flex items-center rounded-md border border-border-subtle bg-bg-base p-0.5 text-[10px] font-mono"
+              title="RGB / Alpha 单通道检视（排查 ORM / Mask 贴图与微透明噪点）"
+            >
+              {(
+                [
+                  ["rgba", "全", "text-text-primary bg-indigo-600/25 border-indigo-400/50"],
+                  ["r", "R", "text-rose-300 bg-rose-500/25 border-rose-400/50"],
+                  ["g", "G", "text-emerald-300 bg-emerald-500/25 border-emerald-400/50"],
+                  ["b", "B", "text-sky-300 bg-sky-500/25 border-sky-400/50"],
+                  ["alpha", "A", "text-pink-300 bg-pink-500/25 border-pink-400/50"],
+                ] as [ChannelViewMode, string, string][]
+              ).map(([ch, lbl, activeCls]) => (
+                <button
+                  key={ch}
+                  onClick={() => setChannelMode(ch)}
+                  className={`px-1.5 py-0.5 rounded border cursor-pointer transition ${
+                    channelMode === ch
+                      ? activeCls
+                      : "border-transparent text-text-muted hover:text-text-primary"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
             <button
-              onClick={() => setAlphaInspectMode((v) => !v)}
-              title="Alpha 通道与微透明噪点热力图（高亮 Alpha 1~15 残影像素）"
+              onClick={() =>
+                setTileMode((m) => (m === 1 ? 2 : m === 2 ? 3 : 1))
+              }
+              title="无缝贴图平铺预览（循环切换 1× / 2×2 / 3×3，检查接缝穿帮）"
               className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
-                alphaInspectMode
-                  ? "bg-pink-500/20 border-pink-400/55 text-pink-300"
+                tileMode > 1
+                  ? "bg-teal-500/20 border-teal-400/55 text-teal-300"
                   : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
               }`}
             >
-              <Eye className="w-3 h-3" />
-              Alpha
+              <Repeat className="w-3 h-3" />
+              {tileMode === 1 ? "平铺" : `${tileMode}×${tileMode}`}
             </button>
             <button
               onClick={() => {
@@ -868,6 +1092,31 @@ export const VisualDiffCanvas: React.FC<Props> = ({
               <Grid3X3 className="w-3 h-3" />
               九宫格
             </button>
+            {projectId && (
+              <button
+                onClick={() => {
+                  setAnnotateMode((v) => {
+                    const next = !v;
+                    if (next) setEyedropperOn(false);
+                    return next;
+                  });
+                }}
+                title="画布图钉/红框批注模式（单击打红圈，拖拽画红框，支持一键合成返修图发给美术）"
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
+                  annotateMode || currentAnnotations.length > 0
+                    ? "bg-rose-500/20 border-rose-400/55 text-rose-300"
+                    : "bg-bg-base border-border-subtle text-text-muted hover:text-text-primary"
+                }`}
+              >
+                <MapPin className="w-3 h-3" />
+                批注
+                {currentAnnotations.length > 0 && (
+                  <span className="px-1 rounded-full bg-rose-500 text-white text-[9.5px] font-bold">
+                    {currentAnnotations.length}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
 
           {/* Background Switcher */}
@@ -1005,6 +1254,22 @@ export const VisualDiffCanvas: React.FC<Props> = ({
         />
       )}
 
+      {/* Visual Pin / Rework Annotation Control Bar */}
+      {projectId && (
+        <AnnotationControlBar
+          annotateMode={annotateMode}
+          currentAnnotations={currentAnnotations}
+          historyAnnotations={historyAnnotations}
+          showHistory={showHistoryPins}
+          reviewStatus={item.review_status}
+          onToggleHistory={() => setShowHistoryPins((v) => !v)}
+          onToggleResolved={handleToggleAnnotationResolved}
+          onDelete={handleDeleteAnnotation}
+          onCopyAnnotatedImage={handleCopyAnnotatedImage}
+          onRejectAsset={onRejectItem}
+        />
+      )}
+
       {/* Mode-specific Sub-toolbar */}
       {canCompareImages && mode === "overlay" && (
         <div className="px-3 py-1.5 border-b border-border-subtle bg-bg-surface/50 flex items-center gap-3 text-xs">
@@ -1117,7 +1382,8 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                   pixelated={pixelated && zoom * primaryFitScale >= 2}
                   showTrimBox={showTrimBox}
                   showCrosshair={showCenterGuide}
-                  alphaInspectMode={alphaInspectMode}
+                  channelMode={channelMode}
+                tileMode={tileMode}
                   nineSlice={nineSliceOpen ? nineSlice : null}
                   nineSliceSymmetry={nineSliceSymmetry}
                   onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
@@ -1127,7 +1393,20 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                   onPixelClick={handlePixelClick}
                   paddingPx={32}
                   onBoundsReady={panel.isNew ? setActiveBounds : undefined}
-                />
+                >
+                  {panel.isNew && projectId && (
+                    <AnnotationCanvasOverlay
+                      active={annotateMode}
+                      zoom={zoom}
+                      currentAnnotations={currentAnnotations}
+                      historyAnnotations={historyAnnotations}
+                      showHistory={showHistoryPins}
+                      onCreate={handleCreateAnnotation}
+                      onToggleResolved={handleToggleAnnotationResolved}
+                      onDelete={handleDeleteAnnotation}
+                    />
+                  )}
+                </SliceCanvasBox>
                 {crosshair && (
                   <>
                     <div
@@ -1173,7 +1452,8 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 pixelated={pixelated && zoom * primaryFitScale >= 2}
                 showTrimBox={showTrimBox}
                 showCrosshair={showCenterGuide}
-                alphaInspectMode={alphaInspectMode}
+                channelMode={channelMode}
+                tileMode={tileMode}
                 nineSlice={nineSliceOpen ? nineSlice : null}
                 nineSliceSymmetry={nineSliceSymmetry}
                 onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
@@ -1202,7 +1482,8 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 pixelated={pixelated && zoom * primaryFitScale >= 2}
                 showTrimBox={showTrimBox}
                 showCrosshair={showCenterGuide}
-                alphaInspectMode={alphaInspectMode}
+                channelMode={channelMode}
+                tileMode={tileMode}
                 nineSlice={nineSliceOpen ? nineSlice : null}
                 nineSliceSymmetry={nineSliceSymmetry}
                 onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
@@ -1212,7 +1493,20 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 onPixelClick={handlePixelClick}
                 paddingPx={36}
                 onBoundsReady={setActiveBounds}
-              />
+              >
+                {projectId && (
+                  <AnnotationCanvasOverlay
+                    active={annotateMode}
+                    zoom={zoom}
+                    currentAnnotations={currentAnnotations}
+                    historyAnnotations={historyAnnotations}
+                    showHistory={showHistoryPins}
+                    onCreate={handleCreateAnnotation}
+                    onToggleResolved={handleToggleAnnotationResolved}
+                    onDelete={handleDeleteAnnotation}
+                  />
+                )}
+              </SliceCanvasBox>
             </div>
 
             {/* Draggable Handle */}
@@ -1251,7 +1545,8 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 pixelated={pixelated && zoom * primaryFitScale >= 2}
                 showTrimBox={false}
                 showCrosshair={false}
-                alphaInspectMode={alphaInspectMode}
+                channelMode={channelMode}
+                tileMode={tileMode}
                 paddingPx={36}
               />
             </div>
@@ -1272,7 +1567,8 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 pixelated={pixelated && zoom * primaryFitScale >= 2}
                 showTrimBox={showTrimBox}
                 showCrosshair={showCenterGuide}
-                alphaInspectMode={alphaInspectMode}
+                channelMode={channelMode}
+                tileMode={tileMode}
                 nineSlice={nineSliceOpen ? nineSlice : null}
                 nineSliceSymmetry={nineSliceSymmetry}
                 onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
@@ -1284,7 +1580,20 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 paddingPx={36}
                 onBoundsReady={setActiveBounds}
                 className="transition-opacity duration-75"
-              />
+              >
+                {projectId && (
+                  <AnnotationCanvasOverlay
+                    active={annotateMode}
+                    zoom={zoom}
+                    currentAnnotations={currentAnnotations}
+                    historyAnnotations={historyAnnotations}
+                    showHistory={showHistoryPins}
+                    onCreate={handleCreateAnnotation}
+                    onToggleResolved={handleToggleAnnotationResolved}
+                    onDelete={handleDeleteAnnotation}
+                  />
+                )}
+              </SliceCanvasBox>
             </div>
           </div>
         )}
@@ -1337,7 +1646,8 @@ export const VisualDiffCanvas: React.FC<Props> = ({
               pixelated={pixelated && zoom * primaryFitScale >= 2}
               showTrimBox={showTrimBox}
               showCrosshair={showCenterGuide}
-              alphaInspectMode={alphaInspectMode}
+              channelMode={channelMode}
+                tileMode={tileMode}
               nineSlice={nineSliceOpen ? nineSlice : null}
               nineSliceSymmetry={nineSliceSymmetry}
               onNineSliceChange={nineSliceOpen ? handleNineSliceChange : undefined}
@@ -1348,7 +1658,20 @@ export const VisualDiffCanvas: React.FC<Props> = ({
               opacity={item.change_type === "deleted" ? 0.75 : 1}
               paddingPx={36}
               onBoundsReady={setActiveBounds}
-            />
+            >
+              {projectId && (
+                <AnnotationCanvasOverlay
+                  active={annotateMode}
+                  zoom={zoom}
+                  currentAnnotations={currentAnnotations}
+                  historyAnnotations={historyAnnotations}
+                  showHistory={showHistoryPins}
+                  onCreate={handleCreateAnnotation}
+                  onToggleResolved={handleToggleAnnotationResolved}
+                  onDelete={handleDeleteAnnotation}
+                />
+              )}
+            </SliceCanvasBox>
           </div>
         )}
 
@@ -1374,7 +1697,8 @@ export const VisualDiffCanvas: React.FC<Props> = ({
             bounds={activeBounds}
             showTrimBox={showTrimBox}
             pixelSample={pixelSample}
-            alphaInspectMode={alphaInspectMode}
+            channelMode={channelMode}
+                tileMode={tileMode}
           />
         )}
       </div>

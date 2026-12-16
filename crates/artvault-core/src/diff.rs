@@ -260,6 +260,7 @@ pub fn enrich_diff_items(
         match review_status {
             ReviewStatus::Pending => stats.review_progress.pending += 1,
             ReviewStatus::Approved => stats.review_progress.approved += 1,
+            ReviewStatus::Rejected => stats.review_progress.rejected += 1,
             ReviewStatus::Synced => stats.review_progress.synced += 1,
             ReviewStatus::Ignored => stats.review_progress.ignored += 1,
         }
@@ -296,6 +297,7 @@ pub fn enrich_diff_items(
             updated_by: review.map(|r| r.updated_by.clone()),
             updated_at: review.map(|r| r.updated_at),
             agent_review,
+            annotations: Vec::new(),
         });
     }
 
@@ -317,6 +319,7 @@ pub fn compute_review_progress(
         match status {
             ReviewStatus::Pending => progress.pending += 1,
             ReviewStatus::Approved => progress.approved += 1,
+            ReviewStatus::Rejected => progress.rejected += 1,
             ReviewStatus::Synced => progress.synced += 1,
             ReviewStatus::Ignored => progress.ignored += 1,
         }

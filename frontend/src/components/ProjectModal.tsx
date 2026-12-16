@@ -1,21 +1,40 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
+  Bell,
+  Bot,
   CheckCircle2,
+  Download,
+  Filter,
   FolderSearch,
+  FolderSync,
+  HardDrive,
   Loader2,
+  Plus,
+  RefreshCw,
+  Send,
+  ShieldCheck,
   Trash2,
+  Upload,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
-import { api, pickDirectory } from "../api/tauri";
+import {
+  api,
+  pickDirectory,
+  pickOpenProfilePath,
+  pickSaveProfilePath,
+} from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
 import type {
   DetectMode,
+  ExportProcessOptions,
   LargeFilePolicy,
   ProjectConfig,
   ScanTriggerMode,
   SourceCheckResult,
+  SyncPathMapping,
+  WebhookConfig,
 } from "../types";
 
 const DEFAULT_CONFIG: ProjectConfig = {
@@ -54,6 +73,21 @@ const DEFAULT_CONFIG: ProjectConfig = {
   },
   ai_custom_prompt: "",
   ai_shared_asset_globs: [],
+  target_project_root: "",
+  sync_mappings: [],
+  default_export_options: {
+    trim_transparent: false,
+    pad_align_4: false,
+    write_unity_meta_border: true,
+    backup_before_overwrite: true,
+  },
+  webhook: {
+    enabled: false,
+    provider: "feishu",
+    url: "",
+    notify_on_nas_change: true,
+    notify_on_auto_ingest: true,
+  },
 };
 
 export const ProjectModal: React.FC = () => {
@@ -75,7 +109,9 @@ export const ProjectModal: React.FC = () => {
       ? projects.find((p) => p.id === activeProjectId) ?? null
       : null;
 
-  const [tab, setTab] = useState<"basic" | "scan" | "filter" | "lint" | "ai">("basic");
+  const [tab, setTab] = useState<
+    "basic" | "scan" | "filter" | "lint" | "ai" | "sync" | "webhook"
+  >("basic");
   const [name, setName] = useState("");
   const [sourcePath, setSourcePath] = useState("");
   const [cfg, setCfg] = useState<ProjectConfig>(DEFAULT_CONFIG);
@@ -86,10 +122,24 @@ export const ProjectModal: React.FC = () => {
   const [exemptText, setExemptText] = useState("");
   const [aiCustomPrompt, setAiCustomPrompt] = useState("");
   const [aiSharedGlobsText, setAiSharedGlobsText] = useState("");
+  const [targetProjectRoot, setTargetProjectRoot] = useState("");
+  const [syncMappings, setSyncMappings] = useState<SyncPathMapping[]>([]);
+  const [defaultExportOpts, setDefaultExportOpts] = useState<ExportProcessOptions>(
+    DEFAULT_CONFIG.default_export_options!,
+  );
+  const [webhookCfg, setWebhookCfg] = useState<WebhookConfig>(DEFAULT_CONFIG.webhook!);
+  const [testingWebhook, setTestingWebhook] = useState(false);
 
   const [checking, setChecking] = useState(false);
   const [checkRes, setCheckRes] = useState<SourceCheckResult | null>(null);
   const [saving, setSaving] = useState(false);
+  const contentScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (contentScrollRef.current) {
+      contentScrollRef.current.scrollTop = 0;
+    }
+  }, [tab]);
 
   useEffect(() => {
     if (!projectModalMode) return;
@@ -106,6 +156,16 @@ export const ProjectModal: React.FC = () => {
       setExemptText((editingProject.config.lint_rules.align_exempt_globs ?? []).join("\n"));
       setAiCustomPrompt(editingProject.config.ai_custom_prompt ?? "");
       setAiSharedGlobsText((editingProject.config.ai_shared_asset_globs ?? []).join("\n"));
+      setTargetProjectRoot(editingProject.config.target_project_root ?? "");
+      setSyncMappings(editingProject.config.sync_mappings ?? []);
+      setDefaultExportOpts({
+        ...DEFAULT_CONFIG.default_export_options!,
+        ...(editingProject.config.default_export_options ?? {}),
+      });
+      setWebhookCfg({
+        ...DEFAULT_CONFIG.webhook!,
+        ...(editingProject.config.webhook ?? {}),
+      });
     } else {
       const baseCfg = globalConfig?.default_project_config ?? DEFAULT_CONFIG;
       setName("");
@@ -118,6 +178,16 @@ export const ProjectModal: React.FC = () => {
       setExemptText((baseCfg.lint_rules.align_exempt_globs ?? []).join("\n"));
       setAiCustomPrompt(baseCfg.ai_custom_prompt ?? "");
       setAiSharedGlobsText((baseCfg.ai_shared_asset_globs ?? []).join("\n"));
+      setTargetProjectRoot(baseCfg.target_project_root ?? "");
+      setSyncMappings(baseCfg.sync_mappings ?? []);
+      setDefaultExportOpts({
+        ...DEFAULT_CONFIG.default_export_options!,
+        ...(baseCfg.default_export_options ?? {}),
+      });
+      setWebhookCfg({
+        ...DEFAULT_CONFIG.webhook!,
+        ...(baseCfg.webhook ?? {}),
+      });
     }
   }, [projectModalMode, editingProject, globalConfig]);
 
@@ -189,6 +259,19 @@ export const ProjectModal: React.FC = () => {
         .split(/\r?\n/)
         .map((s) => s.trim())
         .filter(Boolean),
+      target_project_root: targetProjectRoot.trim(),
+      sync_mappings: syncMappings
+        .map((m) => ({
+          source_prefix: m.source_prefix.trim(),
+          target_dir: m.target_dir.trim(),
+          enabled: m.enabled,
+        }))
+        .filter((m) => m.source_prefix !== "" || m.target_dir !== ""),
+      default_export_options: defaultExportOpts,
+      webhook: {
+        ...webhookCfg,
+        url: webhookCfg.url.trim(),
+      },
     };
 
     setSaving(true);
@@ -234,8 +317,8 @@ export const ProjectModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-bg-surface border border-border-strong rounded-2xl shadow-2xl flex flex-col max-h-[86vh] overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-border-subtle flex items-center justify-between">
+      <div className="w-full max-w-4xl h-[min(660px,84vh)] bg-bg-surface border border-border-strong rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div className="shrink-0 px-5 py-3.5 border-b border-border-subtle flex items-center justify-between">
           <h3 className="text-sm font-semibold text-text-primary">
             {projectModalMode === "edit"
               ? `项目配置 — ${editingProject?.name}`
@@ -249,32 +332,55 @@ export const ProjectModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Sub-tabs */}
-        <div className="px-5 pt-2.5 border-b border-border-subtle flex gap-4 text-xs">
-          {(
-            [
-              ["basic", "基本信息与 NAS"],
-              ["scan", "扫描与入库策略"],
-              ["filter", "过滤与大文件防爆盘"],
-              ["lint", "切图规范体检"],
-              ["ai", "AI 审核规范"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`pb-2.5 border-b-2 font-medium transition cursor-pointer ${
-                tab === id
-                  ? "border-indigo-500 text-indigo-400"
-                  : "border-transparent text-text-muted hover:text-text-primary"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {/* Fixed-height body: Left vertical sidebar navigation + Right scrollable form pane */}
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          <nav className="w-48 shrink-0 border-r border-border-subtle bg-bg-base/35 p-2.5 overflow-y-auto space-y-1">
+            {(
+              [
+                ["basic", "基本信息与 NAS", HardDrive],
+                ["scan", "扫描与入库策略", RefreshCw],
+                ["filter", "过滤与防爆盘", Filter],
+                ["lint", "切图规范体检", ShieldCheck],
+                ["ai", "AI 审核规范", Bot],
+                ["sync", "引擎交付映射", FolderSync],
+                ["webhook", "群通知 Webhook", Bell],
+              ] as const
+            ).map(([id, label, Icon]) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-left transition cursor-pointer border ${
+                    active
+                      ? "bg-indigo-600/18 text-indigo-300 border-indigo-500/35 shadow-xs"
+                      : "border-transparent text-text-secondary hover:text-text-primary hover:bg-bg-hover/70"
+                  }`}
+                >
+                  <Icon
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      active ? "text-indigo-400" : "text-text-muted"
+                    }`}
+                  />
+                  <span className="truncate flex-1">{label}</span>
+                  {id === "sync" && syncMappings.length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-300 font-mono text-[10px]">
+                      {syncMappings.length}
+                    </span>
+                  )}
+                  {id === "webhook" && webhookCfg.enabled && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+          <div
+            ref={contentScrollRef}
+            className="flex-1 min-w-0 overflow-y-auto p-5 space-y-4 text-xs"
+          >
           {tab === "basic" && (
             <>
               <div>
@@ -735,18 +841,322 @@ export const ProjectModal: React.FC = () => {
               </div>
             </div>
           )}
+
+          {tab === "sync" && (
+            <div className="space-y-4">
+              <div className="p-3 rounded-xl bg-emerald-500/8 border border-emerald-500/25 text-[11px] text-text-secondary leading-relaxed">
+                配置本地 Unity / Unreal / Cocos 工程根目录与目录映射规则后，可在差异工作台一键同步已放行资产，并支持无损更新已有 Unity <code className="font-mono">.meta</code> 九宫格边框。
+              </div>
+
+              <div>
+                <label className="block text-text-secondary font-medium mb-1">
+                  目标引擎工程根目录
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={targetProjectRoot}
+                    onChange={(e) => setTargetProjectRoot(e.target.value)}
+                    placeholder="例如：D:\Work\MyUnityProject"
+                    className="flex-1 bg-bg-base border border-border-subtle rounded-lg px-3 py-2 font-mono text-text-primary focus:outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const d = await pickDirectory("选择目标引擎工程根目录");
+                      if (d) setTargetProjectRoot(d);
+                    }}
+                    className="px-3 py-2 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-primary inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <FolderSearch className="w-3.5 h-3.5" />
+                    浏览
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-text-secondary font-medium">
+                    NAS → 引擎目录前缀映射规则（最长前缀优先；NAS 前缀留空表示兜底映射）
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSyncMappings((prev) => [
+                        ...prev,
+                        { source_prefix: "", target_dir: "Assets/Art", enabled: true },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/35 text-indigo-300 text-[11px] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    新增规则
+                  </button>
+                </div>
+
+                {syncMappings.length === 0 ? (
+                  <div className="p-3 rounded-lg bg-bg-base/50 border border-border-subtle text-text-muted text-[11px]">
+                    暂无映射规则（默认保持 NAS 相对路径原样落盘到目标工程根目录）。
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {syncMappings.map((m, idx) => (
+                      <div key={idx} className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={m.enabled}
+                          onChange={(e) =>
+                            setSyncMappings((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, enabled: e.target.checked } : row,
+                              ),
+                            )
+                          }
+                          title="启用/停用该映射"
+                          className="accent-indigo-500"
+                        />
+                        <input
+                          value={m.source_prefix}
+                          onChange={(e) =>
+                            setSyncMappings((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, source_prefix: e.target.value } : row,
+                              ),
+                            )
+                          }
+                          placeholder="NAS 前缀，如 UI/Icon（空=兜底）"
+                          className="flex-1 bg-bg-base border border-border-subtle rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                        <span className="text-text-muted">→</span>
+                        <input
+                          value={m.target_dir}
+                          onChange={(e) =>
+                            setSyncMappings((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, target_dir: e.target.value } : row,
+                              ),
+                            )
+                          }
+                          placeholder="目标相对路径，如 Assets/Art/UI/Icon"
+                          className="flex-1 bg-bg-base border border-border-subtle rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSyncMappings((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1.5 rounded hover:bg-rose-500/15 text-text-muted hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-bg-base/60 border border-border-subtle space-y-2">
+                <div className="font-medium text-text-secondary">默认导出/同步预处理选项</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      ["trim_transparent", "导出 PNG 自动裁透明留白"],
+                      ["pad_align_4", "导出 PNG 自动居中补齐 4× 尺寸"],
+                      ["write_unity_meta_border", "无损回写已有 Unity .meta 九宫格"],
+                      ["backup_before_overwrite", "覆盖目标文件前自动备份"],
+                    ] as [keyof ExportProcessOptions, string][]
+                  ).map(([k, lbl]) => (
+                    <label key={k} className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={defaultExportOpts[k]}
+                        onChange={(e) =>
+                          setDefaultExportOpts((prev) => ({
+                            ...prev,
+                            [k]: e.target.checked,
+                          }))
+                        }
+                        className="accent-emerald-500"
+                      />
+                      <span className="text-text-primary">{lbl}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === "webhook" && (
+            <div className="space-y-4">
+              <div className="p-3 rounded-xl bg-sky-500/8 border border-sky-500/25 text-[11px] text-text-secondary leading-relaxed">
+                默认严格关闭（零隐式外发网络请求）。按需开启后，支持将后台 NAS 巡检发现的新变更、自动入库摘要或差异工作台漏斗推送到飞书 / 企业微信 / 钉钉群机器人。
+              </div>
+
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={webhookCfg.enabled}
+                  onChange={(e) =>
+                    setWebhookCfg((prev) => ({ ...prev, enabled: e.target.checked }))
+                  }
+                  className="accent-indigo-500"
+                />
+                <span className="font-medium text-text-primary inline-flex items-center gap-1.5">
+                  <Bell className="w-3.5 h-3.5 text-sky-400" />
+                  启用本项目群通知 Webhook
+                </span>
+              </label>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-text-secondary font-medium mb-1">
+                    群机器人平台
+                  </label>
+                  <select
+                    value={webhookCfg.provider}
+                    onChange={(e) =>
+                      setWebhookCfg((prev) => ({ ...prev, provider: e.target.value }))
+                    }
+                    className="w-full bg-bg-base border border-border-subtle rounded-lg px-2.5 py-2"
+                  >
+                    <option value="feishu">飞书 / Lark 群机器人</option>
+                    <option value="wecom">企业微信群机器人</option>
+                    <option value="dingtalk">钉钉群机器人</option>
+                    <option value="generic">通用 JSON Webhook</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-text-secondary font-medium mb-1">
+                    Webhook URL（仅存于本机数据库，导出规范包时自动脱敏）
+                  </label>
+                  <input
+                    value={webhookCfg.url}
+                    onChange={(e) =>
+                      setWebhookCfg((prev) => ({ ...prev, url: e.target.value }))
+                    }
+                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                    className="w-full bg-bg-base border border-border-subtle rounded-lg px-3 py-2 font-mono text-[11px] text-text-primary focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-bg-base/60 border border-border-subtle space-y-2">
+                <div className="font-medium text-text-secondary">自动推送触发时机</div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={webhookCfg.notify_on_nas_change}
+                    onChange={(e) =>
+                      setWebhookCfg((prev) => ({
+                        ...prev,
+                        notify_on_nas_change: e.target.checked,
+                      }))
+                    }
+                    className="accent-indigo-500"
+                  />
+                  <span className="text-text-primary">后台静默巡检发现 NAS 新增/修改资源时通知</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={webhookCfg.notify_on_auto_ingest}
+                    onChange={(e) =>
+                      setWebhookCfg((prev) => ({
+                        ...prev,
+                        notify_on_auto_ingest: e.target.checked,
+                      }))
+                    }
+                    className="accent-indigo-500"
+                  />
+                  <span className="text-text-primary">定时自动入库生成新快照后通知</span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  disabled={testingWebhook || !webhookCfg.url.trim()}
+                  onClick={async () => {
+                    setTestingWebhook(true);
+                    try {
+                      const res = await api.testProjectWebhook(
+                        name.trim() || editingProject?.name || "未命名项目",
+                        webhookCfg,
+                      );
+                      showToast("success", `测试消息已发送（${res}）`);
+                    } catch (e) {
+                      showToast("error", `测试发送失败: ${String(e)}`);
+                    } finally {
+                      setTestingWebhook(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 disabled:opacity-45 border border-sky-500/40 text-sky-300 text-xs font-medium cursor-pointer"
+                >
+                  {testingWebhook ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  发送测试消息
+                </button>
+              </div>
+            </div>
+          )}
+          </div>
         </div>
 
-        <div className="px-5 py-3 border-t border-border-subtle bg-bg-elevated/40 flex items-center justify-between">
-          <div>
-            {projectModalMode === "edit" && (
-              <button
-                onClick={handleDelete}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 text-xs cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                删除项目
-              </button>
+        <div className="shrink-0 px-5 py-3 border-t border-border-subtle bg-bg-elevated/40 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            {projectModalMode === "edit" && editingProject && (
+              <>
+                <button
+                  onClick={handleDelete}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 text-xs cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  删除项目
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const out = await pickSaveProfilePath(
+                      `${editingProject.name}.artvault-profile.json`,
+                    );
+                    if (!out) return;
+                    try {
+                      const savedPath = await api.exportProjectProfile(editingProject.id, out);
+                      showToast("success", `已导出团队规范包（已脱敏）：${savedPath}`);
+                    } catch (e) {
+                      showToast("error", `导出规范包失败: ${String(e)}`);
+                    }
+                  }}
+                  title="导出可共享给团队成员的规范包（含体检/过滤/AI规范/映射规则，自动剔除本机路径与 Webhook 密钥）"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-bg-base hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary text-xs cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出规范包
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const file = await pickOpenProfilePath();
+                    if (!file) return;
+                    try {
+                      await api.importProjectProfile(editingProject.id, file);
+                      setProjectModalMode(null);
+                      await bootstrap();
+                      await refreshActiveProject();
+                      showToast("success", "已导入团队规范包（保留本机 NAS/工程路径与 Webhook）");
+                    } catch (e) {
+                      showToast("error", `导入规范包失败: ${String(e)}`);
+                    }
+                  }}
+                  title="导入团队 .artvault-profile.json 规范包覆盖本项目规则"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-bg-base hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary text-xs cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  导入规范包
+                </button>
+              </>
             )}
           </div>
           <div className="flex items-center gap-2">

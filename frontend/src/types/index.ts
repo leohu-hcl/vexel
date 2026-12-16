@@ -5,7 +5,7 @@ export type StorageState = "stored" | "metadata_only";
 export type AssetKind = "image" | "psd" | "generic" | "spine" | "sequence" | "audio" | "font";
 export type LintSeverity = "error" | "warning" | "info";
 export type ChangeType = "added" | "modified" | "deleted" | "renamed";
-export type ReviewStatus = "pending" | "approved" | "synced" | "ignored";
+export type ReviewStatus = "pending" | "approved" | "rejected" | "synced" | "ignored";
 export type AgentToolKind = "omp" | "codex" | "claude" | "pi" | "agy";
 export type AgentApplyMode = "suggest_only" | "auto_approve_safe" | "auto_apply_all";
 export type AgentVerdict = "approve" | "needs_review" | "ignore";
@@ -158,6 +158,76 @@ export interface LintRulesConfig {
   transparent_margin_threshold_pct: number;
 }
 
+export interface SyncPathMapping {
+  source_prefix: string;
+  target_dir: string;
+  enabled: boolean;
+}
+
+export interface ExportProcessOptions {
+  trim_transparent: boolean;
+  pad_align_4: boolean;
+  write_unity_meta_border: boolean;
+  backup_before_overwrite: boolean;
+}
+
+export interface WebhookConfig {
+  enabled: boolean;
+  provider: "feishu" | "wecom" | "dingtalk" | "generic" | string;
+  url: string;
+  notify_on_nas_change: boolean;
+  notify_on_auto_ingest: boolean;
+}
+
+export interface ProjectOverviewItem {
+  project_id: string;
+  project_name: string;
+  source_path: string;
+  scan_trigger_mode: ScanTriggerMode;
+  revision_count: number;
+  baseline_seq: number | null;
+  latest_seq: number | null;
+  latest_created_at: number | null;
+  latest_total_files: number;
+  latest_total_bytes: number;
+  latest_lint_warnings: number;
+  review_progress: ReviewProgress;
+  webhook_enabled: boolean;
+  has_sync_target: boolean;
+}
+
+export interface PollAllSummary {
+  checked: number;
+  changed_projects: number;
+  total_changes: number;
+  failed: number;
+  message: string;
+}
+
+export interface SyncPreviewItem {
+  rel_path: string;
+  target_rel_path: string;
+  target_abs_path: string;
+  will_overwrite: boolean;
+  already_identical?: boolean;
+  meta_border_needs_update?: boolean;
+  has_unity_meta: boolean;
+  nine_slice_border?: [number, number, number, number];
+  skipped_reason?: string;
+}
+
+export interface SyncResult {
+  dry_run: boolean;
+  target_project_root: string;
+  backup_dir?: string;
+  synced: ExportedFile[];
+  meta_updated: string[];
+  skipped_identical?: string[];
+  skipped_metadata_only: string[];
+  missing: string[];
+  previews: SyncPreviewItem[];
+}
+
 export interface ProjectConfig {
   scan_trigger_mode: ScanTriggerMode;
   poll_interval_minutes: number;
@@ -172,6 +242,10 @@ export interface ProjectConfig {
   lint_rules: LintRulesConfig;
   ai_custom_prompt?: string;
   ai_shared_asset_globs?: string[];
+  target_project_root?: string;
+  sync_mappings?: SyncPathMapping[];
+  default_export_options?: ExportProcessOptions;
+  webhook?: WebhookConfig;
 }
 
 export interface GlobalConfig {
@@ -200,8 +274,39 @@ export interface ReviewProgress {
   total: number;
   pending: number;
   approved: number;
+  rejected?: number;
   synced: number;
   ignored: number;
+}
+
+export interface AssetAnnotation {
+  id: number;
+  project_id: string;
+  rel_path: string;
+  content_fingerprint: string;
+  seq_no: number;
+  kind: "pin" | "rect" | string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  comment: string;
+  resolved: boolean;
+  author: string;
+  created_at: number;
+}
+
+export interface CreateAnnotationRequest {
+  project_id: string;
+  rel_path: string;
+  content_fingerprint: string;
+  kind: "pin" | "rect";
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  comment: string;
+  author?: string;
 }
 
 export interface RevisionStats {
@@ -245,6 +350,8 @@ export interface ImageMeta {
   format: string;
   transparent_margin_pct: number | null;
   has_preview?: boolean;
+  dhash?: string | null;
+  dominant_colors?: string[];
 }
 
 export interface PsdMeta {
@@ -269,6 +376,12 @@ export interface AudioMeta {
 export interface SpineMeta {
   role: string;
   atlas_pages: string[];
+  region_count?: number;
+  spine_version?: string | null;
+  bone_count?: number;
+  slot_count?: number;
+  skin_names?: string[];
+  animation_names?: string[];
 }
 
 export interface AssetMeta {
@@ -302,6 +415,12 @@ export interface RevisionEntry {
   consumer_note?: string;
   last_consumer_note?: string | null;
   agent_review?: AgentReviewRecord | null;
+  tags?: string[];
+}
+
+export interface ProjectTagCount {
+  tag: string;
+  count: number;
 }
 
 export interface AssetHistoryPoint {
@@ -349,6 +468,7 @@ export interface DiffItem {
   updated_by?: string;
   updated_at?: number;
   agent_review?: AgentReviewRecord;
+  annotations?: AssetAnnotation[];
 }
 
 export interface DiffStats {
@@ -531,4 +651,72 @@ export interface VaultVerifyReport {
   size_mismatches: string[];
   hash_mismatches: string[];
   ok: boolean;
+}
+
+export interface DuplicateAssetItem {
+  rel_path: string;
+  sha256: string;
+  size: number;
+  width?: number;
+  height?: number;
+  thumb_key?: string;
+}
+
+export interface ExactDuplicateGroup {
+  sha256: string;
+  file_size: number;
+  wasted_bytes: number;
+  items: DuplicateAssetItem[];
+}
+
+export interface SimilarAssetGroup {
+  anchor_dhash: string;
+  max_distance: number;
+  similarity_pct: number;
+  items: DuplicateAssetItem[];
+}
+
+export interface DirectoryBudgetItem {
+  dir_path: string;
+  file_count: number;
+  image_count: number;
+  disk_bytes: number;
+  delta_disk_bytes: number;
+  vram_rgba32_bytes: number;
+  vram_astc_4x4_bytes: number;
+  vram_astc_6x6_bytes: number;
+}
+
+export interface RevisionTrendPoint {
+  seq_no: number;
+  created_at: number;
+  total_files: number;
+  total_bytes: number;
+  note: string;
+}
+
+export interface GovernanceReport {
+  project_id: string;
+  revision_seq: number;
+  compare_seq?: number;
+  total_files: number;
+  total_images: number;
+  indexed_visual_images: number;
+  unindexed_visual_images: number;
+  total_disk_bytes: number;
+  total_vram_rgba32_bytes: number;
+  total_vram_astc_4x4_bytes: number;
+  total_vram_astc_6x6_bytes: number;
+  exact_duplicate_groups: ExactDuplicateGroup[];
+  exact_duplicate_wasted_bytes: number;
+  similar_groups: SimilarAssetGroup[];
+  directory_budgets: DirectoryBudgetItem[];
+  revision_trend: RevisionTrendPoint[];
+}
+
+export interface VisualFeatureBackfillResult {
+  total_candidates: number;
+  updated: number;
+  skipped: number;
+  failed: number;
 }

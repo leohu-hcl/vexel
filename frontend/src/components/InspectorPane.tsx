@@ -15,6 +15,7 @@ import {
   Info,
   Layers,
   Loader2,
+  Rocket,
   RotateCcw,
   Save,
   Settings2,
@@ -27,6 +28,7 @@ import { api, formatBytes, formatDateTime, pickDirectory } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
 import type { DiffItem, ReviewStatus } from "../types";
 import { formatUnityNineSliceTag, mergeNineSliceIntoNote } from "./NineSliceTools";
+import { resolveTargetRelPath } from "./SyncProjectModal";
 import { VisualDiffCanvas } from "./VisualDiffCanvas";
 
 export const InspectorPane: React.FC = () => {
@@ -44,6 +46,7 @@ export const InspectorPane: React.FC = () => {
     runAgentReviewSingle,
     clearAgentFeedback,
     setSettingsModalOpen,
+    openSyncModal,
     showToast,
   } = useVaultStore();
 
@@ -240,17 +243,46 @@ export const InspectorPane: React.FC = () => {
                 原路径: <span className="line-through opacity-75">{item.old_path}</span>
               </div>
             )}
+            {(activeProject.config.target_project_root ||
+              (activeProject.config.sync_mappings?.length ?? 0) > 0) &&
+              item.change_type !== "deleted" && (
+                <div
+                  className="text-[10.5px] font-mono text-emerald-300/90 mt-0.5 truncate"
+                  title={`目标工程落盘路径预览（基于引擎交付映射）`}
+                >
+                  目标工程: →{" "}
+                  {resolveTargetRelPath(item.rel_path, activeProject.config.sync_mappings)}
+                </div>
+              )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             {item.change_type !== "deleted" && item.new_storage_state !== "metadata_only" && (
-              <button
-                onClick={() => handleExportSingle("new")}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[11px] text-text-primary cursor-pointer"
-              >
-                <Download className="w-3 h-3" />
-                导出新版
-              </button>
+              <>
+                <button
+                  onClick={() =>
+                    openSyncModal({
+                      title: `单文件 ${item.rel_path.split("/").pop() || item.rel_path}`,
+                      fromSelector: diffResult.from_revision?.id ?? null,
+                      toSelector: diffResult.to_revision.id,
+                      relPaths: [item.rel_path],
+                      statusFilter: null,
+                    })
+                  }
+                  title="按项目引擎映射规则将此文件直接同步到目标 Unity 工程"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer"
+                >
+                  <Rocket className="w-3 h-3" />
+                  同步到引擎
+                </button>
+                <button
+                  onClick={() => handleExportSingle("new")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[11px] text-text-primary cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  导出新版
+                </button>
+              </>
             )}
             {diffResult.from_revision &&
               item.old_sha256 &&
@@ -313,6 +345,20 @@ export const InspectorPane: React.FC = () => {
             )
           )}
 
+          {item.new_meta?.spine && (
+            <span className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/35 text-violet-300 font-medium">
+              Spine ({item.new_meta.spine.role})
+              {item.new_meta.spine.spine_version ? ` v${item.new_meta.spine.spine_version}` : ""}
+              {item.new_meta.spine.bone_count ? ` · ${item.new_meta.spine.bone_count} 骨骼` : ""}
+              {item.new_meta.spine.animation_names?.length
+                ? ` · ${item.new_meta.spine.animation_names.length} 动画`
+                : ""}
+              {item.new_meta.spine.region_count
+                ? ` · ${item.new_meta.spine.region_count} 区域`
+                : ""}
+            </span>
+          )}
+
           {item.new_sha256 && (
             <span className="ml-auto font-mono text-[10px] text-text-muted">
               #{item.new_sha256.slice(0, 10)}
@@ -323,6 +369,7 @@ export const InspectorPane: React.FC = () => {
 
       {/* Visual Diff Viewport */}
       <VisualDiffCanvas
+        projectId={activeProject.id}
         item={item}
         defaultBg={globalConfig?.default_canvas_bg}
         onPullMetadataBlob={handlePullMetadataBlob}
@@ -348,6 +395,7 @@ export const InspectorPane: React.FC = () => {
           updateItemReview(item, { human_note: merged });
           showToast("success", `已写入九宫格参数至审核备注：${formatUnityNineSliceTag(guides)}`);
         }}
+        onRejectItem={() => handleStatusChange("rejected")}
         onToast={showToast}
       />
 
@@ -402,6 +450,7 @@ export const InspectorPane: React.FC = () => {
             [
               ["pending", "待审", "bg-zinc-600 text-white"],
               ["approved", "放行 (A)", "bg-sky-600 text-white"],
+              ["rejected", "打回 (R)", "bg-rose-600 text-white"],
               ["synced", "已同步 (S)", "bg-emerald-600 text-white"],
               ["ignored", "忽略 (I)", "bg-zinc-700 text-zinc-100"],
             ] as const
@@ -704,6 +753,12 @@ export const InspectorPane: React.FC = () => {
                 "放行给 Agent (A)",
                 <CheckCircle2 key="a" className="w-3.5 h-3.5" />,
                 "bg-sky-600 text-white shadow-sm shadow-sky-600/30",
+              ],
+              [
+                "rejected",
+                "打回返修 (R)",
+                <RotateCcw key="r" className="w-3.5 h-3.5" />,
+                "bg-rose-600 text-white shadow-sm shadow-rose-600/30",
               ],
               [
                 "synced",
