@@ -1,0 +1,38 @@
+{
+  "id": "com.vexel.example.git-bridge",
+  "name": "Git 仓库版本桥接（示例 Tier 2 Sidecar .vpkg）",
+  "version": "1.0.0",
+  "apiVersion": "1.0",
+  "tier": "external_bridge",
+  "author": "Vexel Ecosystem Examples",
+  "description": "通过独立 JSON-RPC 2.0 进程外 Sidecar 接入本机 Git 仓库，按提交历史生成跨版本 Diff 并直接调用 Vexel 原生 4 模式视觉 Diff 舞台（零 Base64 传输）。",
+  "frontend": {
+    "entry": "frontend/index.mjs"
+  },
+  "backend": {
+    "protocol": "jsonrpc-stdio",
+    "entry": {
+      "windows-x86_64": "backend/git-sidecar.mjs",
+      "macos-aarch64": "backend/git-sidecar.mjs",
+      "linux-x86_64": "backend/git-sidecar.mjs",
+      "any": "backend/git-sidecar.mjs"
+    },
+    "idleTimeoutSec": 180,
+    "provides": ["sourceProvider", "versionProvider"]
+  },
+  "activationEvents": ["onStartup"],
+  "capabilities": [
+    "assets:read",
+    "fs:workspace-read",
+    "process:sidecar",
+    "ui:toast"
+  ],
+  "contributes": {
+    "activityRail": [
+      { "id": "ext-git-bridge", "title": "Git 桥接 (Sidecar)", "order": 65 }
+    ],
+    "commands": [
+      { "id": "ext.git-bridge.open", "title": "打开外部插件：Git 仓库版本桥接 (Tier 2 Sidecar)" }
+    ]
+  }
+}

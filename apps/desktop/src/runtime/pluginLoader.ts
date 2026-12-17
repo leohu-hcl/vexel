@@ -33,6 +33,9 @@ interface PluginManagerState {
   deactivatePlugin: (pluginId: string) => Promise<void>;
   togglePlugin: (pluginId: string, enabled: boolean) => Promise<void>;
   installVpkg: (vpkgPath: string, approved: Capability[]) => Promise<InstalledPluginRecord>;
+  installVpkgFromUrl: (sourceUrl: string, approved: Capability[]) => Promise<InstalledPluginRecord>;
+  installDevPlugin: (dirPath: string, approved: Capability[]) => Promise<InstalledPluginRecord>;
+  reloadPlugin: (pluginId: string) => Promise<void>;
   uninstallPlugin: (pluginId: string) => Promise<void>;
 }
 
@@ -269,6 +272,7 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
 
   installVpkg: async (vpkgPath, approved) => {
     const rec = await hostApi.installVpkg(vpkgPath, approved);
+    await get().deactivatePlugin(rec.manifest.id);
     set((s) => ({
       records: [...s.records.filter((r) => r.manifest.id !== rec.manifest.id), rec],
       statuses: { ...s.statuses, [rec.manifest.id]: "inactive" },
@@ -276,6 +280,37 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
     await get().activatePlugin(rec.manifest.id);
     toastSink("success", `已热安装并启用外部插件：${rec.manifest.name}`);
     return rec;
+  },
+
+  installVpkgFromUrl: async (sourceUrl, approved) => {
+    const rec = await hostApi.installVpkgFromUrl(sourceUrl, approved);
+    await get().deactivatePlugin(rec.manifest.id);
+    set((s) => ({
+      records: [...s.records.filter((r) => r.manifest.id !== rec.manifest.id), rec],
+      statuses: { ...s.statuses, [rec.manifest.id]: "inactive" },
+    }));
+    await get().activatePlugin(rec.manifest.id);
+    toastSink("success", `已从市场索引安装并启用插件：${rec.manifest.name}`);
+    return rec;
+  },
+
+  installDevPlugin: async (dirPath, approved) => {
+    const rec = await hostApi.installDevPlugin(dirPath, approved);
+    await get().deactivatePlugin(rec.manifest.id);
+    set((s) => ({
+      records: [...s.records.filter((r) => r.manifest.id !== rec.manifest.id), rec],
+      statuses: { ...s.statuses, [rec.manifest.id]: "inactive" },
+    }));
+    await get().activatePlugin(rec.manifest.id);
+    toastSink("success", `已挂载本地开发目录并热激活：${rec.manifest.name}`);
+    return rec;
+  },
+
+  reloadPlugin: async (pluginId) => {
+    await hostApi.stopSidecar(pluginId);
+    await get().deactivatePlugin(pluginId);
+    await get().activatePlugin(pluginId);
+    toastSink("success", `已热重载外部插件：${pluginId}`);
   },
 
   uninstallPlugin: async (pluginId) => {

@@ -28,6 +28,8 @@ struct PersistedPluginState {
     enabled: bool,
     approved_capabilities: Vec<Capability>,
     installed_ms: i64,
+    #[serde(default)]
+    dev_dir: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -220,7 +222,111 @@ impl PluginRegistry {
                 .map_err(|_| KernelError::Internal("records lock poisoned".into()))?
                 .insert(manifest.id, record);
         }
+
+        // Also restore any persisted local dev-directory plugins
+        let dev_entries: Vec<(String, PersistedPluginState)> = self
+            .persisted
+            .read()
+            .map_err(|_| KernelError::Internal("persisted lock poisoned".into()))?
+            .plugins
+            .iter()
+            .filter(|(_, s)| s.dev_dir.is_some())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (_id, saved) in dev_entries {
+            let Some(dev_path) = saved.dev_dir.as_deref() else {
+                continue;
+            };
+            let dir = PathBuf::from(dev_path);
+            let Ok(manifest) = Self::inspect_dev_dir(&dir) else {
+                continue;
+            };
+            let _ = self.gatekeeper.register_plugin(
+                &manifest,
+                saved.enabled,
+                &saved.approved_capabilities,
+            );
+            let record = InstalledPluginRecord {
+                manifest: manifest.clone(),
+                enabled: saved.enabled,
+                approved_capabilities: saved.approved_capabilities,
+                install_dir: Some(dir.to_string_lossy().to_string()),
+                installed_ms: saved.installed_ms,
+            };
+            self.records
+                .write()
+                .map_err(|_| KernelError::Internal("records lock poisoned".into()))?
+                .insert(manifest.id, record);
+        }
         Ok(())
+    }
+
+    pub fn get_plugin(&self, plugin_id: &str) -> KernelResult<InstalledPluginRecord> {
+        let map = self
+            .records
+            .read()
+            .map_err(|_| KernelError::Internal("records lock poisoned".into()))?;
+        map.get(plugin_id)
+            .cloned()
+            .ok_or_else(|| KernelError::PluginInactive(plugin_id.to_string()))
+    }
+
+    /// Inspects an unpacked local plugin directory containing `manifest.json` for dev hot-reload.
+    pub fn inspect_dev_dir(dir_path: impl AsRef<Path>) -> KernelResult<PluginManifest> {
+        let dir = dir_path.as_ref();
+        let manifest_path = dir.join("manifest.json");
+        let raw = fs::read_to_string(&manifest_path).map_err(|_| {
+            KernelError::InvalidArgument(format!(
+                "目录缺少 manifest.json: {}",
+                manifest_path.display()
+            ))
+        })?;
+        let manifest: PluginManifest = serde_json::from_str(&raw)
+            .map_err(|e| KernelError::InvalidArgument(format!("invalid manifest.json: {e}")))?;
+        validate_plugin_id(&manifest.id)?;
+        if manifest.tier == PluginTier::BuiltIn {
+            return Err(KernelError::InvalidArgument(
+                "dev plugin directory cannot declare tier='built_in'".into(),
+            ));
+        }
+        if manifest.api_version != CURRENT_PLUGIN_API_VERSION {
+            return Err(KernelError::IncompatibleApiVersion {
+                found: manifest.api_version,
+                expected: CURRENT_PLUGIN_API_VERSION.to_string(),
+            });
+        }
+        if let Some(fe) = &manifest.frontend {
+            sanitize_rel_subpath(&fe.entry)?;
+            if let Some(style) = &fe.style {
+                sanitize_rel_subpath(style)?;
+            }
+        }
+        Ok(manifest)
+    }
+
+    /// Links a local plugin directory directly into the registry for rapid hot-reload development.
+    pub fn install_dev_dir(
+        &self,
+        dir_path: impl AsRef<Path>,
+        approved_capabilities: Vec<Capability>,
+    ) -> KernelResult<InstalledPluginRecord> {
+        let canon = fs::canonicalize(dir_path.as_ref())?;
+        let manifest = Self::inspect_dev_dir(&canon)?;
+        self.gatekeeper
+            .register_plugin(&manifest, true, &approved_capabilities)?;
+        let record = InstalledPluginRecord {
+            manifest: manifest.clone(),
+            enabled: true,
+            approved_capabilities,
+            install_dir: Some(canon.to_string_lossy().to_string()),
+            installed_ms: Utc::now().timestamp_millis(),
+        };
+        self.records
+            .write()
+            .map_err(|_| KernelError::Internal("records lock poisoned".into()))?
+            .insert(manifest.id, record.clone());
+        self.save_plugin_state(&record)?;
+        Ok(record)
     }
 
     pub fn list_plugins(&self) -> KernelResult<Vec<InstalledPluginRecord>> {
@@ -381,9 +487,15 @@ impl PluginRegistry {
 
         self.gatekeeper.unregister_plugin(plugin_id)?;
         if let Some(dir) = rec.install_dir {
-            let p = PathBuf::from(dir);
-            if p.exists() {
-                fs::remove_dir_all(p)?;
+            let p = PathBuf::from(&dir);
+            // Safety guardrail: only delete extracted folders inside our managed plugins_dir,
+            // never delete a user's external dev-mode source directory!
+            if let (Ok(managed_root), Ok(target_canon)) =
+                (fs::canonicalize(&self.plugins_dir), fs::canonicalize(&p))
+            {
+                if target_canon.starts_with(&managed_root) && target_canon != managed_root {
+                    let _ = fs::remove_dir_all(&target_canon);
+                }
             }
         }
 
@@ -436,12 +548,22 @@ impl PluginRegistry {
             .persisted
             .write()
             .map_err(|_| KernelError::Internal("persisted lock poisoned".into()))?;
+        let dev_dir = rec.install_dir.as_ref().and_then(|d| {
+            let managed = fs::canonicalize(&self.plugins_dir).ok()?;
+            let cand = fs::canonicalize(d).ok()?;
+            if cand.starts_with(&managed) {
+                None
+            } else {
+                Some(d.clone())
+            }
+        });
         persisted.plugins.insert(
             rec.manifest.id.clone(),
             PersistedPluginState {
                 enabled: rec.enabled,
                 approved_capabilities: rec.approved_capabilities.clone(),
                 installed_ms: rec.installed_ms,
+                dev_dir,
             },
         );
         let json = serde_json::to_string_pretty(&*persisted)

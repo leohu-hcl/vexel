@@ -6,6 +6,7 @@ members = [
     "src-tauri",
     "crates/vexel-kernel",
     "crates/vexel-primitives",
+    "crates/vexel-rpc-bridge",
     "crates/vexel-plugin-media",
     "crates/vexel-plugin-local",
     "crates/vexel-plugin-ocr",
@@ -49,6 +50,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 artvault-core = { path = "crates/artvault-core" }
 vexel-kernel = { path = "crates/vexel-kernel" }
 vexel-primitives = { path = "crates/vexel-primitives" }
+vexel-rpc-bridge = { path = "crates/vexel-rpc-bridge" }
 vexel-plugin-media = { path = "crates/vexel-plugin-media" }
 vexel-plugin-local = { path = "crates/vexel-plugin-local" }
 vexel-plugin-ocr = { path = "crates/vexel-plugin-ocr" }

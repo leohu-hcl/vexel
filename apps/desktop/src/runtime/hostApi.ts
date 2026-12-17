@@ -18,6 +18,37 @@ export interface InstalledPluginRecord {
   installedMs: number;
 }
 
+export interface SidecarRuntimeStatus {
+  pluginId: string;
+  protocol: string;
+  running: boolean;
+  pid?: number | null;
+  idleSecs: number;
+  idleTimeoutSec: number;
+  totalCalls: number;
+  recentCrashes: number;
+  lastError?: string | null;
+}
+
+export interface MarketplacePluginItem {
+  id: string;
+  name: string;
+  version: string;
+  tier: string;
+  author: string;
+  description: string;
+  capabilities: Capability[];
+  downloadUrl: string;
+  sha256?: string | null;
+  tags: string[];
+}
+
+export interface MarketplaceIndex {
+  name: string;
+  updatedAt: string;
+  plugins: MarketplacePluginItem[];
+}
+
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -49,6 +80,15 @@ export function buildAssetStreamUrl(
     .join("/");
   if (ref.locator.kind === "cas" && ref.locator.sha256 && !ref.locator.sha256.startsWith("meta:")) {
     return `${PROTOCOL_BASE}/asset/${kind}/__cas/${encodeURIComponent(ref.locator.sha256)}/${clean}`;
+  }
+  if (ref.locator.kind === "virtual" && ref.locator.pluginId && ref.locator.uri) {
+    const cleanUri = ref.locator.uri
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter(Boolean)
+      .map((s) => encodeURIComponent(s))
+      .join("/");
+    return `${PROTOCOL_BASE}/asset/${kind}/__ext/${encodeURIComponent(ref.locator.pluginId)}/${cleanUri}`;
   }
   return `${PROTOCOL_BASE}/asset/${kind}/${encodeURIComponent(ref.workspaceId)}/${clean}`;
 }
@@ -388,6 +428,67 @@ export const hostApi = {
       return;
     }
     mockPlugins = mockPlugins.filter((p) => p.manifest.id !== pluginId);
+  },
+
+  async inspectDevPlugin(dirPath: string): Promise<PluginManifest> {
+    if (isTauriEnv()) {
+      return invoke<PluginManifest>("host_inspect_dev_plugin", { dirPath });
+    }
+    throw new Error("本地开发目录插件热重载需在 Tauri 桌面端中运行");
+  },
+
+  async installDevPlugin(
+    dirPath: string,
+    approvedCapabilities: Capability[],
+  ): Promise<InstalledPluginRecord> {
+    if (isTauriEnv()) {
+      return invoke<InstalledPluginRecord>("host_install_dev_plugin", {
+        dirPath,
+        approvedCapabilities,
+      });
+    }
+    throw new Error("本地开发目录插件热重载需在 Tauri 桌面端中运行");
+  },
+
+  async listSidecars(): Promise<SidecarRuntimeStatus[]> {
+    if (isTauriEnv()) {
+      return invoke<SidecarRuntimeStatus[]>("host_list_sidecars");
+    }
+    return [];
+  },
+
+  async stopSidecar(pluginId: string): Promise<boolean> {
+    if (isTauriEnv()) {
+      return invoke<boolean>("host_stop_sidecar", { pluginId });
+    }
+    return false;
+  },
+
+  async fetchMarketplaceIndex(indexUrl: string): Promise<MarketplaceIndex> {
+    if (isTauriEnv()) {
+      return invoke<MarketplaceIndex>("host_fetch_marketplace_index", { indexUrl });
+    }
+    throw new Error("拉取插件市场索引需在 Tauri 桌面端中运行");
+  },
+
+  async inspectVpkgFromUrl(sourceUrl: string): Promise<PluginManifest> {
+    if (isTauriEnv()) {
+      return invoke<PluginManifest>("host_inspect_vpkg_from_url", { sourceUrl });
+    }
+    throw new Error("检查远端 .vpkg 需在 Tauri 桌面端中运行");
+  },
+
+  async installVpkgFromUrl(
+    sourceUrl: string,
+    approvedCapabilities: Capability[],
+  ): Promise<InstalledPluginRecord> {
+    if (isTauriEnv()) {
+      return invoke<InstalledPluginRecord>("host_install_vpkg_from_url", {
+        sourceUrl,
+        approvedCapabilities,
+      });
+    }
+    throw new Error("安装远端 .vpkg 需在 Tauri 桌面端中运行");
   },
 
   async listWorkspaces(): Promise<WorkspaceConfig[]> {

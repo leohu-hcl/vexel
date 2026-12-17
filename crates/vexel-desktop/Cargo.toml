@@ -40,3 +40,4 @@ vexel-plugin-ocr.workspace = true
 vexel-plugin-review.workspace = true
 vexel-plugin-snapshot.workspace = true
 vexel-primitives.workspace = true
+vexel-rpc-bridge.workspace = true

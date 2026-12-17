@@ -1,8 +1,30 @@
-import { useState } from "react";
-import { Blocks, PackagePlus, ShieldCheck, Trash2, X } from "lucide-react";
-import { Button, PermissionDialog, StatusPill, type PermissionItem } from "@vexel/ui-kit";
+import { useCallback, useEffect, useState } from "react";
+import {
+  Blocks,
+  Cpu,
+  FolderCode,
+  Globe,
+  PackagePlus,
+  RefreshCw,
+  ShieldCheck,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  Button,
+  Input,
+  PermissionDialog,
+  SegmentedControl,
+  StatusPill,
+  type PermissionItem,
+} from "@vexel/ui-kit";
 import type { Capability, PluginManifest } from "@vexel/sdk";
-import { hostApi } from "../runtime/hostApi";
+import {
+  hostApi,
+  type MarketplaceIndex,
+  type SidecarRuntimeStatus,
+} from "../runtime/hostApi";
 import { usePluginManager } from "../runtime/pluginLoader";
 import { useToastStore } from "./toastStore";
 
@@ -18,21 +40,67 @@ const CAP_DESCRIPTIONS: Record<Capability, { desc: string; risk: PermissionItem[
   "ui:toast": { desc: "在工作台右下角弹出非阻断提示通知", risk: "low" },
 };
 
+type PendingInstall =
+  | { mode: "vpkg"; path: string; manifest: PluginManifest }
+  | { mode: "url"; url: string; manifest: PluginManifest }
+  | { mode: "dev"; dirPath: string; manifest: PluginManifest };
+
 export function PluginManagerModal({
   open,
   onClose,
+  droppedVpkgPath,
+  onConsumedDrop,
 }: {
   open: boolean;
   onClose: () => void;
+  droppedVpkgPath?: string | null;
+  onConsumedDrop?: () => void;
 }) {
-  const { records, statuses, errors, togglePlugin, installVpkg, uninstallPlugin } =
-    usePluginManager();
+  const {
+    records,
+    statuses,
+    errors,
+    togglePlugin,
+    installVpkg,
+    installVpkgFromUrl,
+    installDevPlugin,
+    reloadPlugin,
+    uninstallPlugin,
+  } = usePluginManager();
   const pushToast = useToastStore((s) => s.push);
-  const [pendingInstall, setPendingInstall] = useState<{
-    vpkgPath: string;
-    manifest: PluginManifest;
-  } | null>(null);
+
+  const [tab, setTab] = useState<"installed" | "marketplace" | "dev">("installed");
+  const [pendingInstall, setPendingInstall] = useState<PendingInstall | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [sidecars, setSidecars] = useState<SidecarRuntimeStatus[]>([]);
+  const [indexUrl, setIndexUrl] = useState(
+    () => localStorage.getItem("vexel.marketplace.indexUrl") ?? "",
+  );
+  const [marketplace, setMarketplace] = useState<MarketplaceIndex | null>(null);
+  const [loadingMarket, setLoadingMarket] = useState(false);
+
+  const refreshSidecars = useCallback(async () => {
+    try {
+      const list = await hostApi.listSidecars();
+      setSidecars(list);
+    } catch {
+      setSidecars([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    void refreshSidecars();
+  }, [open, refreshSidecars]);
+
+  useEffect(() => {
+    if (!open || !droppedVpkgPath) return;
+    onConsumedDrop?.();
+    void hostApi
+      .inspectVpkg(droppedVpkgPath)
+      .then((manifest) => setPendingInstall({ mode: "vpkg", path: droppedVpkgPath, manifest }))
+      .catch((err) => pushToast("error", `解析拖入的 .vpkg 失败: ${String(err)}`));
+  }, [open, droppedVpkgPath, onConsumedDrop, pushToast]);
 
   if (!open) return null;
 
@@ -41,22 +109,79 @@ export function PluginManagerModal({
       const path = await hostApi.pickVpkgFile();
       if (!path) return;
       const manifest = await hostApi.inspectVpkg(path);
-      setPendingInstall({ vpkgPath: path, manifest });
+      setPendingInstall({ mode: "vpkg", path, manifest });
     } catch (err) {
       pushToast("error", String(err));
     }
   };
 
+  const handlePickDevDir = async () => {
+    try {
+      const dir = await hostApi.pickFolder("选择包含 manifest.json 的插件开发目录");
+      if (!dir) return;
+      const manifest = await hostApi.inspectDevPlugin(dir);
+      setPendingInstall({ mode: "dev", dirPath: dir, manifest });
+    } catch (err) {
+      pushToast("error", String(err));
+    }
+  };
+
+  const handleFetchMarketplace = async (overrideUrl?: string) => {
+    const target = (overrideUrl ?? indexUrl).trim();
+    if (!target) {
+      pushToast("error", "请输入 HTTP/HTTPS 或本地 marketplace-index.json 路径");
+      return;
+    }
+    setLoadingMarket(true);
+    try {
+      localStorage.setItem("vexel.marketplace.indexUrl", target);
+      const data = await hostApi.fetchMarketplaceIndex(target);
+      setMarketplace(data);
+      pushToast("success", `已拉取索引：${data.name}（${data.plugins.length} 个插件）`);
+    } catch (err) {
+      pushToast("error", String(err));
+    } finally {
+      setLoadingMarket(false);
+    }
+  };
+
+  const handlePickLocalIndex = async () => {
+    const files = await hostApi.pickFiles("选择本地 marketplace-index.json", false);
+    if (files[0]) {
+      setIndexUrl(files[0]);
+      void handleFetchMarketplace(files[0]);
+    }
+  };
+
+  const handleInspectMarketItem = async (downloadUrl: string) => {
+    try {
+      const manifest = await hostApi.inspectVpkgFromUrl(downloadUrl);
+      setPendingInstall({ mode: "url", url: downloadUrl, manifest });
+    } catch (err) {
+      pushToast("error", `读取插件包清单失败: ${String(err)}`);
+    }
+  };
+
   const handleApproveInstall = async () => {
     if (!pendingInstall) return;
-    const { vpkgPath, manifest } = pendingInstall;
+    const job = pendingInstall;
     setPendingInstall(null);
     try {
-      await installVpkg(vpkgPath, manifest.capabilities);
+      if (job.mode === "vpkg") {
+        await installVpkg(job.path, job.manifest.capabilities);
+      } else if (job.mode === "url") {
+        await installVpkgFromUrl(job.url, job.manifest.capabilities);
+      } else {
+        await installDevPlugin(job.dirPath, job.manifest.capabilities);
+      }
+      setTab("installed");
+      await refreshSidecars();
     } catch (err) {
       pushToast("error", `安装失败: ${String(err)}`);
     }
   };
+
+  const sidecarByPlugin = new Map(sidecars.map((s) => [s.pluginId, s]));
 
   return (
     <>
@@ -68,29 +193,31 @@ export function PluginManagerModal({
           role="dialog"
           aria-modal="true"
           onPointerDown={(e) => e.stopPropagation()}
-          className="w-full max-w-[740px] max-h-[82vh] flex flex-col rounded-[10px] border border-vx-line-strong bg-vx-rail shadow-[0_24px_64px_rgba(0,0,0,0.62)] overflow-hidden"
+          className="w-full max-w-[820px] max-h-[84vh] flex flex-col rounded-[10px] border border-vx-line-strong bg-vx-rail shadow-[0_24px_64px_rgba(0,0,0,0.62)] overflow-hidden"
         >
+          {/* Header */}
           <div className="px-5 py-3.5 border-b border-vx-line flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <Blocks className="w-4 h-4 text-vx-studio" />
               <div>
                 <h2 className="text-[14px] font-semibold text-vx-ink">
-                  L3 插件管理器 · Plugin Registry
+                  L3 插件管理器 · Plugin Ecosystem
                 </h2>
                 <p className="text-[11px] text-vx-ink-muted">
-                  实时启停官方内置模块与外部 .vpkg 插件，所有系统能力均受 Rust CapabilityGatekeeper 保护
+                  支持拖入 .vpkg 零编译热安装、静态市场索引源、本地开发目录热重载与 Tier 2 Sidecar 生命周期管理
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                icon={<PackagePlus className="w-3.5 h-3.5" />}
-                onClick={handlePickVpkg}
-              >
-                安装本地 .vpkg
-              </Button>
+              <SegmentedControl
+                value={tab}
+                onChange={setTab}
+                options={[
+                  { value: "installed", label: `已安装 (${records.length})` },
+                  { value: "marketplace", label: "插件市场索引" },
+                  { value: "dev", label: "安装 / 热重载" },
+                ]}
+              />
               <button
                 type="button"
                 onClick={onClose}
@@ -102,119 +229,264 @@ export function PluginManagerModal({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-2.5">
-            {records.map((rec) => {
-              const id = rec.manifest.id;
-              const status = statuses[id] ?? "inactive";
-              const errMsg = errors[id];
-              const isBusy = busyId === id;
-              const tierLabel =
-                rec.manifest.tier === "built_in"
-                  ? "Tier 0 内置"
-                  : rec.manifest.tier === "external_esm"
-                    ? "Tier 1 ESM"
-                    : "Tier 2 Bridge";
+          {/* Tab 1: Installed */}
+          {tab === "installed" && (
+            <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-2.5">
+              {records.map((rec) => {
+                const id = rec.manifest.id;
+                const status = statuses[id] ?? "inactive";
+                const errMsg = errors[id];
+                const isBusy = busyId === id;
+                const sc = sidecarByPlugin.get(id);
+                const tierLabel =
+                  rec.manifest.tier === "built_in"
+                    ? "Tier 0 内置"
+                    : rec.manifest.tier === "external_esm"
+                      ? "Tier 1 ESM"
+                      : "Tier 2 Bridge";
 
-              return (
-                <div
-                  key={id}
-                  className="rounded-[8px] border border-vx-line bg-vx-surface p-3.5 flex flex-col gap-2.5"
-                >
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[13px] font-semibold text-vx-ink">
-                          {rec.manifest.name}
-                        </span>
-                        <span className="vx-mono text-[10.5px] px-1.5 py-0.5 rounded-[4px] border border-vx-line bg-vx-ground text-vx-ink-soft">
-                          {tierLabel}
-                        </span>
-                        <span className="vx-mono text-[10.5px] text-vx-ink-muted">
-                          v{rec.manifest.version} · {id}
-                        </span>
+                return (
+                  <div
+                    key={id}
+                    className="rounded-[8px] border border-vx-line bg-vx-surface p-3.5 flex flex-col gap-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[13px] font-semibold text-vx-ink">
+                            {rec.manifest.name}
+                          </span>
+                          <span className="vx-mono text-[10.5px] px-1.5 py-0.5 rounded-[4px] border border-vx-line bg-vx-ground text-vx-ink-soft">
+                            {tierLabel}
+                          </span>
+                          <span className="vx-mono text-[10.5px] text-vx-ink-muted">
+                            v{rec.manifest.version} · {id}
+                          </span>
+                        </div>
+                        {rec.manifest.description && (
+                          <p className="text-[11.5px] text-vx-ink-soft mt-1">
+                            {rec.manifest.description}
+                          </p>
+                        )}
+                        {sc && (
+                          <div className="mt-1.5 inline-flex items-center gap-2 text-[10.5px] vx-mono text-[#6ee7b7]">
+                            <Cpu className="w-3 h-3" />
+                            <span>
+                              Sidecar PID {sc.pid} · {sc.protocol} · 调用 {sc.totalCalls} 次 · 空闲{" "}
+                              {sc.idleSecs}s/{sc.idleTimeoutSec}s
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await hostApi.stopSidecar(id);
+                                await refreshSidecars();
+                                pushToast("info", `已手动休眠 ${id} 后端进程`);
+                              }}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white/[0.06] text-vx-ink-soft hover:text-vx-ink cursor-pointer"
+                            >
+                              <Square className="w-2.5 h-2.5" /> 停止进程
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      {rec.manifest.description && (
-                        <p className="text-[11.5px] text-vx-ink-soft mt-1">
-                          {rec.manifest.description}
-                        </p>
-                      )}
-                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <StatusPill
-                        tone={
-                          status === "active"
-                            ? "approved"
-                            : status === "error"
-                              ? "rejected"
-                              : status === "lazy"
-                                ? "pending"
-                                : "neutral"
-                        }
-                      >
-                        {status === "active"
-                          ? "已激活"
-                          : status === "error"
-                            ? "异常"
-                            : status === "lazy"
-                              ? "懒加载"
-                              : "已停用"}
-                      </StatusPill>
-
-                      <Button
-                        variant={rec.enabled ? "secondary" : "primary"}
-                        size="sm"
-                        disabled={isBusy}
-                        onClick={async () => {
-                          setBusyId(id);
-                          try {
-                            await togglePlugin(id, !rec.enabled);
-                          } finally {
-                            setBusyId(null);
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <StatusPill
+                          tone={
+                            status === "active"
+                              ? "approved"
+                              : status === "error"
+                                ? "rejected"
+                                : status === "lazy"
+                                  ? "pending"
+                                  : "neutral"
                           }
-                        }}
-                      >
-                        {rec.enabled ? "停用" : "启用"}
-                      </Button>
-
-                      {rec.manifest.tier !== "built_in" && (
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          icon={<Trash2 className="w-3 h-3" />}
-                          onClick={() => void uninstallPlugin(id)}
                         >
-                          卸载
+                          {status === "active"
+                            ? "已激活"
+                            : status === "error"
+                              ? "异常"
+                              : status === "lazy"
+                                ? "懒加载"
+                                : "已停用"}
+                        </StatusPill>
+
+                        {rec.manifest.tier !== "built_in" && rec.enabled && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            icon={<RefreshCw className="w-3 h-3" />}
+                            onClick={() => void reloadPlugin(id)}
+                          >
+                            热重载
+                          </Button>
+                        )}
+
+                        <Button
+                          variant={rec.enabled ? "secondary" : "primary"}
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setBusyId(id);
+                            try {
+                              await togglePlugin(id, !rec.enabled);
+                              await refreshSidecars();
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                        >
+                          {rec.enabled ? "停用" : "启用"}
                         </Button>
+
+                        {rec.manifest.tier !== "built_in" && (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            icon={<Trash2 className="w-3 h-3" />}
+                            onClick={() => void uninstallPlugin(id)}
+                          >
+                            卸载
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-vx-line">
+                      <ShieldCheck className="w-3.5 h-3.5 text-vx-ink-muted mr-0.5" />
+                      {rec.manifest.capabilities.length === 0 ? (
+                        <span className="text-[11px] text-vx-ink-muted">无系统权限要求</span>
+                      ) : (
+                        rec.manifest.capabilities.map((cap) => (
+                          <span
+                            key={cap}
+                            className="vx-mono text-[10px] px-1.5 py-0.5 rounded-[4px] bg-vx-ground border border-vx-line text-vx-ink-soft"
+                          >
+                            {cap}
+                          </span>
+                        ))
                       )}
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-vx-line">
-                    <ShieldCheck className="w-3.5 h-3.5 text-vx-ink-muted mr-0.5" />
-                    {rec.manifest.capabilities.length === 0 ? (
-                      <span className="text-[11px] text-vx-ink-muted">无系统权限要求</span>
-                    ) : (
-                      rec.manifest.capabilities.map((cap) => (
-                        <span
-                          key={cap}
-                          className="vx-mono text-[10px] px-1.5 py-0.5 rounded-[4px] bg-vx-ground border border-vx-line text-vx-ink-soft"
-                        >
-                          {cap}
-                        </span>
-                      ))
+                    {errMsg && (
+                      <div className="vx-mono text-[11px] text-[#fca5a5] bg-vx-danger/10 border border-vx-danger/30 rounded-[6px] px-2.5 py-1.5">
+                        {errMsg}
+                      </div>
                     )}
                   </div>
+                );
+              })}
+            </div>
+          )}
 
-                  {errMsg && (
-                    <div className="vx-mono text-[11px] text-[#fca5a5] bg-vx-danger/10 border border-vx-danger/30 rounded-[6px] px-2.5 py-1.5">
-                      {errMsg}
-                    </div>
-                  )}
+          {/* Tab 2: Marketplace static JSON index */}
+          {tab === "marketplace" && (
+            <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-vx-studio shrink-0" />
+                <Input
+                  value={indexUrl}
+                  onChange={(e) => setIndexUrl(e.target.value)}
+                  placeholder="输入静态索引 URL（如内网 HTTP / GitHub Raw JSON）或本地 marketplace-index.json 路径…"
+                  className="flex-1 vx-mono"
+                />
+                <Button size="sm" variant="secondary" onClick={() => void handlePickLocalIndex()}>
+                  选本地索引
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={loadingMarket}
+                  onClick={() => void handleFetchMarketplace()}
+                >
+                  {loadingMarket ? "拉取中…" : "拉取索引"}
+                </Button>
+              </div>
+
+              {!marketplace ? (
+                <div className="rounded-[8px] border border-dashed border-vx-line p-8 text-center text-[12px] text-vx-ink-muted">
+                  可指定团队内网 HTTP 静态索引、GitHub JSON，或直接选择本仓库打包生成的{" "}
+                  <code className="vx-mono text-vx-ink">examples/dist/marketplace-index.json</code>{" "}
+                  体验一键权限审阅与热安装。
                 </div>
-              );
-            })}
-          </div>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  <div className="text-[11.5px] text-vx-ink-soft flex items-center justify-between">
+                    <span>{marketplace.name}</span>
+                    <span className="vx-mono text-vx-ink-muted">{marketplace.updatedAt}</span>
+                  </div>
+                  {marketplace.plugins.map((item) => {
+                    const installed = records.some((r) => r.manifest.id === item.id);
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-[8px] border border-vx-line bg-vx-surface p-3.5 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[13px] font-semibold text-vx-ink">
+                              {item.name}
+                            </span>
+                            <span className="vx-mono text-[10.5px] text-vx-ink-muted">
+                              v{item.version} · {item.id}
+                            </span>
+                            {item.tags.map((t) => (
+                              <StatusPill key={t} tone="neutral">
+                                {t}
+                              </StatusPill>
+                            ))}
+                          </div>
+                          <p className="text-[11.5px] text-vx-ink-soft mt-1">{item.description}</p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant={installed ? "secondary" : "primary"}
+                          onClick={() => void handleInspectMarketItem(item.downloadUrl)}
+                        >
+                          {installed ? "重装 / 更新" : "审阅并安装"}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tab 3: Local install & Dev Hot-Reload */}
+          {tab === "dev" && (
+            <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-2.5">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-vx-ink">
+                    <PackagePlus className="w-4 h-4 text-vx-studio" />
+                    安装本地 .vpkg 插件包
+                  </div>
+                  <p className="text-[11.5px] text-vx-ink-soft leading-relaxed">
+                    支持将任意 <code className="vx-mono text-vx-ink">.vpkg</code>{" "}
+                    文件直接拖放至 Vexel 主窗口任意区域，或点击下方选择文件进行零编译热安装。
+                  </p>
+                  <Button variant="primary" size="sm" onClick={() => void handlePickVpkg()}>
+                    选择 .vpkg 文件安装
+                  </Button>
+                </div>
+
+                <div className="rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-2.5">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-vx-ink">
+                    <FolderCode className="w-4 h-4 text-vx-studio" />
+                    本地开发目录直连（热重载）
+                  </div>
+                  <p className="text-[11.5px] text-vx-ink-soft leading-relaxed">
+                    直接挂载含 <code className="vx-mono text-vx-ink">manifest.json</code>{" "}
+                    的插件源码目录（不复制文件，卸载时绝不删源码），修改代码后点击「热重载」立即生效。
+                  </p>
+                  <Button variant="secondary" size="sm" onClick={() => void handlePickDevDir()}>
+                    选择插件开发目录
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

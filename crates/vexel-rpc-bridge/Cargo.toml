@@ -1,0 +1,13 @@
+[package]
+name = "vexel-rpc-bridge"
+description = "Vexel V2 Tier 2 external plugin Sidecar process manager (JSON-RPC 2.0 / MCP stdio, lazy start, idle reaper, crash circuit-breaker)."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vexel-kernel.workspace = true

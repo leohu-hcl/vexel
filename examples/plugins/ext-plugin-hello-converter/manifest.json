@@ -1,0 +1,31 @@
+{
+  "id": "com.vexel.example.hello-converter",
+  "name": "批量图像转换与压缩（示例 Tier 1 .vpkg）",
+  "version": "1.0.0",
+  "apiVersion": "1.0",
+  "tier": "external_esm",
+  "author": "Vexel Ecosystem Examples",
+  "description": "无需重新编译主程序：拖入安装即可调用宿主受控 image.convert 原语将工作区图片批量转为 WebP / PNG / JPEG 并统计体积压缩率。",
+  "frontend": {
+    "entry": "frontend/index.mjs"
+  },
+  "activationEvents": ["onStartup"],
+  "capabilities": [
+    "assets:read",
+    "fs:workspace-read",
+    "fs:workspace-write",
+    "image:primitives",
+    "ui:toast"
+  ],
+  "contributes": {
+    "activityRail": [
+      { "id": "ext-hello-converter", "title": "格式转换 (.vpkg)", "order": 60 }
+    ],
+    "inspectorPanels": [
+      { "id": "ext-hello-converter.quick", "title": "快捷转 WebP", "order": 40 }
+    ],
+    "commands": [
+      { "id": "ext.hello-converter.open", "title": "打开外部插件：批量图像格式转换 (.vpkg)" }
+    ]
+  }
+}

@@ -27,9 +27,11 @@ use vexel_plugin_ocr::{
 use vexel_plugin_review::ReviewEngine;
 use vexel_plugin_snapshot::SnapshotEngine;
 use vexel_primitives::{PluginKvStore, PrimitiveDispatcher};
+use vexel_rpc_bridge::{SidecarManager, SidecarRuntimeStatus};
 
 mod dispatch_m4;
 mod dispatch_m5;
+mod dispatch_m6;
 
 pub struct HostState {
     pub data_dir: PathBuf,
@@ -41,6 +43,7 @@ pub struct HostState {
     pub snapshots: Arc<SnapshotEngine>,
     pub reviews: Arc<ReviewEngine>,
     pub agents: Arc<AgentEngine>,
+    pub sidecars: Arc<SidecarManager>,
 }
 
 impl HostState {
@@ -71,6 +74,7 @@ impl HostState {
         let agents = Arc::new(
             AgentEngine::open(data_dir.join("agent")).map_err(|e| e.to_string())?,
         );
+        let sidecars = Arc::new(SidecarManager::new());
 
         for manifest in builtin_plugin_manifests() {
             let _ = registry.register_builtin(manifest);
@@ -86,6 +90,7 @@ impl HostState {
             snapshots,
             reviews,
             agents,
+            sidecars,
         })
     }
 }
@@ -420,6 +425,22 @@ fn handle_vexel_protocol(app: &AppHandle, req: tauri::http::Request<Vec<u8>>) ->
                 };
                 let ext = extension_lower(&rel_hint);
                 (blob, ext, PathBuf::from(rel_hint))
+            } else if workspace_id == "__ext" {
+                if parts.len() < 5 {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid __ext asset path");
+                }
+                let ext_plugin_id = percent_decode_utf8(parts[3]);
+                let rel_hint = parts[4..]
+                    .iter()
+                    .map(|s| percent_decode_utf8(s))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let resolved = match state.registry.resolve_plugin_asset(&ext_plugin_id, &rel_hint) {
+                    Ok(p) => p,
+                    Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
+                };
+                let ext = extension_lower(&rel_hint);
+                (resolved.clone(), ext, resolved)
             } else {
                 let rel = parts[3..]
                     .iter()
@@ -559,6 +580,9 @@ fn host_set_plugin_enabled(
     plugin_id: String,
     enabled: bool,
 ) -> Result<InstalledPluginRecord, String> {
+    if !enabled {
+        state.sidecars.stop_plugin(&plugin_id);
+    }
     state
         .registry
         .set_enabled(&plugin_id, enabled)
@@ -576,18 +600,93 @@ fn host_install_vpkg(
     vpkg_path: String,
     approved_capabilities: Vec<Capability>,
 ) -> Result<InstalledPluginRecord, String> {
-    state
+    let rec = state
         .registry
         .install_vpkg(&vpkg_path, approved_capabilities)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    state.sidecars.stop_plugin(&rec.manifest.id);
+    Ok(rec)
 }
 
 #[tauri::command]
 fn host_uninstall_plugin(state: State<'_, HostState>, plugin_id: String) -> Result<(), String> {
+    state.sidecars.stop_plugin(&plugin_id);
     state
         .registry
         .uninstall_plugin(&plugin_id)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn host_inspect_dev_plugin(dir_path: String) -> Result<PluginManifest, String> {
+    PluginRegistry::inspect_dev_dir(&dir_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn host_install_dev_plugin(
+    state: State<'_, HostState>,
+    dir_path: String,
+    approved_capabilities: Vec<Capability>,
+) -> Result<InstalledPluginRecord, String> {
+    let rec = state
+        .registry
+        .install_dev_dir(&dir_path, approved_capabilities)
+        .map_err(|e| e.to_string())?;
+    state.sidecars.stop_plugin(&rec.manifest.id);
+    Ok(rec)
+}
+
+#[tauri::command]
+fn host_list_sidecars(state: State<'_, HostState>) -> Vec<SidecarRuntimeStatus> {
+    state.sidecars.list_statuses()
+}
+
+#[tauri::command]
+fn host_stop_sidecar(state: State<'_, HostState>, plugin_id: String) -> bool {
+    state.sidecars.stop_plugin(&plugin_id)
+}
+
+#[tauri::command]
+async fn host_fetch_marketplace_index(
+    index_url: String,
+) -> Result<dispatch_m6::MarketplaceIndex, String> {
+    tauri::async_runtime::spawn_blocking(move || dispatch_m6::fetch_marketplace_index(&index_url))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn host_inspect_vpkg_from_url(source_url: String) -> Result<PluginManifest, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (manifest, path, should_cleanup) = dispatch_m6::inspect_vpkg_from_source(&source_url)?;
+        if should_cleanup {
+            let _ = fs::remove_file(&path);
+        }
+        Ok(manifest)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn host_install_vpkg_from_url(
+    state: State<'_, HostState>,
+    source_url: String,
+    approved_capabilities: Vec<Capability>,
+) -> Result<InstalledPluginRecord, String> {
+    let registry = state.registry.clone();
+    let sidecars = state.sidecars.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let rec = dispatch_m6::install_vpkg_from_source(
+            &registry,
+            &source_url,
+            approved_capabilities,
+        )?;
+        sidecars.stop_plugin(&rec.manifest.id);
+        Ok(rec)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -629,8 +728,21 @@ async fn plugin_dispatch(
     let snapshots = state.snapshots.clone();
     let reviews = state.reviews.clone();
     let agents = state.agents.clone();
+    let registry = state.registry.clone();
+    let sidecars = state.sidecars.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m6_res) = dispatch_m6::try_dispatch_m6(
+            &gatekeeper,
+            &registry,
+            &sidecars,
+            &plugin_id,
+            &namespace,
+            &action,
+            &payload,
+        ) {
+            return m6_res;
+        }
         if let Some(m4_res) = dispatch_m4::try_dispatch_m4(
             &gatekeeper,
             &workspaces,
@@ -939,6 +1051,7 @@ pub fn run() {
             }
             dispatch_m4::start_nas_background_poller(app.handle().clone());
             dispatch_m5::start_review_wal_watcher(app.handle().clone());
+            dispatch_m6::start_sidecar_reaper(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -947,6 +1060,13 @@ pub fn run() {
             host_inspect_vpkg,
             host_install_vpkg,
             host_uninstall_plugin,
+            host_inspect_dev_plugin,
+            host_install_dev_plugin,
+            host_list_sidecars,
+            host_stop_sidecar,
+            host_fetch_marketplace_index,
+            host_inspect_vpkg_from_url,
+            host_install_vpkg_from_url,
             host_list_workspaces,
             host_register_workspace,
             host_remove_workspace,

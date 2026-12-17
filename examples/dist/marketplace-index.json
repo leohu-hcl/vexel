@@ -1,0 +1,47 @@
+{
+  "name": "Vexel 官方外部插件示例索引（L3 生态验证）",
+  "updatedAt": "2026-12-17T10:32:14.295Z",
+  "plugins": [
+    {
+      "id": "com.vexel.example.git-bridge",
+      "name": "Git 仓库版本桥接（示例 Tier 2 Sidecar .vpkg）",
+      "version": "1.0.0",
+      "tier": "external_bridge",
+      "author": "Vexel Ecosystem Examples",
+      "description": "通过独立 JSON-RPC 2.0 进程外 Sidecar 接入本机 Git 仓库，按提交历史生成跨版本 Diff 并直接调用 Vexel 原生 4 模式视觉 Diff 舞台（零 Base64 传输）。",
+      "capabilities": [
+        "assets:read",
+        "fs:workspace-read",
+        "process:sidecar",
+        "ui:toast"
+      ],
+      "downloadUrl": "./ext-plugin-git-bridge.vpkg",
+      "sha256": "acd7d522be5d070d429ac2c4a2e722d64aa5c0a8f47767621a1db736ff4b5fe5",
+      "tags": [
+        "Tier 2 Sidecar",
+        "Official Example"
+      ]
+    },
+    {
+      "id": "com.vexel.example.hello-converter",
+      "name": "批量图像转换与压缩（示例 Tier 1 .vpkg）",
+      "version": "1.0.0",
+      "tier": "external_esm",
+      "author": "Vexel Ecosystem Examples",
+      "description": "无需重新编译主程序：拖入安装即可调用宿主受控 image.convert 原语将工作区图片批量转为 WebP / PNG / JPEG 并统计体积压缩率。",
+      "capabilities": [
+        "assets:read",
+        "fs:workspace-read",
+        "fs:workspace-write",
+        "image:primitives",
+        "ui:toast"
+      ],
+      "downloadUrl": "./ext-plugin-hello-converter.vpkg",
+      "sha256": "ae1b127ff02399aa6985de5ef0553b08c9e223b8062a7de386d7b188a73e2600",
+      "tags": [
+        "Tier 1 ESM",
+        "Official Example"
+      ]
+    }
+  ]
+}

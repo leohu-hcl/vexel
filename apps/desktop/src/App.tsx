@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Blocks, Search } from "lucide-react";
 import { Button, IconRailButton, Kbd } from "@vexel/ui-kit";
 import type { CommandRegistration } from "@vexel/sdk";
 import { BUILTIN_PLUGINS } from "./builtins/m1Plugins";
+import { isTauriEnv } from "./runtime/hostApi";
 import { PluginErrorBoundary } from "./runtime/PluginErrorBoundary";
 import { useContributionRegistry } from "./runtime/contributionRegistry";
 import { usePluginManager } from "./runtime/pluginLoader";
@@ -34,10 +36,35 @@ export default function App() {
   const selectedAsset = useWorkspaceStore((s) => s.selectedAsset);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
+  const [droppedVpkgPath, setDroppedVpkgPath] = useState<string | null>(null);
 
   useEffect(() => {
     void bootstrap(BUILTIN_PLUGINS, pushToast);
   }, [bootstrap, pushToast]);
+
+  // Global drag-and-drop .vpkg hot installation handler in Tauri desktop host
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (!active || event.payload.type !== "drop") return;
+        const vpkg = event.payload.paths.find((p) => p.toLowerCase().endsWith(".vpkg"));
+        if (vpkg) {
+          setDroppedVpkgPath(vpkg);
+          setManagerOpen(true);
+        }
+      })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   // Keep active view valid if its owning plugin is disabled at runtime
   useEffect(() => {
@@ -227,7 +254,12 @@ export default function App() {
         onClose={() => setPaletteOpen(false)}
         hostCommands={hostCommands}
       />
-      <PluginManagerModal open={managerOpen} onClose={() => setManagerOpen(false)} />
+      <PluginManagerModal
+        open={managerOpen}
+        onClose={() => setManagerOpen(false)}
+        droppedVpkgPath={droppedVpkgPath}
+        onConsumedDrop={() => setDroppedVpkgPath(null)}
+      />
       <ContextMenuHost />
       <ToastHost />
     </div>
