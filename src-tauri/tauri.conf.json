@@ -30,11 +30,31 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "ArtVault",
+    "copyright": "Copyright © 2026 ArtVault",
+    "shortDescription": "ArtVault — 美术资源版本库、视觉审核台与 AI Agent 资源供给站",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "bundleVCRuntime": true,
+      "allowDowngrades": true,
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "compression": "lzma",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "nsis/hooks.nsh"
+      }
+    }
   }
 }

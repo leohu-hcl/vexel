@@ -11,6 +11,9 @@ frontend/node_modules/
 src-tauri/target/
 src-tauri/gen/
 
+# Shareable installer release artifacts
+/release/
+
 # Local data & tests
 .artvault-test-data/
 *.db
