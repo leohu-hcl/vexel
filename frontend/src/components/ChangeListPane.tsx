@@ -24,6 +24,7 @@ import {
   Pin,
   Rocket,
   RotateCcw,
+  ScanText,
   Search,
   Send,
   ShieldAlert,
@@ -36,6 +37,7 @@ import {
 } from "lucide-react";
 import { api, formatBytes, pickDirectory, thumbUrl } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
+import { makeOcrAssetKey, useOcrStore } from "../store/useOcrStore";
 import type { ChangeType, DiffItem, ReviewStatus } from "../types";
 import { buildFullNasPath, openContextMenu } from "./ContextMenu";
 import { filterDiffItems } from "./diffFilterUtils";
@@ -427,6 +429,80 @@ export const ChangeListPane: React.FC = () => {
         disabled: !!agentBatchState,
         onClick: () => runAgentReviewSingle(item),
       },
+      ...(() => {
+        const isVisual =
+          item.asset_kind === "image" ||
+          item.asset_kind === "psd" ||
+          !!item.new_preview_key ||
+          !!item.old_preview_key;
+        if (!isVisual) return [];
+        const isDeleted = item.change_type === "deleted";
+        const targetSha = isDeleted ? item.old_sha256 : item.new_sha256;
+        const targetStorage = isDeleted ? item.old_storage_state : item.new_storage_state;
+        const targetPreview = isDeleted ? item.old_preview_key : item.new_preview_key;
+        if (targetStorage === "metadata_only" && !targetPreview) return [];
+        const revSel = isDeleted
+          ? (diffResult.from_revision?.id ?? "latest")
+          : diffResult.to_revision.id;
+        const ocrKey = makeOcrAssetKey(activeProject.id, targetSha, item.rel_path);
+        const ocrState = useOcrStore.getState();
+        const existingOcr = ocrState.resultsByKey[ocrKey] ?? null;
+        const ocrShown = !!ocrState.visibleByKey[ocrKey];
+        const runOcr = (force = false) => {
+          void ocrState.runOcrForAsset({
+            projectId: activeProject.id,
+            revisionSelector: revSel,
+            relPath: isDeleted ? (item.old_path ?? item.rel_path) : item.rel_path,
+            sha256: targetSha,
+            force,
+            showToast,
+          });
+        };
+        return [
+          {
+            label: existingOcr
+              ? ocrShown
+                ? `隐藏 OCR 对比叠层 (${existingOcr.lines.length} 行)`
+                : `显示 OCR 对比叠层 (${existingOcr.lines.length} 行)`
+              : "OCR 文字识别并叠层对比 (PP-OCRv5)",
+            icon: <ScanText className="w-3.5 h-3.5 text-emerald-400" />,
+            checked: ocrShown && !!existingOcr,
+            onClick: () => {
+              if (existingOcr) {
+                ocrState.toggleVisible(ocrKey);
+              } else {
+                runOcr(false);
+              }
+            },
+            ...(existingOcr
+              ? {
+                  children: [
+                    {
+                      label: ocrShown ? "隐藏叠层" : "显示叠层对比",
+                      icon: <ScanText className="w-3.5 h-3.5 text-emerald-400" />,
+                      onClick: () => ocrState.toggleVisible(ocrKey),
+                    },
+                    {
+                      label: "复制全部识别文字",
+                      icon: <Copy className="w-3.5 h-3.5 text-sky-400" />,
+                      onClick: () => {
+                        navigator.clipboard.writeText(
+                          existingOcr.lines.map((l) => l.text).join("\n"),
+                        );
+                        showToast("info", `已复制 ${existingOcr.lines.length} 行 OCR 文字`);
+                      },
+                    },
+                    {
+                      label: "重新运行 OCR 识别（忽略缓存）",
+                      icon: <RotateCcw className="w-3.5 h-3.5 text-amber-400" />,
+                      onClick: () => runOcr(true),
+                    },
+                  ],
+                }
+              : {}),
+          },
+        ];
+      })(),
       ...(() => {
         const dirIdx = item.rel_path.lastIndexOf("/");
         const itemDir = dirIdx > 0 ? item.rel_path.slice(0, dirIdx) : "";

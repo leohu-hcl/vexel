@@ -22,6 +22,7 @@ import {
   Repeat,
   RotateCcw,
   ScanEye,
+  ScanText,
   Sparkles,
   Video,
   ZoomIn,
@@ -29,7 +30,9 @@ import {
 } from "lucide-react";
 import { api, blobUrl, formatBytes, previewUrl } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
+import { makeOcrAssetKey, useOcrStore } from "../store/useOcrStore";
 import type { AssetAnnotation, DiffItem, PixelDiffSummary } from "../types";
+import { OcrCanvasOverlay, OcrOverlayControlBar } from "./OcrCanvasOverlay";
 import {
   AnnotationCanvasOverlay,
   AnnotationControlBar,
@@ -73,6 +76,7 @@ export type CanvasBg = "checker" | "dark" | "light" | "gray";
 
 interface Props {
   projectId?: string;
+  revisionSelector?: string;
   item: DiffItem;
   defaultBg?: string;
   onPullMetadataBlob?: () => Promise<void>;
@@ -89,6 +93,7 @@ interface Props {
 
 export const VisualDiffCanvas: React.FC<Props> = ({
   projectId,
+  revisionSelector = "latest",
   item,
   defaultBg = "checker",
   onPullMetadataBlob,
@@ -124,6 +129,32 @@ export const VisualDiffCanvas: React.FC<Props> = ({
 
   const canCompareImages = item.change_type === "modified" && !!oldUrl && !!newUrl;
   const canShowSingleImage = !canCompareImages && (!!newUrl || !!oldUrl);
+  const ocrTargetSha = item.change_type === "deleted" ? item.old_sha256 : item.new_sha256;
+  const ocrTargetPath = item.change_type === "deleted" ? (item.old_path ?? item.rel_path) : item.rel_path;
+  const ocrKey = makeOcrAssetKey(projectId, ocrTargetSha, item.rel_path);
+  const ocrResult = useOcrStore((s) => s.resultsByKey[ocrKey] ?? null);
+  const ocrVisible = useOcrStore((s) => !!s.visibleByKey[ocrKey]);
+  const ocrLoading = useOcrStore((s) => !!s.loadingByKey[ocrKey]);
+  const runOcrForAsset = useOcrStore((s) => s.runOcrForAsset);
+  const toggleOcrVisible = useOcrStore((s) => s.toggleVisible);
+  const setOcrVisible = useOcrStore((s) => s.setVisible);
+  const canRunOcr = !!projectId && (canCompareImages || canShowSingleImage);
+
+  const handleToggleOrRunOcr = (force = false) => {
+    if (!projectId || !canRunOcr) return;
+    if (!force && ocrResult) {
+      toggleOcrVisible(ocrKey);
+      return;
+    }
+    void runOcrForAsset({
+      projectId,
+      revisionSelector,
+      relPath: ocrTargetPath,
+      sha256: ocrTargetSha,
+      force,
+      showToast: onToast,
+    });
+  };
 
   const [mode, setMode] = useState<DiffViewMode>("swipe");
   const [bg, setBg] = useState<CanvasBg>((defaultBg as CanvasBg) || "checker");
@@ -610,6 +641,47 @@ export const VisualDiffCanvas: React.FC<Props> = ({
         icon: <Grid className="w-3.5 h-3.5" />,
         onClick: () => setPixelated((p) => !p),
       },
+      ...(canRunOcr
+        ? [
+            { type: "separator" as const },
+            {
+              label: ocrResult
+                ? ocrVisible
+                  ? `隐藏 OCR 对比叠层 (${ocrResult.lines.length} 行)`
+                  : `显示 OCR 对比叠层 (${ocrResult.lines.length} 行)`
+                : "OCR 文字识别并叠层对比 (PP-OCRv5)",
+              icon: <ScanText className="w-3.5 h-3.5 text-emerald-400" />,
+              checked: ocrVisible && !!ocrResult,
+              onClick: () => handleToggleOrRunOcr(false),
+              ...(ocrResult
+                ? {
+                    children: [
+                      {
+                        label: ocrVisible ? "隐藏叠层" : "显示叠层对比",
+                        icon: <ScanText className="w-3.5 h-3.5 text-emerald-400" />,
+                        onClick: () => toggleOcrVisible(ocrKey),
+                      },
+                      {
+                        label: "复制全部识别文字",
+                        icon: <Copy className="w-3.5 h-3.5 text-sky-400" />,
+                        onClick: () => {
+                          navigator.clipboard.writeText(
+                            ocrResult.lines.map((l) => l.text).join("\n"),
+                          );
+                          onToast?.("info", `已复制 ${ocrResult.lines.length} 行 OCR 文字`);
+                        },
+                      },
+                      {
+                        label: "重新运行 OCR 识别（忽略缓存）",
+                        icon: <RotateCcw className="w-3.5 h-3.5 text-amber-400" />,
+                        onClick: () => handleToggleOrRunOcr(true),
+                      },
+                    ],
+                  }
+                : {}),
+            },
+          ]
+        : []),
       { type: "separator" },
       {
         label:
@@ -1117,6 +1189,30 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                 )}
               </button>
             )}
+            {canRunOcr && (
+              <button
+                onClick={() => handleToggleOrRunOcr(false)}
+                disabled={ocrLoading}
+                title="PP-OCRv5 标注图文字识别并偏移叠层对比（画布右键也可触发）"
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10.5px] cursor-pointer transition ${
+                  ocrVisible || ocrLoading
+                    ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-200"
+                    : "bg-bg-base border-border-subtle text-text-muted hover:text-emerald-300"
+                }`}
+              >
+                {ocrLoading ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <ScanText className="w-3 h-3" />
+                )}
+                OCR
+                {ocrResult && (
+                  <span className="px-1 rounded-full bg-emerald-500/30 text-emerald-100 text-[9.5px] font-mono">
+                    {ocrResult.lines.length}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
 
           {/* Background Switcher */}
@@ -1205,6 +1301,20 @@ export const VisualDiffCanvas: React.FC<Props> = ({
       </div>
 
       {/* Anchor Alignment Sub-toolbar for Swipe/Overlay when dimensions differ */}
+      {canRunOcr && (ocrVisible || ocrLoading) && (
+        <OcrOverlayControlBar
+          result={ocrResult}
+          loading={ocrLoading}
+          onRefresh={() => handleToggleOrRunOcr(true)}
+          onClose={() => setOcrVisible(ocrKey, false)}
+          onCopyAll={(txt) => {
+            navigator.clipboard.writeText(txt);
+            onToast?.("info", `已复制全部 ${ocrResult?.lines.length ?? 0} 行 OCR 文字`);
+          }}
+          onCopyLine={(txt) => onToast?.("info", `已复制：${txt.slice(0, 40)}`)}
+        />
+      )}
+
       {canCompareImages && (mode === "swipe" || mode === "overlay") && hasDimDiff && (
         <div className="px-3 py-1 border-b border-border-subtle bg-rose-500/6 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="text-rose-300 font-medium">
@@ -1406,6 +1516,16 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                       onDelete={handleDeleteAnnotation}
                     />
                   )}
+                  {panel.isNew && (
+                    <OcrCanvasOverlay
+                      result={ocrResult}
+                      loading={ocrLoading}
+                      visible={ocrVisible || ocrLoading}
+                      zoom={zoom}
+                      fitScale={primaryFitScale}
+                      onCopyLine={(txt) => onToast?.("info", `已复制：${txt.slice(0, 40)}`)}
+                    />
+                  )}
                 </SliceCanvasBox>
                 {crosshair && (
                   <>
@@ -1506,6 +1626,14 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                     onDelete={handleDeleteAnnotation}
                   />
                 )}
+                <OcrCanvasOverlay
+                  result={ocrResult}
+                  loading={ocrLoading}
+                  visible={ocrVisible || ocrLoading}
+                  zoom={zoom}
+                  fitScale={primaryFitScale}
+                  onCopyLine={(txt) => onToast?.("info", `已复制：${txt.slice(0, 40)}`)}
+                />
               </SliceCanvasBox>
             </div>
 
@@ -1593,6 +1721,14 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                     onDelete={handleDeleteAnnotation}
                   />
                 )}
+                <OcrCanvasOverlay
+                  result={ocrResult}
+                  loading={ocrLoading}
+                  visible={ocrVisible || ocrLoading}
+                  zoom={zoom}
+                  fitScale={primaryFitScale}
+                  onCopyLine={(txt) => onToast?.("info", `已复制：${txt.slice(0, 40)}`)}
+                />
               </SliceCanvasBox>
             </div>
           </div>
@@ -1671,6 +1807,14 @@ export const VisualDiffCanvas: React.FC<Props> = ({
                   onDelete={handleDeleteAnnotation}
                 />
               )}
+              <OcrCanvasOverlay
+                result={ocrResult}
+                loading={ocrLoading}
+                visible={ocrVisible || ocrLoading}
+                zoom={zoom}
+                fitScale={primaryFitScale}
+                onCopyLine={(txt) => onToast?.("info", `已复制：${txt.slice(0, 40)}`)}
+              />
             </SliceCanvasBox>
           </div>
         )}

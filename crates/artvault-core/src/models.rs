@@ -504,7 +504,7 @@ pub struct AgentProfileConfig {
     pub extra_args: String,
 }
 
-pub const DEFAULT_BASE_REVIEW_PROMPT: &str = "你是面向程序 UI 接入的资源验收助手。请审核下面这次从 NAS 美术目录拉取的资源变更，核心核对【所需切图有没有给齐、切图与效果图/标注图是否存在差异、命名拼写或语义绑定有无问题】。\n\n核心原则：美术效果图怎么设计，我们就怎么用——不评判美观与设计效果（如半透明/羽化/造型不对称）、不排斥文件名含 temporary 的正式交付切图、不审效果图固有内容/错字本身对错。\n\n判定准则：\n- approve + low：所需切图齐全、与效果图/标注图一致、无空图/错图，可安全放行给 Unity 同步流程。\n- needs_review + medium/high：存在漏切、切图与效果图/标注图明显不符/导错/导坏、或存在拼写笔误/命名冲突需人工确认。\n- ignore + low：仅作核验依据、无需进入 UI 工程的效果图/标注图/设计说明图。";
+pub const DEFAULT_BASE_REVIEW_PROMPT: &str = "你是面向程序 UI 接入的资源验收助手。请审核下面这次从 NAS 美术目录拉取的资源变更，核心核对【所需切图有没有给齐、切图与效果图/标注图是否存在差异、文件名英文拼写或命名冲突有无问题】。\n\n核心原则：美术效果图怎么设计，我们就怎么用——不评判美观与设计效果（如半透明/羽化/造型不对称）、不排斥文件名含 temporary 的正式交付切图、不审效果图固有内容/错字本身对错、不关注交互逻辑也不纠结 open/close、on/off 等按钮/箭头的动作或状态命名语义。\n\n判定准则：\n- approve + low：所需切图齐全、与效果图/标注图一致、无空图/错图，可安全放行给 Unity 同步流程。\n- needs_review + medium/high：存在漏切、切图与效果图/标注图明显不符/导错/导坏、或存在文件名拼写笔误/命名冲突需人工确认。\n- ignore + low：仅作核验依据、无需进入 UI 工程的效果图/标注图/设计说明图。";
 
 fn default_base_review_prompt() -> String {
     DEFAULT_BASE_REVIEW_PROMPT.to_string()
@@ -525,6 +525,162 @@ fn default_shared_asset_globs() -> Vec<String> {
     ]
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OcrModelVariant {
+    #[default]
+    Mobile,
+    Server,
+}
+
+impl OcrModelVariant {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Mobile => "mobile",
+            Self::Server => "server",
+        }
+    }
+
+    pub fn engine_key(&self) -> &'static str {
+        match self {
+            Self::Mobile => "pp-ocrv5-mobile",
+            Self::Server => "pp-ocrv5-server",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "mobile" | "fast" | "lite" => Some(Self::Mobile),
+            "server" | "accurate" | "high" => Some(Self::Server),
+            _ => None,
+        }
+    }
+}
+
+fn default_true_ocr() -> bool {
+    true
+}
+
+fn default_ocr_tile_trigger_px() -> u32 {
+    1800
+}
+
+fn default_ocr_tile_size_px() -> u32 {
+    1280
+}
+
+fn default_ocr_tile_overlap_px() -> u32 {
+    200
+}
+
+fn default_ocr_min_confidence() -> f32 {
+    0.60
+}
+
+fn default_ocr_max_lines_in_prompt() -> usize {
+    200
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OcrConfig {
+    /// Automatically extract text from reference/annotation sheets during Agent reviews when models are installed.
+    #[serde(default = "default_true_ocr")]
+    pub enabled: bool,
+    /// PP-OCRv5 model size: `mobile` (~21 MB, fast CPU) or `server` (~165 MB, highest accuracy).
+    #[serde(default)]
+    pub variant: OcrModelVariant,
+    /// Optional custom directory storing PP-OCRv5 ONNX weights & dict (`""` = `<config_dir>/models/pp-ocrv5`).
+    pub models_dir: String,
+    /// Enable sliding-window tiling for tall/large UI annotation sheets so small 10-14px text stays sharp.
+    #[serde(default = "default_true_ocr")]
+    pub enable_tiling: bool,
+    /// Trigger tiling when `max(width, height) > tile_trigger_px`.
+    #[serde(default = "default_ocr_tile_trigger_px")]
+    pub tile_trigger_px: u32,
+    /// Tile window side length in pixels.
+    #[serde(default = "default_ocr_tile_size_px")]
+    pub tile_size_px: u32,
+    /// Overlap between adjacent tiles in pixels (prevents splitting text lines at tile borders).
+    #[serde(default = "default_ocr_tile_overlap_px")]
+    pub tile_overlap_px: u32,
+    /// Minimum recognition confidence (0.0 - 1.0) to keep a text line.
+    #[serde(default = "default_ocr_min_confidence")]
+    pub min_confidence: f32,
+    /// Cap lines injected per reference sheet in Agent prompts.
+    #[serde(default = "default_ocr_max_lines_in_prompt")]
+    pub max_lines_in_prompt: usize,
+    /// Only auto-OCR reference/annotation/mockup sheets during reviews (instead of every tiny slice).
+    #[serde(default = "default_true_ocr")]
+    pub only_reference_images: bool,
+}
+
+impl Default for OcrConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            variant: OcrModelVariant::Mobile,
+            models_dir: String::new(),
+            enable_tiling: true,
+            tile_trigger_px: default_ocr_tile_trigger_px(),
+            tile_size_px: default_ocr_tile_size_px(),
+            tile_overlap_px: default_ocr_tile_overlap_px(),
+            min_confidence: default_ocr_min_confidence(),
+            max_lines_in_prompt: default_ocr_max_lines_in_prompt(),
+            only_reference_images: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrTextLine {
+    pub text: String,
+    pub confidence: f32,
+    /// Normalized [0..1] bounding box in the full original image.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Pixel coordinates `[x1, y1, x2, y2]` in the full original image.
+    pub px_box: [u32; 4],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrImageResult {
+    pub sha256: String,
+    pub engine_key: String,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub tiled: bool,
+    pub lines: Vec<OcrTextLine>,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub from_cache: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrModelFileStatus {
+    pub name: String,
+    pub role: String,
+    pub path: String,
+    pub exists: bool,
+    pub size_bytes: u64,
+    pub expected_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrStatus {
+    pub enabled: bool,
+    pub variant: OcrModelVariant,
+    pub engine_key: String,
+    pub models_dir: String,
+    pub ready: bool,
+    pub files: Vec<OcrModelFileStatus>,
+    pub missing_files: Vec<String>,
+    pub cached_images: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentReviewConfig {
@@ -543,6 +699,8 @@ pub struct AgentReviewConfig {
     pub base_prompt: String,
     pub custom_prompt: String,
     pub profiles: std::collections::HashMap<String, AgentProfileConfig>,
+    #[serde(default)]
+    pub ocr: OcrConfig,
 }
 
 impl Default for AgentReviewConfig {
@@ -562,6 +720,7 @@ impl Default for AgentReviewConfig {
             base_prompt: default_base_review_prompt(),
             custom_prompt: String::new(),
             profiles,
+            ocr: OcrConfig::default(),
         }
     }
 }

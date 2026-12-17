@@ -241,6 +241,71 @@ enum Commands {
         #[command(subcommand)]
         action: DirReviewAction,
     },
+    /// 本地离线 PP-OCRv5 标注图文字识别（status / install / run / asset / clear-cache）
+    Ocr {
+        #[command(subcommand)]
+        action: OcrAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum OcrAction {
+    /// 查看本地 PP-OCRv5 模型安装状态与缓存统计
+    Status {
+        /// 指定模型规格（mobile / server），留空沿用全局配置
+        #[arg(long)]
+        variant: Option<String>,
+        /// 指定模型目录，留空使用默认配置目录
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
+    },
+    /// 一键下载并校验 PP-OCRv5 ONNX 模型权重与字典（支持国内 ModelScope + GitHub 双镜像）
+    Install {
+        /// 模型规格：mobile（约 21 MB，CPU 极速）或 server（约 165 MB，最高精度）
+        #[arg(long)]
+        variant: Option<String>,
+        /// 指定模型保存目录，留空使用默认配置目录
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
+        /// 强制重新下载覆盖已有文件
+        #[arg(long)]
+        force: bool,
+    },
+    /// 直接对任意本地图片文件运行 PP-OCRv5 文字识别
+    Run {
+        /// 待识别图片路径（PNG/JPG/WebP/BMP/TGA/TIFF/SVG 等）
+        #[arg(long)]
+        file: PathBuf,
+        /// 模型规格（mobile / server），留空沿用全局配置
+        #[arg(long)]
+        variant: Option<String>,
+        /// 指定模型目录
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
+        /// 关闭大图滑窗切片（默认对 >1800px 标注图自动切片以防小字漏检）
+        #[arg(long)]
+        no_tile: bool,
+        /// 最低置信度过滤阈值（0.0-1.0，默认沿用全局配置 0.60）
+        #[arg(long)]
+        min_confidence: Option<f32>,
+    },
+    /// 对仓库内指定项目的资产运行 PP-OCRv5 识别（自动按 sha256 命中 SQLite 缓存）
+    Asset {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+        /// 模型规格（mobile / server），留空沿用全局配置
+        #[arg(long)]
+        variant: Option<String>,
+        /// 忽略缓存强制重算
+        #[arg(long)]
+        force: bool,
+    },
+    /// 清空当前仓库 SQLite 中的 OCR 识别缓存
+    ClearCache,
 }
 
 #[derive(Subcommand)]
@@ -1886,6 +1951,207 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                         "已重新导出审核记录 #{} -> {} (P0={} / P1={})",
                         updated.id, bundle.export_dir, bundle.p0_count, bundle.p1_count
                     );
+                }
+            }
+        },
+        Commands::Ocr { action } => match action {
+            OcrAction::Status {
+                variant,
+                models_dir,
+            } => {
+                let mut ocr_cfg = load_global_config()
+                    .map(|g| g.agent_review.ocr)
+                    .unwrap_or_default();
+                if let Some(v) = variant.as_deref() {
+                    ocr_cfg.variant = artvault_core::models::OcrModelVariant::from_str(v)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("无效的 --variant `{}`，请使用 mobile 或 server", v)
+                        })?;
+                }
+                if let Some(d) = models_dir {
+                    ocr_cfg.models_dir = d.to_string_lossy().to_string();
+                }
+                let cached = resolve_vault_root(cli.vault.as_deref())
+                    .ok()
+                    .and_then(|r| VaultEngine::open(&r).ok())
+                    .and_then(|e| e.count_ocr_cache().ok())
+                    .unwrap_or(0);
+                let status = artvault_core::ocr::inspect_ocr_status(&ocr_cfg, cached)?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&status)?);
+                } else {
+                    println!(
+                        "PP-OCRv5 ({}) 状态: {}",
+                        status.variant.as_str(),
+                        if status.ready {
+                            "已就绪 (Ready)"
+                        } else {
+                            "未安装模型"
+                        }
+                    );
+                    println!("模型目录: {}", status.models_dir);
+                    println!("缓存条目: {} 张", status.cached_images);
+                    for f in &status.files {
+                        println!(
+                            "  - [{}] {} ({} B / 预期 {} B) -> {}",
+                            if f.exists { "OK" } else { "MISSING" },
+                            f.name,
+                            f.size_bytes,
+                            f.expected_bytes,
+                            f.path
+                        );
+                    }
+                }
+            }
+            OcrAction::Install {
+                variant,
+                models_dir,
+                force,
+            } => {
+                let mut ocr_cfg = load_global_config()
+                    .map(|g| g.agent_review.ocr)
+                    .unwrap_or_default();
+                if let Some(v) = variant.as_deref() {
+                    ocr_cfg.variant = artvault_core::models::OcrModelVariant::from_str(v)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("无效的 --variant `{}`，请使用 mobile 或 server", v)
+                        })?;
+                }
+                if let Some(d) = models_dir {
+                    ocr_cfg.models_dir = d.to_string_lossy().to_string();
+                }
+                if !as_json {
+                    eprintln!(
+                        "正在下载 PP-OCRv5 ({}) ONNX 模型与字典...",
+                        ocr_cfg.variant.as_str()
+                    );
+                }
+                let cached = resolve_vault_root(cli.vault.as_deref())
+                    .ok()
+                    .and_then(|r| VaultEngine::open(&r).ok())
+                    .and_then(|e| e.count_ocr_cache().ok())
+                    .unwrap_or(0);
+                let status = artvault_core::ocr::download_ocr_models(&ocr_cfg, force, cached)?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&status)?);
+                } else {
+                    println!(
+                        "PP-OCRv5 ({}) 模型安装完成！目录: {}",
+                        status.variant.as_str(),
+                        status.models_dir
+                    );
+                    for f in &status.files {
+                        println!("  - [OK] {} ({} B)", f.name, f.size_bytes);
+                    }
+                }
+            }
+            OcrAction::Run {
+                file,
+                variant,
+                models_dir,
+                no_tile,
+                min_confidence,
+            } => {
+                let mut ocr_cfg = load_global_config()
+                    .map(|g| g.agent_review.ocr)
+                    .unwrap_or_default();
+                if let Some(v) = variant.as_deref() {
+                    ocr_cfg.variant = artvault_core::models::OcrModelVariant::from_str(v)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("无效的 --variant `{}`，请使用 mobile 或 server", v)
+                        })?;
+                }
+                if let Some(d) = models_dir {
+                    ocr_cfg.models_dir = d.to_string_lossy().to_string();
+                }
+                if no_tile {
+                    ocr_cfg.enable_tiling = false;
+                }
+                if let Some(mc) = min_confidence {
+                    ocr_cfg.min_confidence = mc;
+                }
+                let res = artvault_core::ocr::run_ocr_on_file(&file, &ocr_cfg)?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!(
+                        "识别完成 [{} | {}x{} | 切片:{} | 耗时:{}ms | 共 {} 行]:",
+                        res.engine_key,
+                        res.image_width,
+                        res.image_height,
+                        if res.tiled { "开" } else { "关" },
+                        res.duration_ms,
+                        res.lines.len()
+                    );
+                    for (i, line) in res.lines.iter().enumerate() {
+                        println!(
+                            "  {:>3}. [{:.2},{:.2},{:.2},{:.2}] ({:>3.0}%) {}",
+                            i + 1,
+                            line.x,
+                            line.y,
+                            line.w,
+                            line.h,
+                            line.confidence * 100.0,
+                            line.text
+                        );
+                    }
+                }
+            }
+            OcrAction::Asset {
+                project,
+                path,
+                rev,
+                variant,
+                force,
+            } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let mut ocr_cfg = load_global_config()
+                    .map(|g| g.agent_review.ocr)
+                    .unwrap_or_default();
+                if let Some(v) = variant.as_deref() {
+                    ocr_cfg.variant = artvault_core::models::OcrModelVariant::from_str(v)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("无效的 --variant `{}`，请使用 mobile 或 server", v)
+                        })?;
+                }
+                let res = engine.ocr_asset(&project, &rev, &path, &ocr_cfg, force)?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!(
+                        "资产 `{}` 识别完成 [{} | {}x{} | {} | 耗时:{}ms | 共 {} 行]:",
+                        path,
+                        res.engine_key,
+                        res.image_width,
+                        res.image_height,
+                        if res.from_cache { "缓存命中" } else { "实时推理" },
+                        res.duration_ms,
+                        res.lines.len()
+                    );
+                    for (i, line) in res.lines.iter().enumerate() {
+                        println!(
+                            "  {:>3}. [{:.2},{:.2},{:.2},{:.2}] ({:>3.0}%) {}",
+                            i + 1,
+                            line.x,
+                            line.y,
+                            line.w,
+                            line.h,
+                            line.confidence * 100.0,
+                            line.text
+                        );
+                    }
+                }
+            }
+            OcrAction::ClearCache => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let removed = engine.clear_ocr_cache()?;
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({ "cleared": removed }))?
+                    );
+                } else {
+                    println!("已清空 OCR 缓存记录 {} 条", removed);
                 }
             }
         },

@@ -11,13 +11,16 @@ use crate::agent_review::{
     collect_directory_references, is_noise_asset_path, plan_workspace_submodules,
     stage_entry_into_workspace,
 };
+use crate::config::load_global_config;
+use crate::db::Database;
 use crate::error::{Result, VaultError};
 use crate::handler::ImageHandler;
 use crate::lint::compile_globs;
 use crate::models::{
     AgentReviewConfig, AgentRiskLevel, AgentVerdict, AssetKind, DirectoryAgentReviewRecord,
     DirectoryExportBundleResult, DirectoryReviewIssue, LinkedProjectConfig, NormalizedBBox,
-    ReviewIssueCategory, ReviewIssueSeverity, ReviewStandardConfig, RevisionEntry, StorageState,
+    OcrImageResult, OcrTextLine, ReviewIssueCategory, ReviewIssueSeverity, ReviewStandardConfig,
+    RevisionEntry, StorageState,
 };
 use crate::review_precheck::{
     analyze_image_pixels, build_review_standard_prompt_section, merge_and_normalize_issues,
@@ -296,6 +299,10 @@ fn render_svg_overlay_onto_canvas(canvas: &mut RgbaImage, svg_markup: &str) {
     }
 }
 
+fn is_fullscreen_box(b: &NormalizedBBox) -> bool {
+    b.w >= 0.94 && b.h >= 0.94
+}
+
 fn append_bbox_svg(
     svg: &mut String,
     boxes: &[NormalizedBBox],
@@ -306,10 +313,46 @@ fn append_bbox_svg(
     stroke_hex: &str,
     default_prefix: &str,
 ) {
+    let max_right = (img_x + disp_w) as f32 - 4.0;
     for (idx, b) in boxes.iter().enumerate() {
         if b.w <= 0.002 || b.h <= 0.002 {
             continue;
         }
+
+        if is_fullscreen_box(b) {
+            let inset = 8.0f32;
+            let rx = img_x as f32 + inset;
+            let ry = img_y as f32 + inset;
+            let rw = (disp_w as f32 - inset * 2.0).max(24.0);
+            let rh = (disp_h as f32 - inset * 2.0).max(24.0);
+            svg.push_str(&format!(
+                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"6\" fill=\"{}\" fill-opacity=\"0.06\" stroke=\"{}\" stroke-width=\"3\" stroke-dasharray=\"10,6\"/>",
+                rx, ry, rw, rh, stroke_hex, stroke_hex
+            ));
+            let tag_text = if b.label.trim().is_empty() {
+                format!("{} 全屏区域", default_prefix)
+            } else {
+                format!("{} 全屏：{}", default_prefix, truncate_str(b.label.trim(), 24))
+            };
+            let char_w = 13.0f32;
+            let pill_w = (tag_text.chars().count() as f32 * char_w + 20.0)
+                .clamp(120.0, (disp_w as f32 - 28.0).max(120.0));
+            let pill_h = 26.0f32;
+            let pill_x = (img_x as f32 + (disp_w as f32 - pill_w) * 0.5).max(img_x as f32 + 12.0);
+            let pill_y = img_y as f32 + 14.0;
+            svg.push_str(&format!(
+                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"5\" fill=\"{}\" fill-opacity=\"0.92\"/>",
+                pill_x, pill_y, pill_w, pill_h, stroke_hex
+            ));
+            svg.push_str(&format!(
+                "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"#FFFFFF\" font-size=\"12.5\" font-weight=\"700\" font-family=\"Microsoft YaHei, PingFang SC, SimHei, sans-serif\">{}</text>",
+                pill_x + 10.0,
+                pill_y + 17.5,
+                escape_xml(&tag_text)
+            ));
+            continue;
+        }
+
         let x0 = b.x.clamp(0.0, 0.99);
         let y0 = b.y.clamp(0.0, 0.99);
         let bw = b.w.clamp(0.01, 1.0 - x0);
@@ -334,7 +377,7 @@ fn append_bbox_svg(
         let pill_w = (tag_text.chars().count() as f32 * char_w + 16.0).clamp(52.0, 320.0);
         let pill_h = 22.0f32;
         let pill_y = if ry >= pill_h + 4.0 { ry - pill_h - 2.0 } else { ry + 4.0 };
-        let pill_x = rx.max(4.0);
+        let pill_x = rx.min((max_right - pill_w).max(4.0)).max(4.0);
 
         svg.push_str(&format!(
             "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"4\" fill=\"{}\"/>",
@@ -347,6 +390,735 @@ fn append_bbox_svg(
             escape_xml(&tag_text)
         ));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Reference Bounding-Box Refinement (OCR + Pixel + Template Match)
+// ---------------------------------------------------------------------------
+
+fn bbox_iou(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
+    let ix1 = a.0.max(b.0);
+    let iy1 = a.1.max(b.1);
+    let ix2 = (a.0 + a.2).min(b.0 + b.2);
+    let iy2 = (a.1 + a.3).min(b.1 + b.3);
+    let iw = (ix2 - ix1).max(0.0);
+    let ih = (iy2 - iy1).max(0.0);
+    let inter = iw * ih;
+    let union = (a.2 * a.3) + (b.2 * b.3) - inter;
+    if union <= 1e-6 { 0.0 } else { inter / union }
+}
+
+fn center_dist(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
+    let ax = a.0 + a.2 * 0.5;
+    let ay = a.1 + a.3 * 0.5;
+    let bx = b.0 + b.2 * 0.5;
+    let by = b.1 + b.3 * 0.5;
+    ((ax - bx).powi(2) + (ay - by).powi(2)).sqrt()
+}
+
+fn normalize_text_for_match(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '「' | '」' | '『' | '』' | '“' | '”' | '"' | '\'' | ':' | '：' | '（' | '）' | '(' | ')' | '·'))
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Extract quoted text snippets (`「...」`, `“...”`, `"..."`) and explicit `Lv.N` level anchors.
+fn extract_anchor_phrases(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let pairs = [('「', '」'), ('『', '』'), ('“', '”'), ('"', '"')];
+    let chars: Vec<char> = text.chars().collect();
+    for (open, close) in pairs {
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == open {
+                if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == close) {
+                    let seg: String = chars[i + 1..i + 1 + rel_end].iter().collect();
+                    let trimmed = seg.trim();
+                    let len = trimmed.chars().count();
+                    if (2..=14).contains(&len)
+                        && !trimmed.ends_with(".png")
+                        && !trimmed.ends_with(".jpg")
+                        && !trimmed.contains('/')
+                        && !out.iter().any(|x| x == trimmed)
+                    {
+                        out.push(trimmed.to_string());
+                    }
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    // Also detect explicit `Lv.1` .. `Lv.9` anchors (e.g. "各等级标题（Lv.1~Lv.4）左侧")
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for idx in 0..bytes.len().saturating_sub(3) {
+        if &bytes[idx..idx + 3] == b"lv." && bytes[idx + 3].is_ascii_digit() {
+            let token = format!("lv.{}", bytes[idx + 3] as char);
+            if !out.iter().any(|x| x.eq_ignore_ascii_case(&token)) {
+                out.push(token);
+            }
+        }
+    }
+    out
+}
+
+fn is_font_spec_label(label: &str) -> bool {
+    let l = label.to_ascii_lowercase();
+    ["规格", "字体", "程序字", "font", "spec", "字号", "颜色", "描边"]
+        .iter()
+        .any(|k| l.contains(k))
+}
+
+fn is_font_spec_ocr_line(text: &str) -> bool {
+    let l = text.to_ascii_lowercase();
+    [
+        "px", "像素", "颜色", "色值", "描边", "发光", "渐变", "regular", "bold", "medium",
+        "extrabold", "semibold", "noto", "sans", "楷書", "楷书", "無料", "解星", "加粗",
+        "ffffff", "fffff", "000000",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SideRelation {
+    LeftOf,
+    RightOf,
+}
+
+fn detect_side_relation(text: &str) -> Option<SideRelation> {
+    if text.contains("左侧") || text.contains("左边") || text.contains("左旁") {
+        Some(SideRelation::LeftOf)
+    } else if text.contains("右侧") || text.contains("右边") || text.contains("右旁") {
+        Some(SideRelation::RightOf)
+    } else {
+        None
+    }
+}
+
+fn ocr_line_matches_phrase(line_text: &str, phrase: &str) -> bool {
+    let ln = normalize_text_for_match(line_text);
+    let pn = normalize_text_for_match(phrase);
+    if pn.chars().count() < 2 || ln.is_empty() {
+        return false;
+    }
+    if ln.contains(&pn) {
+        return true;
+    }
+    // Handle common CJK simplified/traditional/kanji OCR confusions (e.g. 紹介 vs 绍介, 契約 vs 契约)
+    let p_chars: Vec<char> = pn.chars().collect();
+    if p_chars.len() >= 2 {
+        let matched = p_chars.iter().filter(|&&c| ln.contains(c)).count();
+        if p_chars.len() == 2 && matched == 1 && ln.chars().count() <= 4 {
+            // Only accept 1/2 overlap for known kanji-simplified pairs
+            let pairs = [('紹', '绍'), ('約', '约'), ('契', '契'), ('達', '达'), ('済', '济')];
+            return p_chars.iter().any(|&pc| {
+                pairs.iter().any(|&(a, b)| {
+                    (pc == a && ln.contains(b)) || (pc == b && ln.contains(a))
+                })
+            });
+        }
+        if p_chars.len() >= 3 && matched * 3 >= p_chars.len() * 2 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Refine a font-spec callout box by snapping to the contiguous cluster of OCR font-spec lines nearby.
+fn try_snap_font_spec_box(
+    b: &NormalizedBBox,
+    detail: &str,
+    ocr_lines: &[OcrTextLine],
+) -> Option<(f32, f32, f32, f32)> {
+    let orig = (b.x, b.y, b.w, b.h);
+    let detail_lower = detail.to_ascii_lowercase();
+
+    // Collect nearby OCR lines that look like font specification metadata
+    let mut candidates: Vec<&OcrTextLine> = ocr_lines
+        .iter()
+        .filter(|l| {
+            let rect = (l.x, l.y, l.w, l.h);
+            let dx = ((l.x + l.w * 0.5) - (b.x + b.w * 0.5)).abs();
+            let dy = ((l.y + l.h * 0.5) - (b.y + b.h * 0.5)).abs();
+            if dx > 0.14 || dy > 0.14 {
+                return false;
+            }
+            if !is_font_spec_ocr_line(&l.text) {
+                return false;
+            }
+            // Prefer lines overlapping or vertically near the AI box
+            bbox_iou(orig, rect) > 0.0 || center_dist(orig, rect) <= 0.14
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    // Pick seed line closest to AI box center (with bonus if its token appears in detail, e.g. "46px" / "ffffff")
+    candidates.sort_by(|a, b_ln| {
+        let bonus = |t: &str| -> f32 {
+            let tl = t.to_ascii_lowercase();
+            if (tl.contains("46") && detail_lower.contains("46"))
+                || (tl.contains("px") && detail_lower.contains("px"))
+                || (tl.contains("regular") && detail_lower.contains("regular"))
+                || (tl.contains("ffff") && detail_lower.contains("ffff"))
+            {
+                -0.03
+            } else {
+                0.0
+            }
+        };
+        let da = center_dist(orig, (a.x, a.y, a.w, a.h)) + bonus(&a.text);
+        let db = center_dist(orig, (b_ln.x, b_ln.y, b_ln.w, b_ln.h)) + bonus(&b_ln.text);
+        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let seed = candidates[0];
+    let mut cluster: Vec<&OcrTextLine> = vec![seed];
+    // Expand vertically to adjacent left-aligned font-spec lines
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let min_y = cluster.iter().map(|l| l.y).fold(f32::INFINITY, f32::min);
+        let max_y = cluster
+            .iter()
+            .map(|l| l.y + l.h)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let base_x = seed.x;
+        for &cand in &candidates {
+            if cluster.iter().any(|c| std::ptr::eq(*c, cand)) {
+                continue;
+            }
+            let x_aligned = (cand.x - base_x).abs() <= 0.035;
+            let y_close = cand.y <= max_y + 0.018 && (cand.y + cand.h) >= min_y - 0.018;
+            if x_aligned && y_close {
+                cluster.push(cand);
+                changed = true;
+            }
+        }
+    }
+
+    let x1 = cluster.iter().map(|l| l.x).fold(f32::INFINITY, f32::min);
+    let y1 = cluster.iter().map(|l| l.y).fold(f32::INFINITY, f32::min);
+    let x2 = cluster
+        .iter()
+        .map(|l| l.x + l.w)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let y2 = cluster
+        .iter()
+        .map(|l| l.y + l.h)
+        .fold(f32::NEG_INFINITY, f32::max);
+
+    let pad_x = 0.006f32;
+    let pad_y = 0.005f32;
+    let nx = (x1 - pad_x).clamp(0.0, 0.98);
+    let ny = (y1 - pad_y).clamp(0.0, 0.98);
+    let nw = ((x2 + pad_x) - nx).clamp(0.015, 1.0 - nx);
+    let nh = ((y2 + pad_y) - ny).clamp(0.012, 1.0 - ny);
+    Some((nx, ny, nw, nh))
+}
+
+/// Scan `ref_rgba` horizontally on the left or right of an OCR text line to find a compact icon blob.
+fn find_adjacent_icon_box_in_pixels(
+    ref_rgba: &RgbaImage,
+    anchor: &OcrTextLine,
+    side: SideRelation,
+    hint_box: &NormalizedBBox,
+) -> Option<(f32, f32, f32, f32)> {
+    let (rw, rh) = ref_rgba.dimensions();
+    if rw < 64 || rh < 64 {
+        return None;
+    }
+
+    let ax1 = (anchor.x * rw as f32).floor().max(0.0) as i32;
+    let ay1 = (anchor.y * rh as f32).floor().max(0.0) as i32;
+    let ax2 = ((anchor.x + anchor.w) * rw as f32).ceil().min(rw as f32) as i32;
+    let ay2 = ((anchor.y + anchor.h) * rh as f32).ceil().min(rh as f32) as i32;
+    let ah = (ay2 - ay1).max(10);
+
+    let band_pad_y = (ah / 3).max(4);
+    let by1 = (ay1 - band_pad_y).max(0) as u32;
+    let by2 = (ay2 + band_pad_y).min(rh as i32) as u32;
+    if by2 <= by1 + 4 {
+        return None;
+    }
+
+    // Search span covers both just outside the OCR line AND inside the anchor's leading/trailing edge
+    // (because OCR engines sometimes group a small bullet icon + text into one wide line box).
+    let ext_w = (ah as f32 * 2.0).max(hint_box.w * rw as f32 * 1.2).ceil() as i32;
+    let (sx1, sx2) = match side {
+        SideRelation::LeftOf => ((ax1 - ext_w).max(0) as u32, ax2.min(rw as i32) as u32),
+        SideRelation::RightOf => (ax1.max(0) as u32, (ax2 + ext_w).min(rw as i32) as u32),
+    };
+    if sx2 <= sx1 + 8 {
+        return None;
+    }
+
+    // Per-column local background RGB from the top & bottom margin rows at each column x:
+    // vertical borders/frames have ~0 delta against their own top/bottom border pixels, while
+    // horizontal header bars also cancel out cleanly—leaving only isolated icons and text strokes.
+    let span_w = (sx2 - sx1) as usize;
+    let mut col_bg: Vec<[i32; 3]> = Vec::with_capacity(span_w);
+    for x in sx1..sx2 {
+        let p_top = ref_rgba.get_pixel(x, by1);
+        let p_bot = ref_rgba.get_pixel(x, by2 - 1);
+        col_bg.push([
+            (p_top[0] as i32 + p_bot[0] as i32) / 2,
+            (p_top[1] as i32 + p_bot[1] as i32) / 2,
+            (p_top[2] as i32 + p_bot[2] as i32) / 2,
+        ]);
+    }
+
+    // Build per-column foreground density within the inner text height band
+    let iy1 = (ay1 - 2).max(by1 as i32) as u32;
+    let iy2 = (ay2 + 2).min(by2 as i32) as u32;
+    let mut col_active = vec![false; span_w];
+    for (ci, x) in (sx1..sx2).enumerate() {
+        let bg = col_bg[ci];
+        let mut fg_px = 0u32;
+        for y in iy1..iy2 {
+            let p = ref_rgba.get_pixel(x, y);
+            let dist = (p[0] as i32 - bg[0]).abs()
+                + (p[1] as i32 - bg[1]).abs()
+                + (p[2] as i32 - bg[2]).abs();
+            if dist >= 95 {
+                fg_px += 1;
+            }
+        }
+        if fg_px >= 2 {
+            col_active[ci] = true;
+        }
+    }
+
+    // Extract connected horizontal foreground segments (bridging tiny 1px gaps inside strokes)
+    let mut segs: Vec<(u32, u32)> = Vec::new();
+    let mut i = 0usize;
+    while i < span_w {
+        if col_active[i] {
+            let start = i;
+            let mut end = i;
+            while end + 1 < span_w {
+                if col_active[end + 1] {
+                    end += 1;
+                } else if end + 2 < span_w && col_active[end + 2] {
+                    end += 2;
+                } else {
+                    break;
+                }
+            }
+            segs.push((sx1 + start as u32, sx1 + end as u32));
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+
+    if segs.is_empty() {
+        return None;
+    }
+
+    let min_icon_w = (ah as f32 * 0.45).max(8.0) as u32;
+    let max_icon_w = (ah as f32 * 1.85).max(20.0) as u32;
+
+    // Pick the compact icon segment closest to the text on the requested side
+    let chosen: Option<(u32, u32)> = match side {
+        SideRelation::LeftOf => {
+            // Case 1: a compact segment strictly left of ax1 (classic separate icon left of OCR box)
+            let outside = segs
+                .iter()
+                .rev()
+                .find(|&&(s0, s1)| {
+                    let sw = s1 - s0 + 1;
+                    s1 <= (ax1 as u32).saturating_add(4)
+                        && sw >= min_icon_w
+                        && sw <= max_icon_w
+                        && (ax1 as u32).saturating_sub(s1) <= (ah as u32 * 2)
+                })
+                .copied();
+            if outside.is_some() {
+                outside
+            } else if segs.len() >= 2 {
+                // Case 2: OCR grouped `[icon] [gap>=3px] [text]` inside [ax1..ax2] — take the leftmost compact segment!
+                let (s0, s1) = segs[0];
+                let (n0, _) = segs[1];
+                let sw = s1 - s0 + 1;
+                let gap = n0.saturating_sub(s1);
+                if sw >= min_icon_w && sw <= max_icon_w && gap >= 3 {
+                    Some((s0, s1))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        SideRelation::RightOf => {
+            let outside = segs
+                .iter()
+                .find(|&&(s0, s1)| {
+                    let sw = s1 - s0 + 1;
+                    s0 + 4 >= ax2 as u32
+                        && sw >= min_icon_w
+                        && sw <= max_icon_w
+                        && s0.saturating_sub(ax2 as u32) <= (ah as u32 * 2)
+                })
+                .copied();
+            if outside.is_some() {
+                outside
+            } else if segs.len() >= 2 {
+                let (s0, s1) = *segs.last().unwrap();
+                let (_, p1) = segs[segs.len() - 2];
+                let sw = s1 - s0 + 1;
+                let gap = s0.saturating_sub(p1);
+                if sw >= min_icon_w && sw <= max_icon_w && gap >= 3 {
+                    Some((s0, s1))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+
+    let (ix0, ix1) = chosen?;
+    // Measure tight vertical bounds of foreground pixels in [ix0..=ix1]
+    let mut min_y = by2;
+    let mut max_y = by1;
+    for y in by1..by2 {
+        for x in ix0..=ix1 {
+            let bg = col_bg[(x - sx1) as usize];
+            let p = ref_rgba.get_pixel(x, y);
+            let dist = (p[0] as i32 - bg[0]).abs()
+                + (p[1] as i32 - bg[1]).abs()
+                + (p[2] as i32 - bg[2]).abs();
+            if dist >= 95 {
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if max_y <= min_y + 4 {
+        return None;
+    }
+
+    let pad = 4.0f32;
+    let nx = ((ix0 as f32 - pad) / rw as f32).clamp(0.0, 0.99);
+    let ny = ((min_y as f32 - pad) / rh as f32).clamp(0.0, 0.99);
+    let nw = (((ix1 - ix0 + 1) as f32 + pad * 2.0) / rw as f32).clamp(0.01, 1.0 - nx);
+    let nh = (((max_y - min_y + 1) as f32 + pad * 2.0) / rh as f32).clamp(0.01, 1.0 - ny);
+    Some((nx, ny, nw, nh))
+}
+
+/// Local multi-scale alpha-masked template matching to snap a drifted box onto an existing slice inside `ref_rgba`.
+fn try_template_match_slice_in_ref(
+    ref_rgba: &RgbaImage,
+    target_rgba: &RgbaImage,
+    hint: &NormalizedBBox,
+) -> Option<(f32, f32, f32, f32)> {
+    let (rw, rh) = ref_rgba.dimensions();
+    let (sw, sh) = target_rgba.dimensions();
+    if rw < 64 || rh < 64 || sw < 12 || sh < 12 {
+        return None;
+    }
+
+    // Downscale reference so its long edge is ~540px for <15ms search
+    let down_scale = (540.0 / rw.max(rh) as f32).min(0.5);
+    let rdw = ((rw as f32 * down_scale).round() as u32).max(32);
+    let rdh = ((rh as f32 * down_scale).round() as u32).max(32);
+    let ref_small = DynamicImage::ImageRgba8(ref_rgba.clone())
+        .resize_exact(rdw, rdh, FilterType::Triangle)
+        .to_rgba8();
+
+    // Candidate scales of target_rgba relative to full-res ref_rgba
+    let mut scales: Vec<f32> = Vec::new();
+    let est_w = (hint.w * rw as f32) / sw as f32;
+    let est_h = (hint.h * rh as f32) / sh as f32;
+    let est = (est_w + est_h) * 0.5;
+    if (0.25..=1.25).contains(&est) {
+        scales.push(est);
+    }
+    if (rw as f32 / rh as f32) < 0.75 {
+        // Portrait 1:1 mockup (e.g. 1080x2400)
+        scales.push(1.0);
+    } else {
+        // Landscape annotation sheet containing a scaled-down phone preview (~50%-65%)
+        scales.extend([0.50, 0.556, 0.60, 0.65]);
+    }
+    scales.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    scales.dedup_by(|a, b| (*a - *b).abs() < 0.04);
+
+    let hint_cx = (hint.x + hint.w * 0.5) * rdw as f32;
+    let hint_cy = (hint.y + hint.h * 0.5) * rdh as f32;
+    let win_dx = (0.14 * rdw as f32).max(24.0);
+    let win_dy = (0.20 * rdh as f32).max(32.0);
+
+    let mut global_best: Option<(f32, f32, f32, f32, f32)> = None; // (mae, nx, ny, nw, nh)
+    let mut orig_pos_mae: f32 = 999.0;
+
+    for scale in scales {
+        let tw = ((sw as f32 * scale * down_scale).round() as u32).max(6);
+        let th = ((sh as f32 * scale * down_scale).round() as u32).max(6);
+        if tw >= rdw || th >= rdh {
+            continue;
+        }
+        let tpl = DynamicImage::ImageRgba8(target_rgba.clone())
+            .resize_exact(tw, th, FilterType::Triangle)
+            .to_rgba8();
+
+        // Collect sampled opaque pixels (up to ~240 samples for speed)
+        let stride = ((tw * th) / 240).max(1) as usize;
+        let mut samples: Vec<(u32, u32, u8, u8, u8)> = Vec::new();
+        for (idx, (x, y, px)) in tpl.enumerate_pixels().enumerate() {
+            if idx % stride == 0 && px[3] >= 180 {
+                samples.push((x, y, px[0], px[1], px[2]));
+            }
+        }
+        if samples.len() < 12 {
+            continue;
+        }
+
+        let eval_at = |ox: u32, oy: u32| -> f32 {
+            let mut sum = 0u32;
+            for &(sx, sy, sr, sg, sb) in &samples {
+                let rp = ref_small.get_pixel(ox + sx, oy + sy);
+                sum += sr.abs_diff(rp[0]) as u32
+                    + sg.abs_diff(rp[1]) as u32
+                    + sb.abs_diff(rp[2]) as u32;
+            }
+            sum as f32 / (samples.len() as f32 * 3.0)
+        };
+
+        // Measure MAE at the AI's original hint center for comparison
+        let orig_ox = ((hint_cx - tw as f32 * 0.5).round() as i32)
+            .clamp(0, (rdw - tw) as i32) as u32;
+        let orig_oy = ((hint_cy - th as f32 * 0.5).round() as i32)
+            .clamp(0, (rdh - th) as i32) as u32;
+        orig_pos_mae = orig_pos_mae.min(eval_at(orig_ox, orig_oy));
+
+        let x_min = ((hint_cx - win_dx - tw as f32 * 0.5).floor() as i32).max(0) as u32;
+        let x_max = ((hint_cx + win_dx - tw as f32 * 0.5).ceil() as i32)
+            .clamp(0, (rdw - tw) as i32) as u32;
+        let y_min = ((hint_cy - win_dy - th as f32 * 0.5).floor() as i32).max(0) as u32;
+        let y_max = ((hint_cy + win_dy - th as f32 * 0.5).ceil() as i32)
+            .clamp(0, (rdh - th) as i32) as u32;
+
+        // Coarse pass (step 2) + fine 1px refinement around best
+        let mut best_local = (f32::INFINITY, orig_ox, orig_oy);
+        for oy in (y_min..=y_max).step_by(2) {
+            for ox in (x_min..=x_max).step_by(2) {
+                let mae = eval_at(ox, oy);
+                if mae < best_local.0 {
+                    best_local = (mae, ox, oy);
+                }
+            }
+        }
+        let fx0 = best_local.1.saturating_sub(2).max(x_min);
+        let fx1 = (best_local.1 + 2).min(x_max);
+        let fy0 = best_local.2.saturating_sub(2).max(y_min);
+        let fy1 = (best_local.2 + 2).min(y_max);
+        for oy in fy0..=fy1 {
+            for ox in fx0..=fx1 {
+                let mae = eval_at(ox, oy);
+                if mae < best_local.0 {
+                    best_local = (mae, ox, oy);
+                }
+            }
+        }
+
+        let nx = (best_local.1 as f32 / rdw as f32).clamp(0.0, 0.99);
+        let ny = (best_local.2 as f32 / rdh as f32).clamp(0.0, 0.99);
+        let nw = (tw as f32 / rdw as f32).clamp(0.01, 1.0 - nx);
+        let nh = (th as f32 / rdh as f32).clamp(0.01, 1.0 - ny);
+        if global_best.map(|g| best_local.0 < g.0).unwrap_or(true) {
+            global_best = Some((best_local.0, nx, ny, nw, nh));
+        }
+    }
+
+    let (best_mae, nx, ny, nw, nh) = global_best?;
+    // Only snap when the template match is genuinely confident and improves upon the AI's original box
+    if best_mae < 44.0 && (orig_pos_mae - best_mae >= 6.0 || orig_pos_mae > 50.0) {
+        Some((nx, ny, nw, nh))
+    } else {
+        None
+    }
+}
+
+/// Refine drifted `reference_boxes` for a single issue using OCR anchors, local pixel contrast, and slice template matching.
+pub(crate) fn refine_issue_reference_boxes(
+    issue: &mut DirectoryReviewIssue,
+    ref_rgba: &RgbaImage,
+    target_rgba: Option<&RgbaImage>,
+    ocr_opt: Option<&OcrImageResult>,
+) {
+    if issue.category == ReviewIssueCategory::NamingTypo || issue.reference_boxes.is_empty() {
+        return;
+    }
+
+    let combined_text = format!("{} {} {}", issue.title, issue.detail, issue.fix_action);
+    let anchors = extract_anchor_phrases(&combined_text);
+    let global_side = detect_side_relation(&combined_text);
+    let ocr_lines: &[OcrTextLine] = ocr_opt.map(|o| o.lines.as_slice()).unwrap_or(&[]);
+
+    for b in &mut issue.reference_boxes {
+        if is_fullscreen_box(b) || b.w <= 0.002 || b.h <= 0.002 {
+            continue;
+        }
+        let orig = (b.x, b.y, b.w, b.h);
+
+        // 1. Font-spec callout boxes -> snap tightly to nearby OCR font-spec line cluster
+        if !ocr_lines.is_empty() && is_font_spec_label(&b.label) {
+            if let Some((nx, ny, nw, nh)) = try_snap_font_spec_box(b, &issue.detail, ocr_lines) {
+                b.x = nx;
+                b.y = ny;
+                b.w = nw;
+                b.h = nh;
+                continue;
+            }
+        }
+
+        // 2. OCR text-anchor snapping (both directional icon-beside-text and direct quoted text)
+        if !ocr_lines.is_empty() {
+            let label_anchors = extract_anchor_phrases(&b.label);
+            let search_phrases: Vec<&String> = label_anchors.iter().chain(anchors.iter()).collect();
+            let side = detect_side_relation(&b.label).or(global_side);
+
+            let best_anchor: Option<&OcrTextLine> = search_phrases
+                .iter()
+                .flat_map(|phrase| {
+                    ocr_lines.iter().filter(move |ln| {
+                        ocr_line_matches_phrase(&ln.text, phrase)
+                            && center_dist(orig, (ln.x, ln.y, ln.w, ln.h)) <= 0.22
+                    })
+                })
+                .min_by(|a, b_ln| {
+                    let da = center_dist(orig, (a.x, a.y, a.w, a.h));
+                    let db = center_dist(orig, (b_ln.x, b_ln.y, b_ln.w, b_ln.h));
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                });
+
+            if let Some(anchor_line) = best_anchor {
+                if let Some(rel_side) = side {
+                    // Icon to the left/right of anchor text (e.g. sakura icon left of "Lv.1" or "紹介")
+                    if let Some((nx, ny, nw, nh)) =
+                        find_adjacent_icon_box_in_pixels(ref_rgba, anchor_line, rel_side, b)
+                    {
+                        b.x = nx;
+                        b.y = ny;
+                        b.w = nw;
+                        b.h = nh;
+                        continue;
+                    }
+                } else {
+                    // Direct text target (e.g. 「使用中」 badge or 「已完成结契」 art text)
+                    let a_rect = (anchor_line.x, anchor_line.y, anchor_line.w, anchor_line.h);
+                    let iou = bbox_iou(orig, a_rect);
+                    // Only intervene when the AI box missed or barely overlapped the matched text
+                    if iou < 0.12 {
+                        let pad_x = if target_rgba.is_some() {
+                            (anchor_line.w * 0.75).clamp(0.008, 0.025)
+                        } else {
+                            (anchor_line.w * 0.15).clamp(0.006, 0.02)
+                        };
+                        let pad_y = if target_rgba.is_some() {
+                            (anchor_line.h * 0.45).clamp(0.008, 0.03)
+                        } else {
+                            (anchor_line.h * 0.18).clamp(0.006, 0.02)
+                        };
+                        let nx = (anchor_line.x - pad_x).clamp(0.0, 0.98);
+                        let ny = (anchor_line.y - pad_y).clamp(0.0, 0.98);
+                        let nw = ((anchor_line.w + pad_x * 2.0)).clamp(0.015, 1.0 - nx);
+                        let nh = ((anchor_line.h + pad_y * 2.0)).clamp(0.015, 1.0 - ny);
+                        b.x = nx;
+                        b.y = ny;
+                        b.w = nw;
+                        b.h = nh;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 3. Local multi-scale alpha-masked template matching when we have the actual slice pixels
+        if let Some(t_rgba) = target_rgba {
+            if !is_font_spec_label(&b.label) {
+                if let Some((nx, ny, nw, nh)) = try_template_match_slice_in_ref(ref_rgba, t_rgba, b)
+                {
+                    b.x = nx;
+                    b.y = ny;
+                    b.w = nw;
+                    b.h = nh;
+                }
+            }
+        }
+    }
+}
+
+fn load_ocr_for_ref_entry(
+    vault_root: &Path,
+    ref_entry: &RevisionEntry,
+    memo: &mut HashMap<String, Option<OcrImageResult>>,
+) -> Option<OcrImageResult> {
+    if let Some(cached) = memo.get(&ref_entry.sha256) {
+        return cached.clone();
+    }
+
+    let app_cfg = load_global_config().ok();
+    let ocr_cfg = app_cfg
+        .as_ref()
+        .map(|c| c.agent_review.ocr.clone())
+        .unwrap_or_default();
+
+    // 1. Fast path: read existing SQLite ocr_cache (never triggers inference if already cached)
+    let db_path = vault_root.join("vault.db");
+    if db_path.is_file() {
+        if let Ok(db) = Database::open_fast(&db_path) {
+            let preferred_key = ocr_cfg.variant.engine_key();
+            let mut try_keys: Vec<&str> = vec![preferred_key, "pp-ocrv5-server", "pp-ocrv5-mobile"];
+            try_keys.dedup();
+            for ek in try_keys {
+                if let Ok(Some(mut res)) = db.get_ocr_cache(&ref_entry.sha256, ek) {
+                    let min_conf = ocr_cfg.min_confidence.clamp(0.0, 1.0);
+                    res.lines.retain(|l| l.confidence >= min_conf);
+                    memo.insert(ref_entry.sha256.clone(), Some(res.clone()));
+                    return Some(res);
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: if OCR is enabled & local models are ready, run once on the ref image and cache it
+    if ocr_cfg.enabled && crate::ocr::is_ocr_ready(&ocr_cfg) {
+        let bp = blob_path(vault_root, &ref_entry.sha256);
+        let file_opt = if bp.is_file() {
+            Some(bp)
+        } else {
+            ref_entry
+                .preview_key
+                .as_deref()
+                .and_then(|pk| existing_preview_path(vault_root, pk))
+        };
+        if let Some(img_path) = file_opt {
+            if let Ok(mut res) = crate::ocr::run_ocr_on_file(&img_path, &ocr_cfg) {
+                res.sha256 = ref_entry.sha256.clone();
+                if db_path.is_file() {
+                    if let Ok(db) = Database::open_fast(&db_path) {
+                        let _ = db.save_ocr_cache(&res);
+                    }
+                }
+                memo.insert(ref_entry.sha256.clone(), Some(res.clone()));
+                return Some(res);
+            }
+        }
+    }
+
+    memo.insert(ref_entry.sha256.clone(), None);
+    None
 }
 
 /// Render a standalone annotated PNG for a problem slice (`annotated/slices/P0-01_xxx.png`).
@@ -537,8 +1309,12 @@ pub fn render_annotated_slice_png(
 
     svg.push_str(&extra_overlay_svg);
 
-    // Draw AI/deterministic target_boxes (skip duplicate tight_bbox box if transparent_waste already drew green box)
-    if issue.pixel_overlay != "transparent_waste" {
+    // Draw AI/deterministic target_boxes:
+    // - skip duplicate tight_bbox box if transparent_waste already drew green box
+    // - skip bounding boxes for pure filename issues (naming_typo) so whole-slice amber frames don't add noise
+    if issue.pixel_overlay != "transparent_waste"
+        && issue.category != ReviewIssueCategory::NamingTypo
+    {
         append_bbox_svg(
             &mut svg,
             &issue.target_boxes,
@@ -1466,9 +2242,13 @@ pub fn export_directory_review_bundle(
     }
 
     // 2. Render grouped annotated reference PNGs for included issues pointing to reference_path
+    // Skip pure filename issues (`NamingTypo`): attaching full mockup sheets adds noise and risks drifted boxes.
     let mut ref_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, iss) in updated_issues.iter().enumerate() {
-        if !iss.included || iss.reference_path.trim().is_empty() {
+        if !iss.included
+            || iss.reference_path.trim().is_empty()
+            || iss.category == ReviewIssueCategory::NamingTypo
+        {
             continue;
         }
         if let Some(ref_entry) = find_entry(&iss.reference_path) {
@@ -1480,10 +2260,41 @@ pub fn export_directory_review_bundle(
     }
 
     let mut annotated_ref_count = 0usize;
+    let mut ocr_memo: HashMap<String, Option<OcrImageResult>> = HashMap::new();
     for (ref_idx, (ref_rel, issue_indices)) in ref_groups.into_iter().enumerate() {
         let Some(ref_entry) = find_entry(&ref_rel) else {
             continue;
         };
+
+        // Deterministically refine drifted AI reference_boxes using cached/local OCR + pixel/template matching
+        if let Some(ref_rgba) = load_entry_rgba(vault_root, ref_entry) {
+            let needs_ocr = issue_indices.iter().any(|&i| {
+                updated_issues[i]
+                    .reference_boxes
+                    .iter()
+                    .any(|b| !is_fullscreen_box(b))
+            });
+            let ocr_opt = if needs_ocr {
+                load_ocr_for_ref_entry(vault_root, ref_entry, &mut ocr_memo)
+            } else {
+                None
+            };
+            for &i in &issue_indices {
+                let target_rgba = if !updated_issues[i].target_path.trim().is_empty() {
+                    find_entry(&updated_issues[i].target_path)
+                        .and_then(|te| load_entry_rgba(vault_root, te))
+                } else {
+                    None
+                };
+                refine_issue_reference_boxes(
+                    &mut updated_issues[i],
+                    &ref_rgba,
+                    target_rgba.as_ref(),
+                    ocr_opt.as_ref(),
+                );
+            }
+        }
+
         let safe_stem = sanitize_path_segment(stem_of(&ref_entry.rel_path), "ref");
         let fname = format!("ref_{:02}_{}.png", ref_idx + 1, safe_stem);
         let dest = refs_dir.join(&fname);
@@ -1599,6 +2410,12 @@ pub struct PreparedSubmodule {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreparedReferenceOcr {
+    pub rel_path: String,
+    pub result: crate::models::OcrImageResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreparedDirectoryReview {
     pub project_id: String,
     pub project_name: String,
@@ -1618,6 +2435,8 @@ pub struct PreparedDirectoryReview {
     pub host_summary_lines: Vec<String>,
     pub linked_code_lines: Vec<String>,
     pub linked_projects: Vec<LinkedProjectConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_ocr: Vec<PreparedReferenceOcr>,
 }
 
 fn build_prepared_item(
@@ -1861,6 +2680,23 @@ pub fn prepare_directory_review(
 
     let rubric_markdown = build_review_standard_prompt_section(&standard, Some(&precheck));
 
+    // Automatically run cached PP-OCRv5 on reference/annotation sheets if enabled & models are ready
+    let mut reference_ocr = Vec::new();
+    let mut ocr_md_pairs = Vec::new();
+    if effective_cfg.ocr.enabled && crate::ocr::is_ocr_ready(&effective_cfg.ocr) {
+        for &r in &ref_entries {
+            if let Ok(res) =
+                crate::ocr::ocr_revision_entry_cached(engine, r, &effective_cfg.ocr, false)
+            {
+                ocr_md_pairs.push((r.rel_path.clone(), res.clone()));
+                reference_ocr.push(PreparedReferenceOcr {
+                    rel_path: r.rel_path.clone(),
+                    result: res,
+                });
+            }
+        }
+    }
+
     let prepared = PreparedDirectoryReview {
         project_id: project.id,
         project_name: project.name,
@@ -1881,10 +2717,15 @@ pub fn prepare_directory_review(
         host_summary_lines: precheck.external_context.host_summary_lines,
         linked_code_lines: precheck.external_context.linked_code_lines,
         linked_projects: active_linked,
+        reference_ocr,
     };
 
     if let Some(ws) = ws_dir_opt.as_deref() {
         let _ = fs::write(ws.join("REVIEW_RUBRIC.md"), &rubric_markdown);
+        if !ocr_md_pairs.is_empty() {
+            let ocr_md = crate::ocr::build_ocr_references_markdown(&ocr_md_pairs);
+            let _ = fs::write(ws.join("OCR_REFERENCES.md"), ocr_md);
+        }
         if let Ok(json_str) = serde_json::to_string_pretty(&prepared) {
             let _ = fs::write(ws.join("MANIFEST.json"), json_str);
         }
@@ -2400,5 +3241,238 @@ mod tests {
         assert_eq!(res2.annotated_slice_count, 0);
         assert!(updated2[1].annotated_slice_rel.is_none());
         assert!(!Path::new(&res.export_dir).join(slice_rel).exists());
+
+        // NamingTypo issues should render annotated_slice_rel but skip noisy annotated_ref_rel
+        let typo_issues = vec![DirectoryReviewIssue {
+            id: "P1-01".into(),
+            severity: ReviewIssueSeverity::P1,
+            category: ReviewIssueCategory::NamingTypo,
+            module_path: "UI/growth".into(),
+            target_path: "UI/growth/growth_icon_star.png".into(),
+            reference_path: "UI/growth/好感度效果图.png".into(),
+            title: "命名拼写笔误".into(),
+            detail: "文件名拼写笔误".into(),
+            fix_action: "请更正文件名".into(),
+            source: "hybrid".into(),
+            included: true,
+            ..Default::default()
+        }];
+        let (res3, updated3) = export_directory_review_bundle(
+            vault_root,
+            "proj-1",
+            "大富豪-美术",
+            "rev1",
+            "UI/growth",
+            "codex",
+            "gemini-4",
+            "仅命名拼写问题",
+            &entries,
+            &typo_issues,
+            None,
+            &std_cfg,
+            Some(Path::new(&res.export_dir)),
+        )
+        .unwrap();
+        assert_eq!(res3.annotated_slice_count, 1);
+        assert_eq!(res3.annotated_ref_count, 0);
+        assert!(updated3[0].annotated_slice_rel.is_some());
+        assert!(updated3[0].annotated_ref_rel.is_none());
+    }
+
+    #[test]
+    fn refine_reference_boxes_fixes_drifted_ocr_icon_font_spec_and_template_match() {
+        // 1. OCR font-spec cluster snapping + direct quoted text snapping (P1-03 style)
+        let ref_sheet = RgbaImage::from_pixel(1000, 900, Rgba([18, 18, 24, 255]));
+        let ocr = OcrImageResult {
+            sha256: "deadbeef".into(),
+            engine_key: "pp-ocrv5-mobile".into(),
+            image_width: 1000,
+            image_height: 900,
+            tiled: false,
+            lines: vec![
+                OcrTextLine {
+                    text: "使用中".into(),
+                    confidence: 0.99,
+                    x: 0.413,
+                    y: 0.520,
+                    w: 0.015,
+                    h: 0.043,
+                    px_box: [413, 468, 428, 507],
+                },
+                OcrTextLine {
+                    text: "玉楷書激無料版v7改Regular".into(),
+                    confidence: 0.98,
+                    x: 0.134,
+                    y: 0.528,
+                    w: 0.170,
+                    h: 0.013,
+                    px_box: [134, 475, 304, 487],
+                },
+                OcrTextLine {
+                    text: "46px".into(),
+                    confidence: 1.0,
+                    x: 0.133,
+                    y: 0.545,
+                    w: 0.031,
+                    h: 0.015,
+                    px_box: [133, 490, 164, 504],
+                },
+                OcrTextLine {
+                    text: "颜色：ffffff".into(),
+                    confidence: 1.0,
+                    x: 0.134,
+                    y: 0.563,
+                    w: 0.064,
+                    h: 0.013,
+                    px_box: [134, 507, 198, 518],
+                },
+            ],
+            duration_ms: 10,
+            from_cache: true,
+            created_at: 0,
+        };
+        let mut p13 = DirectoryReviewIssue {
+            id: "P1-03".into(),
+            severity: ReviewIssueSeverity::P1,
+            category: ReviewIssueCategory::TextSpecConflict,
+            title: "「使用中」程序字标注与烤字切图冲突".into(),
+            detail: "标注图给出了程序字规格（Regular / 46px / 颜色 ffffff），但切图已烤字「使用中」。".into(),
+            reference_boxes: vec![
+                NormalizedBBox {
+                    x: 0.405,
+                    y: 0.415, // drifted UP by ~10.5%!
+                    w: 0.045,
+                    h: 0.105,
+                    label: "角标位置".into(),
+                },
+                NormalizedBBox {
+                    x: 0.145,
+                    y: 0.505, // drifted UP and truncated on left/right/bottom!
+                    w: 0.145,
+                    h: 0.055,
+                    label: "程序字规格标注".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let dummy_slice = RgbaImage::from_pixel(40, 90, Rgba([180, 130, 110, 255]));
+        refine_issue_reference_boxes(&mut p13, &ref_sheet, Some(&dummy_slice), Some(&ocr));
+        // Box 0 must now enclose 「使用中」 (y=0.520..0.563)
+        assert!(p13.reference_boxes[0].y <= 0.520 && p13.reference_boxes[0].y + p13.reference_boxes[0].h >= 0.563);
+        // Box 1 must now enclose the full 3-line font spec (x=0.133..0.304, y=0.528..0.576)
+        assert!(p13.reference_boxes[1].x <= 0.133);
+        assert!(p13.reference_boxes[1].x + p13.reference_boxes[1].w >= 0.304);
+        assert!(p13.reference_boxes[1].y <= 0.528);
+        assert!(p13.reference_boxes[1].y + p13.reference_boxes[1].h >= 0.576);
+
+        // 2. Directional icon-beside-text pixel snapping (P0-02 style: sakura icon left of "Lv.1")
+        let mut popup = RgbaImage::from_pixel(540, 1200, Rgba([26, 30, 48, 255]));
+        // Draw bright blue-purple icon at x=58..76 (0.107..0.141), y=408..426 (0.340..0.355)
+        for y in 408..426 {
+            for x in 58..76 {
+                popup.put_pixel(x, y, Rgba([150, 165, 255, 255]));
+            }
+        }
+        // Clean dark gap at x=77..83, then yellow "Lv.1" glyphs at x=84..128
+        for y in 408..426 {
+            for x in 84..128 {
+                popup.put_pixel(x, y, Rgba([250, 220, 140, 255]));
+            }
+        }
+        let ocr_popup = OcrImageResult {
+            sha256: "popup".into(),
+            engine_key: "pp-ocrv5-mobile".into(),
+            image_width: 540,
+            image_height: 1200,
+            tiled: false,
+            lines: vec![OcrTextLine {
+                text: "Lv.1".into(),
+                confidence: 0.99,
+                x: 0.107, // simulate OCR grouping icon+text together (just like RapidOCR did!)
+                y: 0.340,
+                w: 0.130,
+                h: 0.016,
+                px_box: [58, 408, 128, 427],
+            }],
+            duration_ms: 10,
+            from_cache: true,
+            created_at: 0,
+        };
+        let mut p02 = DirectoryReviewIssue {
+            id: "P0-02".into(),
+            severity: ReviewIssueSeverity::P0,
+            category: ReviewIssueCategory::MissingSlice,
+            title: "缺少弹窗蓝紫色小樱花图标".into(),
+            detail: "效果图中各等级标题（Lv.1~Lv.4）左侧有一朵蓝紫色五瓣小樱花图标。".into(),
+            reference_boxes: vec![NormalizedBBox {
+                x: 0.145, // drifted right onto the "L" of Lv.1!
+                y: 0.340,
+                w: 0.040,
+                h: 0.020,
+                label: "缺少蓝紫色小樱花图标".into(),
+            }],
+            ..Default::default()
+        };
+        refine_issue_reference_boxes(&mut p02, &popup, None, Some(&ocr_popup));
+        // Must snap left onto the icon (center near x=0.124, not 0.165!)
+        let cx = p02.reference_boxes[0].x + p02.reference_boxes[0].w * 0.5;
+        assert!((cx - 0.124).abs() < 0.015, "expected icon center ~0.124, got {}", cx);
+
+        // 3. Multi-scale local template matching snapping a drifted slice box on portrait mockup
+        let mut mockup = RgbaImage::from_pixel(540, 1200, Rgba([22, 26, 36, 255]));
+        let mut badge = RgbaImage::from_pixel(60, 100, Rgba([0, 0, 0, 0]));
+        for y in 6..94 {
+            for x in 6..54 {
+                let c = if (x + y) % 10 < 5 {
+                    Rgba([235, 110, 90, 255])
+                } else {
+                    Rgba([250, 235, 195, 255])
+                };
+                badge.put_pixel(x, y, c);
+                mockup.put_pixel(120 + x, 600 + y, c); // true position: x=0.222, y=0.500
+            }
+        }
+        let mut drifted_slice = DirectoryReviewIssue {
+            id: "P0-09".into(),
+            severity: ReviewIssueSeverity::P0,
+            category: ReviewIssueCategory::WrongSlice,
+            title: "角标图案差异".into(),
+            reference_boxes: vec![NormalizedBBox {
+                x: 0.22,
+                y: 0.40, // drifted UP by 0.10 (120px)
+                w: 0.11,
+                h: 0.085,
+                label: "角标位置".into(),
+            }],
+            ..Default::default()
+        };
+        refine_issue_reference_boxes(&mut drifted_slice, &mockup, Some(&badge), None);
+        assert!(
+            (drifted_slice.reference_boxes[0].y - 0.50).abs() < 0.025,
+            "expected template match y~0.50, got {}",
+            drifted_slice.reference_boxes[0].y
+        );
+
+        // 4. Fullscreen box is preserved and rendered as dashed inset banner
+        let mut fs_issue = DirectoryReviewIssue {
+            id: "P0-03".into(),
+            severity: ReviewIssueSeverity::P0,
+            category: ReviewIssueCategory::MissingSlice,
+            title: "全屏背景差异".into(),
+            reference_boxes: vec![NormalizedBBox {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+                label: "缺少教堂背景".into(),
+            }],
+            ..Default::default()
+        };
+        refine_issue_reference_boxes(&mut fs_issue, &mockup, None, None);
+        assert_eq!(fs_issue.reference_boxes[0].w, 1.0);
+        let mut svg = String::new();
+        append_bbox_svg(&mut svg, &fs_issue.reference_boxes, 18, 18, 540, 1200, "#EF4444", "P0-03");
+        assert!(svg.contains("stroke-dasharray=\"10,6\""));
+        assert!(svg.contains("P0-03 全屏：缺少教堂背景"));
     }
 }

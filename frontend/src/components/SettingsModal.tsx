@@ -4,12 +4,14 @@ import {
   CheckCircle2,
   Copy,
   Database,
+  Download,
   FolderOpen,
   HardDrive,
   Loader2,
   Moon,
   RefreshCw,
   RotateCcw,
+  ScanText,
   ShieldCheck,
   Sun,
   Terminal,
@@ -18,8 +20,9 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
-import { api, formatBytes, pickDirectory } from "../api/tauri";
+import { api, formatBytes, pickDirectory, pickImageFile } from "../api/tauri";
 import { useVaultStore, type SettingsTab } from "../store/useVaultStore";
+import { useOcrStore } from "../store/useOcrStore";
 import {
   getEffortCliHint,
   getEffortOptionsForTool,
@@ -33,6 +36,10 @@ import type {
   AgentToolKind,
   AgentToolStatus,
   GcReport,
+  OcrConfig,
+  OcrImageResult,
+  OcrModelVariant,
+  OcrStatus,
   VaultVerifyReport,
 } from "../types";
 
@@ -47,6 +54,19 @@ const DEFAULT_SHARED_GLOBS = [
   "**/公共/**",
   "**/通用/**",
 ];
+
+const DEFAULT_OCR_CONFIG: OcrConfig = {
+  enabled: true,
+  variant: "mobile",
+  models_dir: "",
+  enable_tiling: true,
+  tile_trigger_px: 1800,
+  tile_size_px: 1280,
+  tile_overlap_px: 200,
+  min_confidence: 0.6,
+  max_lines_in_prompt: 200,
+  only_reference_images: true,
+};
 
 const DEFAULT_AGENT_CONFIG: AgentReviewConfig = {
   enabled: true,
@@ -65,6 +85,7 @@ const DEFAULT_AGENT_CONFIG: AgentReviewConfig = {
     pi: { executable_path: "", model: "", reasoning_effort: "", extra_args: "" },
     agy: { executable_path: "", model: "", reasoning_effort: "", extra_args: "" },
   },
+  ocr: DEFAULT_OCR_CONFIG,
 };
 
 // Session-level cache so re-opening Settings -> Agent tab is instantaneous with zero subprocess spawns.
@@ -108,6 +129,13 @@ export const SettingsModal: React.FC = () => {
   const [gcReport, setGcReport] = useState<GcReport | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [verifyReport, setVerifyReport] = useState<VaultVerifyReport | null>(null);
+  // PP-OCRv5 states
+  const [ocrStatus, setOcrStatus] = useState<OcrStatus | null>(null);
+  const [ocrLoadingStatus, setOcrLoadingStatus] = useState(false);
+  const [ocrDownloading, setOcrDownloading] = useState(false);
+  const [ocrTesting, setOcrTesting] = useState(false);
+  const [ocrTestResult, setOcrTestResult] = useState<OcrImageResult | null>(null);
+  const [ocrTestFile, setOcrTestFile] = useState<string>("");
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -126,16 +154,93 @@ export const SettingsModal: React.FC = () => {
       setAgentCfg({
         ...DEFAULT_AGENT_CONFIG,
         ...loadedAgent,
+        ocr: { ...DEFAULT_OCR_CONFIG, ...(loadedAgent.ocr ?? {}) },
         base_prompt: loadedAgent.base_prompt?.trim()
           ? loadedAgent.base_prompt
           : FALLBACK_BASE_PROMPT,
       });
       setTestRes(null);
+      setOcrTestResult(null);
+      setOcrTestFile("");
       setGcReport(null);
       setVerifyReport(null);
       refreshDetection();
     }
   }, [settingsModalOpen, settingsInitialTab, globalConfig]);
+
+  const ocrCfg: OcrConfig = { ...DEFAULT_OCR_CONFIG, ...(agentCfg.ocr ?? {}) };
+
+  const updateOcrCfg = (patch: Partial<OcrConfig>) => {
+    setAgentCfg((prev) => ({
+      ...prev,
+      ocr: { ...DEFAULT_OCR_CONFIG, ...(prev.ocr ?? {}), ...patch },
+    }));
+  };
+
+  const refreshOcrStatus = async (variant?: OcrModelVariant, modelsDir?: string) => {
+    setOcrLoadingStatus(true);
+    try {
+      const st = await api.getOcrStatus(
+        variant ?? ocrCfg.variant,
+        modelsDir ?? ocrCfg.models_dir,
+      );
+      setOcrStatus(st);
+    } catch {
+      // ignore
+    } finally {
+      setOcrLoadingStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!settingsModalOpen || tab !== "agent") return;
+    refreshOcrStatus(ocrCfg.variant, ocrCfg.models_dir);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsModalOpen, tab, ocrCfg.variant, ocrCfg.models_dir]);
+
+  const handleDownloadOcrModels = async (force = false) => {
+    setOcrDownloading(true);
+    try {
+      const st = await api.downloadOcrModels(ocrCfg.variant, ocrCfg.models_dir, force);
+      setOcrStatus(st);
+      showToast("success", `PP-OCRv5 (${st.variant}) 模型下载完成，已就绪`);
+    } catch (e) {
+      showToast("error", `下载 PP-OCRv5 模型失败: ${String(e)}`);
+    } finally {
+      setOcrDownloading(false);
+    }
+  };
+
+  const handleTestOcrImage = async () => {
+    const file = await pickImageFile("选择一张标注图/设计稿测试 PP-OCRv5 识别");
+    if (!file) return;
+    setOcrTestFile(file);
+    setOcrTesting(true);
+    setOcrTestResult(null);
+    try {
+      const res = await api.runOcrOnFile(file, ocrCfg);
+      setOcrTestResult(res);
+      showToast(
+        "success",
+        `识别完成：提取 ${res.lines.length} 条文字（耗时 ${(res.duration_ms / 1000).toFixed(2)}s）`,
+      );
+    } catch (e) {
+      showToast("error", `OCR 识别测试失败: ${String(e)}`);
+    } finally {
+      setOcrTesting(false);
+    }
+  };
+
+  const handleClearOcrCache = async () => {
+    try {
+      const n = await api.clearOcrCache();
+      useOcrStore.getState().clearLocalResults();
+      await refreshOcrStatus();
+      showToast("info", `已清空 ${n} 条 OCR 识别缓存`);
+    } catch (e) {
+      showToast("error", `清空缓存失败: ${String(e)}`);
+    }
+  };
 
   const activeTool = agentCfg.active_tool;
   const activeProfile: AgentProfileConfig = agentCfg.profiles[activeTool] ?? {
@@ -365,7 +470,13 @@ export const SettingsModal: React.FC = () => {
 "${cliBin}" sync --project "${activeProjectName}" --from baseline --rev latest --status approved --write-unity-meta --json
 
 # 7. 全部消化完毕后推进当前 UI 基线
-"${cliBin}" baseline set --project "${activeProjectName}" --rev latest --json`;
+"${cliBin}" baseline set --project "${activeProjectName}" --rev latest --json
+
+# 8. 本地离线 PP-OCRv5 标注图文字识别（安装模型 / 单图测试 / 按仓库资产识别并缓存）
+"${cliBin}" ocr status --json
+"${cliBin}" ocr install --variant mobile --json
+"${cliBin}" ocr run --file "D:\\tmp\\spec_annotated.png" --json
+"${cliBin}" ocr asset --project "${activeProjectName}" --path "大厅/大厅-标注.png" --json`;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
@@ -979,6 +1090,253 @@ export const SettingsModal: React.FC = () => {
                     className="w-full bg-bg-base border border-border-subtle rounded-lg p-2.5 text-text-primary placeholder:text-text-muted focus:outline-none focus:border-indigo-500"
                   />
                 </div>
+              </div>
+
+              {/* 4. Local Offline PP-OCRv5 Annotation OCR Module */}
+              <div className="p-4 rounded-xl bg-bg-base/60 border border-border-subtle space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ScanText className="w-4 h-4 text-emerald-400" />
+                    <span className="font-semibold text-text-primary">
+                      4. 标注图本地 OCR 引擎（PP-OCRv5 · 离线 ONNX）
+                    </span>
+                    {ocrStatus && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                          ocrStatus.ready
+                            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                            : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                        }`}
+                      >
+                        {ocrStatus.ready ? "模型已就绪" : "尚未下载模型"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => refreshOcrStatus()}
+                      disabled={ocrLoadingStatus}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-[11px] text-text-secondary cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${ocrLoadingStatus ? "animate-spin" : ""}`} />
+                      检查状态
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadOcrModels(false)}
+                      disabled={ocrDownloading}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      {ocrDownloading ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Download className="w-3 h-3" />
+                      )}
+                      {ocrDownloading
+                        ? "下载中..."
+                        : ocrStatus?.ready
+                          ? "校验/补齐模型"
+                          : "一键下载模型"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleTestOcrImage}
+                      disabled={ocrTesting || !ocrStatus?.ready}
+                      title={ocrStatus?.ready ? "选择任意本地标注图测试识别" : "请先下载 PP-OCRv5 模型"}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-[11px] font-medium cursor-pointer disabled:opacity-40"
+                    >
+                      {ocrTesting ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Zap className="w-3 h-3" />
+                      )}
+                      {ocrTesting ? "识别中..." : "选图测试"}
+                    </button>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-text-muted leading-relaxed">
+                  Agent 审核目录或变更批次时，自动用本地 PP-OCRv5 对高分辨率原始参考图/标注图提取精确字面（字号、色值、尺寸、间距、命名）及归一化坐标，并按内容哈希缓存在 SQLite 中，避免多模态大模型看缩放图时漏读或误读小字。
+                </p>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-text-primary">
+                    <input
+                      type="checkbox"
+                      checked={ocrCfg.enabled}
+                      onChange={(e) => updateOcrCfg({ enabled: e.target.checked })}
+                      className="accent-emerald-500"
+                    />
+                    Agent 审核时自动对参考图 / 标注图执行 PP-OCRv5 原图识别并注入上下文
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-text-secondary">
+                    <input
+                      type="checkbox"
+                      checked={ocrCfg.enable_tiling}
+                      onChange={(e) => updateOcrCfg({ enable_tiling: e.target.checked })}
+                      className="accent-emerald-500"
+                    />
+                    大图滑窗切片（&gt;{ocrCfg.tile_trigger_px}px 防小字漏检）
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      [
+                        "mobile",
+                        "PP-OCRv5 Mobile（推荐 · ~21 MB）",
+                        "普通办公机 CPU 秒出，中英数字色值稳定，体积轻量",
+                      ],
+                      [
+                        "server",
+                        "PP-OCRv5 Server（高精度 · ~165 MB）",
+                        "适合超密集小字、复杂渐变花底图或手写批注",
+                      ],
+                    ] as [OcrModelVariant, string, string][]
+                  ).map(([variant, title, desc]) => (
+                    <label
+                      key={variant}
+                      className={`p-2.5 rounded-xl border cursor-pointer ${
+                        ocrCfg.variant === variant
+                          ? "bg-emerald-600/15 border-emerald-500/60"
+                          : "bg-bg-surface/60 border-border-subtle hover:border-border-strong"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="radio"
+                          name="ocr_model_variant"
+                          checked={ocrCfg.variant === variant}
+                          onChange={() => updateOcrCfg({ variant })}
+                          className="accent-emerald-500"
+                        />
+                        <span className="font-medium text-text-primary text-[11.5px]">{title}</span>
+                      </div>
+                      <p className="text-[10.5px] text-text-muted mt-1 leading-snug">{desc}</p>
+                    </label>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-3 gap-3 items-end">
+                  <div className="col-span-2">
+                    <label className="block text-text-secondary mb-1">
+                      模型保存目录（留空使用默认配置目录）
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        value={ocrCfg.models_dir}
+                        onChange={(e) => updateOcrCfg({ models_dir: e.target.value })}
+                        placeholder={ocrStatus?.models_dir || "自动存放在应用配置目录/models/pp-ocrv5"}
+                        className="flex-1 bg-bg-surface border border-border-subtle rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-text-primary"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const picked = await pickDirectory("选择 PP-OCRv5 模型目录");
+                          if (picked) updateOcrCfg({ models_dir: picked });
+                        }}
+                        className="px-2 py-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary cursor-pointer"
+                        title="浏览目录"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-text-secondary mb-1">
+                      最低置信度 ({Math.round(ocrCfg.min_confidence * 100)}%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0.1}
+                      max={0.95}
+                      step={0.05}
+                      value={ocrCfg.min_confidence}
+                      onChange={(e) =>
+                        updateOcrCfg({
+                          min_confidence: Math.max(
+                            0.1,
+                            Math.min(0.95, Number(e.target.value) || 0.6),
+                          ),
+                        })
+                      }
+                      className="w-full bg-bg-surface border border-border-subtle rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-text-primary"
+                    />
+                  </div>
+                </div>
+
+                {ocrStatus && (
+                  <div className="p-2.5 rounded-lg bg-bg-surface/70 border border-border-subtle text-[11px] space-y-1.5">
+                    <div className="flex items-center justify-between text-text-secondary">
+                      <span>
+                        已缓存识别图：<strong className="text-text-primary">{ocrStatus.cached_images}</strong> 张
+                      </span>
+                      {ocrStatus.cached_images > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearOcrCache}
+                          className="inline-flex items-center gap-1 text-[10.5px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          清空缓存
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {ocrStatus.files.map((f) => (
+                        <div
+                          key={f.name}
+                          className={`px-2 py-1 rounded border font-mono text-[10px] truncate ${
+                            f.exists
+                              ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                              : "bg-bg-base border-border-subtle text-text-muted"
+                          }`}
+                          title={`${f.name} (${formatBytes(f.size_bytes)} / 预期 ${formatBytes(f.expected_bytes)})`}
+                        >
+                          {f.exists ? "✓" : "○"} {f.role}: {f.exists ? formatBytes(f.size_bytes) : "未下载"}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {ocrTestResult && (
+                  <div className="p-3 rounded-lg bg-[#0b0e14] border border-emerald-500/30 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-emerald-300 font-medium truncate">
+                        测试结果：{ocrTestFile.split(/[\\/]/).pop()} ({ocrTestResult.image_width}×
+                        {ocrTestResult.image_height} · {ocrTestResult.engine_key} ·{" "}
+                        {ocrTestResult.tiled ? "滑窗切片" : "全图"} ·{" "}
+                        {(ocrTestResult.duration_ms / 1000).toFixed(2)}s)
+                      </span>
+                      <span className="text-text-muted shrink-0">
+                        共 {ocrTestResult.lines.length} 行
+                      </span>
+                    </div>
+                    <div className="max-h-40 overflow-y-auto space-y-1 font-mono text-[10.5px] text-slate-200">
+                      {ocrTestResult.lines.length === 0 ? (
+                        <div className="text-text-muted">未检测到超过置信度阈值的文字。</div>
+                      ) : (
+                        ocrTestResult.lines.map((line, i) => (
+                          <div key={i} className="flex items-start gap-2">
+                            <span className="text-slate-500 shrink-0 w-6 text-right">{i + 1}.</span>
+                            <span className="text-emerald-400/80 shrink-0">
+                              [{line.x.toFixed(2)},{line.y.toFixed(2)}]
+                            </span>
+                            <span className="text-slate-100 break-all flex-1">{line.text}</span>
+                            <span className="text-slate-400 shrink-0">
+                              {Math.round(line.confidence * 100)}%
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

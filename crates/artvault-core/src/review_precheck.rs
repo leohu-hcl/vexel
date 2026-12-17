@@ -936,13 +936,14 @@ pub fn build_review_standard_prompt_section(
 ) -> String {
     let mut out = String::new();
     out.push_str("\n### 【★ 强制执行的项目验收标准（严审清单 vs 明确不关心清单）】\n");
-    out.push_str("你的审核定位是【程序 UI 接入视角的交付物完整性与一致性验收】：核心只检查 **「效果图/标注图需要的切图有没有给齐、切图与基准图之间是否存在差异、以及命名拼写/语义绑定问题」**。\n");
-    out.push_str("**美术效果图是怎么设计的，我们就怎么用**——绝不越界替美术/策划评判画面好不好看、效果对不对、内容有没有错别字、造型为什么不对称或文件是不是临时命名。\n\n");
+    out.push_str("你的审核定位是【程序 UI 接入视角的交付物完整性与一致性验收】：核心只检查 **「效果图/标注图需要的切图有没有给齐、切图与基准图之间是否存在差异、以及文件名英文拼写或命名冲突问题」**。\n");
+    out.push_str("**美术效果图是怎么设计的，我们就怎么用**——只核对图片资源本身是否齐全准确，不关注交互逻辑，也绝不越界替美术/策划评判画面好不好看、效果对不对、内容有没有错别字、造型为什么不对称或文件是不是临时命名。\n\n");
 
     out.push_str("#### 1. P0 阻断项（仅限以下情况才标 `p0`）\n");
     if standard.check_missing_slices {
         out.push_str("- **没切图 / 漏切 (`missing_slice`)**：效果图或标注图上明确存在、需要程序拼 UI 用的独立视觉元件，但在当前目录、公共目录（如 `General/`）和宿主工程已有资产中均找不到对应切图。\n");
         out.push_str("  - **重点查差异**：请同时对照【效果图】与【标注图】——若两者对同一模块展示或指定的资源存在差异（例如效果图有某个独立元素但未切图、或标注图明确指定了切图名但目录缺失），必须明确指出来！\n");
+        out.push_str("  - **基准图内部口径冲突需客观表述**：若【效果图】与【标注图文字说明】本身互相矛盾（例如效果图画了新背景，但标注图明确写「与 XX 界面基本一致 / 复用已有素材」），请勿武断断言「肯定漏切」，应在标题与建议中如实点出「效果图与标注图存在差异」，请美术确认是需补切独立素材还是按标注复用已有切图。\n");
     }
     if standard.check_wrong_or_broken_slices {
         out.push_str("- **切图与基准图不符 / 导错 / 破损 (`wrong_slice`)**：仅限以下客观交付硬伤——切图内容与效果图/标注图明显不是同一个东西、主体被意外裁断残缺、本应拆分拼装的多个元件被误合为整张画板、空透明图或文件损坏。\n");
@@ -951,7 +952,7 @@ pub fn build_review_standard_prompt_section(
 
     out.push_str("\n#### 2. P1 建议整改项（仅限以下已开启项才标 `p1`）\n");
     if standard.check_naming_typos {
-        out.push_str("- **命名拼写笔误 / 命名冲突 / 语义反置 (`naming_typo`)**：文件名英文拼写错误（如 `sakula`、`innuse`、`framl`）、与宿主/同模块已有命名冲突导致无法覆盖、或状态切图方向与文件名语义相反（如 `arrow_open` / `arrow_close` 图形对调）。\n");
+        out.push_str("- **文件名拼写笔误 / 命名冲突 (`naming_typo`)**：仅限文件名存在明显英文拼写错误（如 `sakula`→`sakura`、`innuse`→`inuse`、`framl`→`frame`），或与宿主工程/同模块已有文件名不一致导致无法正常覆盖。**禁止对 `open`/`close`、`on`/`off` 等方向或状态命名做主观语义纠错。**\n");
     }
     if standard.check_font_spec_baked_text_conflict {
         out.push_str("- **程序字规格与文字切图差异 (`text_spec_conflict`)**：**仅当**标注图既标出了程序字规格（字体/字号/色值），同时又导出了对应的文字切图（或标注图与效果图在文字切图口径上存在明显差异）时，才报 P1 请核对口径。\n");
@@ -983,7 +984,7 @@ pub fn build_review_standard_prompt_section(
         out.push_str("- ❌ **透明留白过大**：本项目已关闭透明留白检查，**禁止输出画布透明边距占比过大告警**。\n");
     }
     if standard.ignore_ui_logic_and_button_states {
-        out.push_str("- ❌ **界面交互逻辑与按钮显隐/亮暗态**：效果图里哪个 Tab 亮、哪个按钮该藏还是该显——全部由程序代码控制，**绝对不要报错**。\n");
+        out.push_str("- ❌ **界面交互逻辑、按钮显隐/亮暗态及状态/动作命名语义**：效果图里哪个 Tab 亮、哪个按钮该藏还是该显均由程序控制，**绝对不要报错**；特别是展开/收起箭头或开关图标（如 `arrow_open` / `arrow_close`、`on` / `off`），只要效果图所需的正反两张图都已齐全且画面正确、文件名无英文拼写错误，**严禁判定“命名与朝向语义相反”**——美术按“点击动作方向”命名（如向下展开的列表用朝下箭头叫 `open`、朝上箭头叫 `close`）完全合理，切图验收只看图给得对不对，不关注交互绑定逻辑。\n");
     }
     if standard.ignore_reference_sheet_defects {
         out.push_str("- ❌ **参考图本身的排版瑕疵**：不挑剔标注箭头字体/画板尺寸/导出忘关标注层等参考图自身排版瑕疵（**但若效果图与标注图之间存在实质资源差异或漏切，仍须报出**）。\n");
@@ -1011,7 +1012,7 @@ pub fn build_review_standard_prompt_section(
                 "\n### 【程序确定性前置体检结果（已 100% 像素/文件名实测，共 {} 项）】\n",
                 pre.issues.len()
             ));
-            out.push_str("以下事实已由 ArtVault 程序精确计算并会自动合并进最终报告，你**无需重复检测**这些纯数值/文件名项，请把精力集中在**看图核对漏切（P0）、效果图/标注图与切图之间的差异（P0）、命名语义反置（P1）以及程序字与文字切图差异（P1）**上。\n");
+            out.push_str("以下事实已由 ArtVault 程序精确计算并会自动合并进最终报告，你**无需重复检测**这些纯数值/文件名项，请把精力集中在**看图核对漏切（P0）、效果图/标注图与切图之间的差异（P0）以及程序字与文字切图差异（P1）**上。\n");
             for (idx, iss) in pre.issues.iter().take(40).enumerate() {
                 out.push_str(&format!(
                     "{}. [{}][{}] `{}` — {}\n",
@@ -1097,6 +1098,11 @@ pub fn merge_and_normalize_issues(
             } else {
                 dir_of(&iss.reference_path).to_string()
             };
+        }
+        if iss.category == ReviewIssueCategory::NamingTypo {
+            // Pure filename spelling/conflict issues don't have defective slice regions or ref callout boxes.
+            iss.target_boxes.clear();
+            iss.reference_boxes.clear();
         }
         if iss.title.trim().is_empty() {
             iss.title = iss.category.label_zh().to_string();
@@ -1345,5 +1351,39 @@ mod tests {
         // Under new default config, disabled categories (edge_clipping_0px & nine_slice) are filtered out cleanly
         let filtered = merge_and_normalize_issues(Vec::new(), merged, &ReviewStandardConfig::default());
         assert!(filtered.is_empty());
+
+        // NamingTypo boxes are stripped so whole-slice amber frames / drifted ref boxes don't pollute reports
+        let typo_with_boxes = vec![DirectoryReviewIssue {
+            severity: ReviewIssueSeverity::P1,
+            category: ReviewIssueCategory::NamingTypo,
+            target_path: "UI/show_btn_sakula.png".into(),
+            reference_path: "UI/效果图.png".into(),
+            title: "sakula 拼写错误".into(),
+            target_boxes: vec![NormalizedBBox {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+                label: "sakula".into(),
+            }],
+            reference_boxes: vec![NormalizedBBox {
+                x: 0.1,
+                y: 0.2,
+                w: 0.1,
+                h: 0.1,
+                label: "按钮".into(),
+            }],
+            ..Default::default()
+        }];
+        let cleaned = merge_and_normalize_issues(Vec::new(), typo_with_boxes, &ReviewStandardConfig::default());
+        assert_eq!(cleaned.len(), 1);
+        assert!(cleaned[0].target_boxes.is_empty());
+        assert!(cleaned[0].reference_boxes.is_empty());
+
+        // Prompt rubric must forbid arrow_open/arrow_close semantic policing and cover ref contradictions
+        let rubric = build_review_standard_prompt_section(&ReviewStandardConfig::default(), None);
+        assert!(rubric.contains("严禁判定“命名与朝向语义相反”"));
+        assert!(rubric.contains("基准图内部口径冲突需客观表述"));
+        assert!(!rubric.contains("命名语义反置"));
     }
 }

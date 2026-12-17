@@ -28,6 +28,7 @@ import {
   Repeat,
   Rocket,
   RotateCcw,
+  ScanText,
   ShieldAlert,
   Sparkles,
   Tag,
@@ -97,6 +98,8 @@ import { REVIEW_STATUS_TOKENS } from "./statusTokens";
 import { SpinePreviewCanvas } from "./SpinePreviewCanvas";
 import { resolveSpineBundleForEntry } from "./spineRuntime";
 import { resolveTargetRelPath } from "./SyncProjectModal";
+import { OcrCanvasOverlay, OcrOverlayControlBar } from "./OcrCanvasOverlay";
+import { makeOcrAssetKey, useOcrStore } from "../store/useOcrStore";
 
 interface AssetPreviewPanelProps {
   entry: RevisionEntry | null;
@@ -330,6 +333,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   entry,
   allEntries = [],
   activeProject,
+  browserRevSelector,
   latestRevId,
   defaultCanvasBg,
   width,
@@ -382,6 +386,30 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   const [rawAiLoading, setRawAiLoading] = useState(false);
   const [rawAiText, setRawAiText] = useState("");
   const [loadedImgEl, setLoadedImgEl] = useState<HTMLImageElement | null>(null);
+
+  const ocrKey = makeOcrAssetKey(activeProject?.id, entry?.sha256, entry?.rel_path);
+  const ocrResult = useOcrStore((s) => s.resultsByKey[ocrKey] ?? null);
+  const ocrVisible = useOcrStore((s) => !!s.visibleByKey[ocrKey]);
+  const ocrLoading = useOcrStore((s) => !!s.loadingByKey[ocrKey]);
+  const runOcrForAsset = useOcrStore((s) => s.runOcrForAsset);
+  const toggleOcrVisible = useOcrStore((s) => s.toggleVisible);
+  const setOcrVisible = useOcrStore((s) => s.setVisible);
+
+  const handleToggleOrRunOcr = (force = false) => {
+    if (!activeProject || !entry) return;
+    if (!force && ocrResult) {
+      toggleOcrVisible(ocrKey);
+      return;
+    }
+    void runOcrForAsset({
+      projectId: activeProject.id,
+      revisionSelector: browserRevSelector || "latest",
+      relPath: entry.rel_path,
+      sha256: entry.sha256,
+      force,
+      showToast,
+    });
+  };
 
   useEffect(() => {
     setRawAiOpen(false);
@@ -1042,6 +1070,23 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 >
                   <Grid3X3 className="w-3 h-3" />
                 </button>
+                <button
+                  onClick={() => handleToggleOrRunOcr(false)}
+                  disabled={ocrLoading}
+                  title="PP-OCRv5 标注图文字识别并偏移叠层对比（右键图片也可触发）"
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                    ocrVisible || ocrLoading
+                      ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-200"
+                      : "bg-bg-elevated border-border-subtle text-text-muted hover:text-emerald-300"
+                  }`}
+                >
+                  {ocrLoading ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <ScanText className="w-3 h-3" />
+                  )}
+                  <span>OCR</span>
+                </button>
                 <div className="h-3.5 w-px bg-border-subtle mx-0.5" />
                 {(
                   [
@@ -1064,6 +1109,21 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 ))}
               </div>
             </div>
+          )}
+
+          {imgUrl && (ocrVisible || ocrLoading) && (
+            <OcrOverlayControlBar
+              result={ocrResult}
+              loading={ocrLoading}
+              compact
+              onRefresh={() => handleToggleOrRunOcr(true)}
+              onClose={() => setOcrVisible(ocrKey, false)}
+              onCopyAll={(txt) => {
+                navigator.clipboard.writeText(txt);
+                showToast("info", `已复制全部 ${ocrResult?.lines.length ?? 0} 行 OCR 文字`);
+              }}
+              onCopyLine={(txt) => showToast("info", `已复制：${txt.slice(0, 40)}`)}
+            />
           )}
 
           {imgUrl ? (
@@ -1108,7 +1168,16 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 onPixelClick={handlePixelClick}
                 paddingPx={26}
                 onBoundsReady={setSliceBounds}
-              />
+              >
+                <OcrCanvasOverlay
+                  result={ocrResult}
+                  loading={ocrLoading}
+                  visible={ocrVisible || ocrLoading}
+                  zoom={zoom}
+                  fitScale={inlineFitScale}
+                  onCopyLine={(txt) => showToast("info", `已复制：${txt.slice(0, 40)}`)}
+                />
+              </SliceCanvasBox>
               {nineSliceOpen && nineSlicePreviewOpen && loadedImgEl && (
                 <NineSliceStretchPreview
                   image={loadedImgEl}
@@ -2123,6 +2192,23 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 <Grid3X3 className="w-3.5 h-3.5" />
                 九宫格
               </button>
+              <button
+                onClick={() => handleToggleOrRunOcr(false)}
+                disabled={ocrLoading}
+                title="PP-OCRv5 标注图文字识别并偏移叠层对比"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                  ocrVisible || ocrLoading
+                    ? "bg-emerald-500/25 border-emerald-400/60 text-emerald-200"
+                    : "bg-white/10 border-white/15 text-white/75 hover:text-white"
+                }`}
+              >
+                {ocrLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ScanText className="w-3.5 h-3.5" />
+                )}
+                OCR 对比
+              </button>
 
               {(
                 [
@@ -2165,6 +2251,22 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 onTogglePreview={() => setNineSlicePreviewOpen((v) => !v)}
                 onCopyUnity={handleCopyUnityNineSlice}
                 onApplyToNote={handleApplyNineSliceToNote}
+              />
+            </div>
+          )}
+
+          {(ocrVisible || ocrLoading) && (
+            <div onClick={(e) => e.stopPropagation()} className="dark bg-[#0e1518] text-white">
+              <OcrOverlayControlBar
+                result={ocrResult}
+                loading={ocrLoading}
+                onRefresh={() => handleToggleOrRunOcr(true)}
+                onClose={() => setOcrVisible(ocrKey, false)}
+                onCopyAll={(txt) => {
+                  navigator.clipboard.writeText(txt);
+                  showToast("info", `已复制全部 ${ocrResult?.lines.length ?? 0} 行 OCR 文字`);
+                }}
+                onCopyLine={(txt) => showToast("info", `已复制：${txt.slice(0, 40)}`)}
               />
             </div>
           )}
@@ -2212,6 +2314,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               setLbDragging(false);
               setPixelSample(null);
             }}
+            onContextMenu={(e) => onContextMenu(e, entry)}
             className={`relative flex-1 flex items-center justify-center overflow-hidden p-10 bg-[#101219] ${
               eyedropperOn ? "cursor-crosshair" : lbDragging ? "cursor-grabbing" : "cursor-grab"
             }`}
@@ -2251,7 +2354,16 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
               onPixelClick={handlePixelClick}
               paddingPx={48}
               onBoundsReady={setSliceBounds}
-            />
+            >
+              <OcrCanvasOverlay
+                result={ocrResult}
+                loading={ocrLoading}
+                visible={ocrVisible || ocrLoading}
+                zoom={lbZoom}
+                fitScale={lbFitScale}
+                onCopyLine={(txt) => showToast("info", `已复制：${txt.slice(0, 40)}`)}
+              />
+            </SliceCanvasBox>
 
             {nineSliceOpen && nineSlicePreviewOpen && loadedImgEl && (
               <NineSliceStretchPreview

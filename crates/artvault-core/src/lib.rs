@@ -8,6 +8,7 @@ pub mod export_pipeline;
 pub mod handler;
 pub mod lint;
 pub mod models;
+pub mod ocr;
 pub mod psd_handler;
 pub mod report;
 pub mod review_export;
@@ -1415,6 +1416,50 @@ impl VaultEngine {
             hash_mismatches,
             ok,
         })
+    }
+
+    pub fn get_ocr_cache(
+        &self,
+        sha256: &str,
+        engine_key: &str,
+    ) -> Result<Option<crate::models::OcrImageResult>> {
+        self.db.get_ocr_cache(sha256, engine_key)
+    }
+
+    pub fn save_ocr_cache(&self, result: &crate::models::OcrImageResult) -> Result<()> {
+        self.db.save_ocr_cache(result)
+    }
+
+    pub fn count_ocr_cache(&self) -> Result<u64> {
+        self.db.count_ocr_cache()
+    }
+
+    pub fn clear_ocr_cache(&self) -> Result<usize> {
+        self.db.clear_ocr_cache()
+    }
+
+    /// Run (or fetch cached) PP-OCRv5 recognition for an asset in a given project revision.
+    pub fn ocr_asset(
+        &self,
+        project_id_or_name: &str,
+        revision_selector: &str,
+        rel_path: &str,
+        cfg: &crate::models::OcrConfig,
+        force_refresh: bool,
+    ) -> Result<crate::models::OcrImageResult> {
+        let project = self.get_project(project_id_or_name)?;
+        let entries = self.get_revision_entries(&project.id, revision_selector)?;
+        let norm = rel_path.replace('\\', "/");
+        let entry = entries
+            .iter()
+            .find(|e| e.rel_path == norm)
+            .ok_or_else(|| {
+                VaultError::NotFound(format!(
+                    "在项目 `{}` 的快照 `{}` 中未找到资源 `{}`",
+                    project.name, revision_selector, norm
+                ))
+            })?;
+        crate::ocr::ocr_revision_entry_cached(self, entry, cfg, force_refresh)
     }
 }
 

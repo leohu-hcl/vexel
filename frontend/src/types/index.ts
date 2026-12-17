@@ -18,6 +18,63 @@ export interface AgentProfileConfig {
   extra_args: string;
 }
 
+export type OcrModelVariant = "mobile" | "server";
+
+export interface OcrConfig {
+  enabled: boolean;
+  variant: OcrModelVariant;
+  models_dir: string;
+  enable_tiling: boolean;
+  tile_trigger_px: number;
+  tile_size_px: number;
+  tile_overlap_px: number;
+  min_confidence: number;
+  max_lines_in_prompt: number;
+  only_reference_images: boolean;
+}
+
+export interface OcrTextLine {
+  text: string;
+  confidence: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  px_box: [number, number, number, number];
+}
+
+export interface OcrImageResult {
+  sha256: string;
+  engine_key: string;
+  image_width: number;
+  image_height: number;
+  tiled: boolean;
+  lines: OcrTextLine[];
+  duration_ms: number;
+  from_cache: boolean;
+  created_at: number;
+}
+
+export interface OcrModelFileStatus {
+  name: string;
+  role: string;
+  path: string;
+  exists: boolean;
+  size_bytes: number;
+  expected_bytes: number;
+}
+
+export interface OcrStatus {
+  enabled: boolean;
+  variant: OcrModelVariant;
+  engine_key: string;
+  models_dir: string;
+  ready: boolean;
+  files: OcrModelFileStatus[];
+  missing_files: string[];
+  cached_images: number;
+}
+
 export interface AgentReviewConfig {
   enabled: boolean;
   active_tool: AgentToolKind;
@@ -29,6 +86,7 @@ export interface AgentReviewConfig {
   base_prompt: string;
   custom_prompt: string;
   profiles: Record<string, AgentProfileConfig>;
+  ocr?: OcrConfig;
 }
 
 export interface AgentToolStatus {

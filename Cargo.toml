@@ -32,4 +32,5 @@ base64 = "0.22"
 directories = "5"
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+oar-ocr = "0.11.2"
 artvault-core = { path = "crates/artvault-core" }

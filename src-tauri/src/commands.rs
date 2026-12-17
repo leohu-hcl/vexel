@@ -19,7 +19,8 @@ use artvault_core::models::{
     AssetAnnotation, AssetHistoryPoint, AuditLogEntry, CreateAnnotationRequest, DiffResult,
     DirectoryAgentReviewRecord, DirectoryReviewIssue, DirectoryReviewLog, DirectoryReviewMode,
     DirectoryReviewRequest, ExportProcessOptions, ExportResult, GcReport, GlobalConfig,
-    GovernanceReport, PixelDiffSummary, Project, ProjectConfig, ProjectOverviewItem,
+    GovernanceReport, OcrConfig, OcrImageResult, OcrModelVariant, OcrStatus, PixelDiffSummary,
+    Project, ProjectConfig, ProjectOverviewItem,
     ProjectProfileBundle, ProjectTagCount, ReexportDirectoryReviewRequest, ReviewIssueCategory,
     ReviewIssueSeverity, ReviewStateRecord, ReviewStatus, ReviewUpdateRequest, Revision,
     RevisionEntry, ScanPreviewResult, SourceCheckResult, StorageStats, SyncResult,
@@ -2732,4 +2733,118 @@ pub async fn reveal_in_explorer(target_path: String, select_file: bool) -> Resul
         let _ = (target_path, select_file);
         Ok(())
     }
+}
+
+#[tauri::command]
+pub async fn get_ocr_status(
+    state: State<'_, AppState>,
+    variant: Option<OcrModelVariant>,
+    models_dir: Option<String>,
+) -> Result<OcrStatus, String> {
+    let vault_root = state.current_root().ok();
+    tokio::task::spawn_blocking(move || {
+        let mut cfg = load_global_config()
+            .map(|g| g.agent_review.ocr)
+            .unwrap_or_default();
+        if let Some(v) = variant {
+            cfg.variant = v;
+        }
+        if let Some(d) = models_dir {
+            cfg.models_dir = d;
+        }
+        let cached = vault_root
+            .as_deref()
+            .and_then(|r| VaultEngine::open_fast(r).ok())
+            .and_then(|e| e.count_ocr_cache().ok())
+            .unwrap_or(0);
+        artvault_core::ocr::inspect_ocr_status(&cfg, cached).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn download_ocr_models(
+    state: State<'_, AppState>,
+    variant: Option<OcrModelVariant>,
+    models_dir: Option<String>,
+    force: Option<bool>,
+) -> Result<OcrStatus, String> {
+    let vault_root = state.current_root().ok();
+    tokio::task::spawn_blocking(move || {
+        let mut cfg = load_global_config()
+            .map(|g| g.agent_review.ocr)
+            .unwrap_or_default();
+        if let Some(v) = variant {
+            cfg.variant = v;
+        }
+        if let Some(d) = models_dir {
+            cfg.models_dir = d;
+        }
+        let cached = vault_root
+            .as_deref()
+            .and_then(|r| VaultEngine::open_fast(r).ok())
+            .and_then(|e| e.count_ocr_cache().ok())
+            .unwrap_or(0);
+        artvault_core::ocr::download_ocr_models(&cfg, force.unwrap_or(false), cached)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn run_ocr_on_file(
+    file_path: String,
+    override_config: Option<OcrConfig>,
+) -> Result<OcrImageResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let cfg = override_config.unwrap_or_else(|| {
+            load_global_config()
+                .map(|g| g.agent_review.ocr)
+                .unwrap_or_default()
+        });
+        artvault_core::ocr::run_ocr_on_file(Path::new(&file_path), &cfg).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn run_ocr_on_asset(
+    state: State<'_, AppState>,
+    project_id: String,
+    revision_selector: String,
+    rel_path: String,
+    force: Option<bool>,
+) -> Result<OcrImageResult, String> {
+    let vault_root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open_fast(&vault_root).map_err(|e| e.to_string())?;
+        let cfg = load_global_config()
+            .map(|g| g.agent_review.ocr)
+            .unwrap_or_default();
+        engine
+            .ocr_asset(
+                &project_id,
+                &revision_selector,
+                &rel_path,
+                &cfg,
+                force.unwrap_or(false),
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn clear_ocr_cache(state: State<'_, AppState>) -> Result<usize, String> {
+    let vault_root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open_fast(&vault_root).map_err(|e| e.to_string())?;
+        engine.clear_ocr_cache().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

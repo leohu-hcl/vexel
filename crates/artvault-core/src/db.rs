@@ -7,9 +7,10 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use crate::error::{Result, VaultError};
 use crate::models::{
     AgentReviewRecord, AgentRiskLevel, AgentVerdict, AssetAnnotation, AssetKind, AssetMeta,
-    AuditLogEntry, CreateAnnotationRequest, DirectoryAgentReviewRecord, LintWarning, Project,
-    ProjectConfig, ProjectTagCount, ReviewProgress, ReviewStateRecord, ReviewStatus,
-    ReviewUpdateRequest, Revision, RevisionEntry, RevisionStats, StorageState,
+    AuditLogEntry, CreateAnnotationRequest, DirectoryAgentReviewRecord, LintWarning,
+    OcrImageResult, OcrTextLine, Project, ProjectConfig, ProjectTagCount, ReviewProgress,
+    ReviewStateRecord, ReviewStatus, ReviewUpdateRequest, Revision, RevisionEntry, RevisionStats,
+    StorageState,
 };
 use crate::storage::blob_cache_key;
 
@@ -219,7 +220,19 @@ impl Database {
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY (project_id, rel_path, tag)
             );
-            CREATE INDEX IF NOT EXISTS idx_asset_tags_project_tag ON asset_tags(project_id, tag);",
+            CREATE INDEX IF NOT EXISTS idx_asset_tags_project_tag ON asset_tags(project_id, tag);
+
+            CREATE TABLE IF NOT EXISTS ocr_cache (
+                sha256 TEXT NOT NULL,
+                engine_key TEXT NOT NULL,
+                image_width INTEGER NOT NULL,
+                image_height INTEGER NOT NULL,
+                tiled INTEGER NOT NULL DEFAULT 0,
+                lines_json TEXT NOT NULL DEFAULT '[]',
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (sha256, engine_key)
+            );",
         )?;
 
         // Backwards-compatible additive column migration for incremental delta cache
@@ -2028,5 +2041,65 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn get_ocr_cache(&self, sha256: &str, engine_key: &str) -> Result<Option<OcrImageResult>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT sha256, engine_key, image_width, image_height, tiled, lines_json, duration_ms, created_at
+                 FROM ocr_cache WHERE sha256 = ?1 AND engine_key = ?2",
+                params![sha256, engine_key],
+                |r| {
+                    let lines_json: String = r.get(5)?;
+                    let lines: Vec<OcrTextLine> =
+                        serde_json::from_str(&lines_json).unwrap_or_default();
+                    Ok(OcrImageResult {
+                        sha256: r.get(0)?,
+                        engine_key: r.get(1)?,
+                        image_width: r.get::<_, i64>(2)? as u32,
+                        image_height: r.get::<_, i64>(3)? as u32,
+                        tiled: r.get::<_, i64>(4)? != 0,
+                        lines,
+                        duration_ms: r.get::<_, i64>(6)? as u64,
+                        from_cache: true,
+                        created_at: r.get(7)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn save_ocr_cache(&self, result: &OcrImageResult) -> Result<()> {
+        let lines_json = serde_json::to_string(&result.lines)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO ocr_cache
+             (sha256, engine_key, image_width, image_height, tiled, lines_json, duration_ms, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                result.sha256,
+                result.engine_key,
+                result.image_width as i64,
+                result.image_height as i64,
+                if result.tiled { 1i64 } else { 0i64 },
+                lines_json,
+                result.duration_ms as i64,
+                result.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn count_ocr_cache(&self) -> Result<u64> {
+        let cnt: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM ocr_cache", [], |r| r.get(0))?;
+        Ok(cnt.max(0) as u64)
+    }
+
+    pub fn clear_ocr_cache(&self) -> Result<usize> {
+        let deleted = self.conn.execute("DELETE FROM ocr_cache", [])?;
+        Ok(deleted)
     }
 }

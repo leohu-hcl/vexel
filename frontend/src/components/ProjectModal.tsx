@@ -908,7 +908,7 @@ export const ProjectModal: React.FC = () => {
                   </div>
                   {(
                     [
-                      ["check_naming_typos", "命名拼写笔误 / 宿主冲突 / 语义反置"],
+                      ["check_naming_typos", "文件名拼写笔误 / 宿主命名冲突（不审 open/close 方向语义）"],
                       [
                         "check_font_spec_baked_text_conflict",
                         "程序字与文字切图差异（标注图同时给出两者时核对）",

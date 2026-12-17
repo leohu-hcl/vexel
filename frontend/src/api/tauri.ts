@@ -24,6 +24,10 @@ import type {
   GcReport,
   GlobalConfig,
   GovernanceReport,
+  OcrConfig,
+  OcrImageResult,
+  OcrModelVariant,
+  OcrStatus,
   PixelDiffSummary,
   PollAllSummary,
   Project,
@@ -153,6 +157,20 @@ export async function pickOpenProfilePath(): Promise<string | null> {
     title: "选择要导入的团队规范包 (.artvault-profile.json)",
     multiple: false,
     filters: [{ name: "ArtVault 项目规范包", extensions: ["json"] }],
+  });
+  return typeof res === "string" ? res : null;
+}
+
+export async function pickImageFile(title = "选择要识别的标注图或图片"): Promise<string | null> {
+  const res = await open({
+    title,
+    multiple: false,
+    filters: [
+      {
+        name: "图片文件",
+        extensions: ["png", "jpg", "jpeg", "webp", "bmp", "tga", "tif", "tiff"],
+      },
+    ],
   });
   return typeof res === "string" ? res : null;
 }
@@ -429,6 +447,39 @@ export const api = {
     invoke<DirectoryReviewRunResult>("run_agent_review_directory", { req }),
   reexportDirectoryReview: (req: ReexportDirectoryReviewRequest) =>
     invoke<DirectoryAgentReviewRecord>("reexport_directory_review", { req }),
+  getOcrStatus: (variant?: OcrModelVariant | null, modelsDir?: string | null) =>
+    invoke<OcrStatus>("get_ocr_status", {
+      variant: variant ?? null,
+      modelsDir: modelsDir ?? null,
+    }),
+  downloadOcrModels: (
+    variant?: OcrModelVariant | null,
+    modelsDir?: string | null,
+    force = false,
+  ) =>
+    invoke<OcrStatus>("download_ocr_models", {
+      variant: variant ?? null,
+      modelsDir: modelsDir ?? null,
+      force,
+    }),
+  runOcrOnFile: (filePath: string, overrideConfig?: OcrConfig | null) =>
+    invoke<OcrImageResult>("run_ocr_on_file", {
+      filePath,
+      overrideConfig: overrideConfig ?? null,
+    }),
+  runOcrOnAsset: (
+    projectId: string,
+    revisionSelector: string,
+    relPath: string,
+    force = false,
+  ) =>
+    invoke<OcrImageResult>("run_ocr_on_asset", {
+      projectId,
+      revisionSelector,
+      relPath,
+      force,
+    }),
+  clearOcrCache: () => invoke<number>("clear_ocr_cache"),
   revealInExplorer: (targetPath: string, selectFile = false) =>
     invoke<void>("reveal_in_explorer", { targetPath, selectFile }),
   openPathDefault: (targetPath: string) =>

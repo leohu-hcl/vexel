@@ -3913,6 +3913,95 @@ fn copy_visual_for_staging(
     None
 }
 
+/// Collect cached PP-OCRv5 text extractions for reference/annotation images when enabled & ready.
+/// Silently skips (and returns empty) if OCR is disabled or PP-OCRv5 model weights are not installed yet.
+fn collect_reference_ocr_results(
+    engine: &VaultEngine,
+    ref_entries: &[&RevisionEntry],
+    cfg: &AgentReviewConfig,
+    on_stream: Option<AgentStreamCallback<'_>>,
+) -> Vec<(String, crate::models::OcrImageResult)> {
+    if !cfg.ocr.enabled || ref_entries.is_empty() || !crate::ocr::is_ocr_ready(&cfg.ocr) {
+        return Vec::new();
+    }
+
+    if let Some(cb) = on_stream {
+        cb(make_stream_event(
+            "status",
+            format!(
+                "正在对 {} 张参考/标注基准图运行 PP-OCRv5 ({}) 原图文字识别...",
+                ref_entries.len(),
+                cfg.ocr.variant.as_str()
+            ),
+            None,
+            None,
+        ));
+    }
+
+    let mut out = Vec::new();
+    let mut cache_hits = 0usize;
+    let mut total_lines = 0usize;
+    for &entry in ref_entries {
+        if let Ok(res) = crate::ocr::ocr_revision_entry_cached(engine, entry, &cfg.ocr, false) {
+            if res.from_cache {
+                cache_hits += 1;
+            }
+            total_lines += res.lines.len();
+            out.push((entry.rel_path.clone(), res));
+        }
+    }
+
+    if let Some(cb) = on_stream {
+        if !out.is_empty() {
+            cb(make_stream_event(
+                "status",
+                format!(
+                    "PP-OCRv5 标注图识别完成：{} 张基准图共提取 {} 条文字（缓存命中 {} 张）",
+                    out.len(),
+                    total_lines,
+                    cache_hits
+                ),
+                None,
+                None,
+            ));
+        }
+    }
+
+    out
+}
+
+fn format_reference_ocr_section(
+    ocr_entries: &[(String, crate::models::OcrImageResult)],
+    max_lines_per_image: usize,
+    workspace_file_hint: bool,
+) -> String {
+    let non_empty: Vec<&(String, crate::models::OcrImageResult)> = ocr_entries
+        .iter()
+        .filter(|(_, r)| !r.lines.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    out.push_str("\n### 【★ 标注图 / 基准图 PP-OCRv5 原图精确文字清单】\n");
+    out.push_str(
+        "> 以下文字由本地 PP-OCRv5 直接对高分辨率原图提取（含归一化 `[x,y,w,h]` 坐标与置信度），**字面与数值精度高于缩略图目测**；请结合视觉看图中的箭头/线框指向，优先以此清单核对切图尺寸、字号、色值、间距与命名规格。",
+    );
+    if workspace_file_hint {
+        out.push_str("完整无截断像素坐标表已同步写入工作区根目录 `OCR_REFERENCES.md`。\n\n");
+    } else {
+        out.push_str("\n\n");
+    }
+    for (rel_path, res) in non_empty {
+        out.push_str(&crate::ocr::format_ocr_for_agent_prompt(
+            rel_path,
+            res,
+            max_lines_per_image,
+        ));
+    }
+    out
+}
+
 /// Run one combined multi-asset Agent review for a unified batch / chunk of DiffItems.
 /// Automatically anchors directory reference/mockup/spec images and injects a lightweight text
 /// inventory of existing shared/common assets from `all_revision_entries` to avoid false-positive
@@ -4138,6 +4227,12 @@ pub fn run_agent_review_for_chunk_with_stream(
 
     // If a large directory was split, automatically attach its reference/spec images from all_revision_entries as shared context
     let mut extra_ref_block = String::new();
+    let mut ref_entries_for_ocr: Vec<&RevisionEntry> = Vec::new();
+    for entry in all_revision_entries {
+        if batch_path_set.contains(entry.rel_path.as_str()) && is_reference_asset(&entry.rel_path) {
+            ref_entries_for_ocr.push(entry);
+        }
+    }
     if cfg.attach_images {
         let mut ref_idx = 0usize;
         for entry in all_revision_entries {
@@ -4150,6 +4245,7 @@ pub fn run_agent_review_for_chunk_with_stream(
                 .map(|(d, _)| d.to_string())
                 .unwrap_or_default();
             if batch_dirs.contains(&ed) && is_reference_asset(&entry.rel_path) {
+                ref_entries_for_ocr.push(entry);
                 ref_idx += 1;
                 let mut dest = format!("ref_{:02}.png", ref_idx);
                 let vault_root = engine.vault_root();
@@ -4233,7 +4329,7 @@ pub fn run_agent_review_for_chunk_with_stream(
     prompt.push_str(
         "请把本批资源作为一个有关联的整体来联合审核：\n\
          1. **参考图/标注图验收**：若本批或同目录包含【参考/标注基准图】（如效果图、标注图、说明图），请先看参考图，再对照检查同组切图是否存在漏切、尺寸与标注不符、风格不一致；参考/标注图本身不需要进 Unity，通常应判 `ignore`（并注明为设计参考图）。\n\
-         2. **跨目录与成套关联**：检查成套序列切图（如 lv1~lv4 等级框）、配对元件（如 track+fill、bg+icon）、命名拼写与语义一致性，以及跨目录公共资源与业务界面之间的配合（注意：美术交付的 `temporary` 文件视为正式可用资源，无需因临时命名报错）。\n\
+         2. **跨目录与成套关联**：检查成套序列切图（如 lv1~lv4 等级框）、配对元件（如 track+fill、bg+icon）、文件名拼写与命名规范一致性，以及跨目录公共资源与业务界面之间的配合（注意：美术交付的 `temporary` 文件视为正式可用资源，无需因临时命名报错；不要纠结 `open`/`close` 等箭头或开关的动作/状态命名口径）。\n\
          3. **避免误报公共复用件**：若效果图里出现的通用按钮/底板/角色立绘已在下方「仓库已有公共资源清单」中存在，属于正常复用，请勿误报漏切。\n",
     );
     if need_tool_read && !all_staged_images.is_empty() {
@@ -4248,6 +4344,12 @@ pub fn run_agent_review_for_chunk_with_stream(
     if !extra_ref_block.is_empty() {
         prompt.push_str("\n### 同目录共享参考/标注图（仅作基准参考，无需输出在 items 中）\n");
         prompt.push_str(&extra_ref_block);
+    }
+    let batch_ocr = collect_reference_ocr_results(engine, &ref_entries_for_ocr, cfg, on_stream);
+    let batch_ocr_section =
+        format_reference_ocr_section(&batch_ocr, cfg.ocr.max_lines_in_prompt, false);
+    if !batch_ocr_section.is_empty() {
+        prompt.push_str(&batch_ocr_section);
     }
     prompt.push_str(&item_blocks);
 
@@ -5603,7 +5705,7 @@ pub fn run_agent_review_directory_workspace_with_stream(
              2. **先读基准图，再审本模块切图，重点查“有没有”和“存不存在差异”**：分批查看【★ 核验基准图】（效果图与标注图），核对所需切图是否齐全、切图与基准图之间以及效果图与标注图之间是否存在实质差异，再核对命名拼写/冲突。\n\
              3. **严格遵守下方 P0 / P1 / 禁止挑刺标准**：美术效果图怎么设计我们就怎么用——绝不审美术半透明效果、绝不报 `temporary` 临时命名、绝不审效果图固有内容/错别字/审美、绝不输出已关闭的 0px 贴边/透明留白/九宫格不对称告警，也不要报按钮显隐逻辑或策划文案分歧。\n\
              4. **高效查阅公共复用目录（不要遍历全量打开）**：下方文本清单已完整列出 `General/` 等公共复用件的文件名与尺寸；请先按文件名/尺寸检索，**仅在高度怀疑某元素属于公共件且无法从文件名确认时，才按需看单张图**，不要批量遍历打开全部公共目录图片。\n\
-             5. **精准标注问题坐标**：每发现一个 P0/P1 问题，尽量在 `issues` 里给出归一化的定位框 `target_boxes`（在问题切图上的 `[0..1]` 坐标）或 `reference_boxes`（在效果图/标注图上圈出漏切元件的位置），方便工具自动渲染带红框的问题图给美术！\n\
+             5. **精准标注问题坐标（严禁盲估与冗余框选）**：仅对需要视觉定位的问题（如 `missing_slice`、`wrong_slice`、`text_spec_conflict`）填写 `target_boxes` 或 `reference_boxes`。填写 `reference_boxes` 时，**务必参考 OCR 文本坐标或用轻量 Python/PIL 像素定位核实 `[0..1]` 归一化坐标，切勿仅靠肉眼盲估导致红框偏到旁边文字或空白区**；若属全屏背景差异则如实注明；**纯文件名拼写/命名冲突 (`naming_typo`) 请将 `target_boxes` 和 `reference_boxes` 均置为空数组 `[]`（不要套满幅黄框，也不要附带整页效果图）**。\n\
              6. **基准图仅作验收依据**：【★ 核验基准图】不要放进 `items` 数组，也不要对基准图本身报任何告警。\n\
              7. **严格只读**：不要修改、删除或新建工作区中的任何文件；完成后只返回符合末尾 Schema 的单个合法 JSON 对象。\n",
         );
@@ -5661,6 +5763,18 @@ pub fn run_agent_review_directory_workspace_with_stream(
                 parent_tag,
                 path_note
             ));
+        }
+
+        // Run local cached PP-OCRv5 on full-resolution reference/annotation sheets and attach exact text + boxes
+        let ws_ocr = collect_reference_ocr_results(engine, ref_entries, cfg, on_stream);
+        if !ws_ocr.is_empty() {
+            let full_ocr_md = crate::ocr::build_ocr_references_markdown(&ws_ocr);
+            let _ = fs::write(workspace.join("OCR_REFERENCES.md"), full_ocr_md);
+            let ocr_section =
+                format_reference_ocr_section(&ws_ocr, cfg.ocr.max_lines_in_prompt, true);
+            if !ocr_section.is_empty() {
+                brief.push_str(&ocr_section);
+            }
         }
     } else {
         brief.push_str(
@@ -5864,7 +5978,7 @@ pub fn run_agent_review_directory_workspace_with_stream(
   "overall_risk": "low" | "medium" | "high",
   "batch_summary": "一句到两句中文验收总评",
   "missing_assets": ["P0 漏切/缺图简述（无则 []）"],
-  "consistency_issues": ["P1 拼写/命名冲突/语义反置/标注差异简述（无则 []）"],
+  "consistency_issues": ["P1 文件名拼写/命名冲突/标注差异简述（无则 []）"],
   "recommendations": ["可选的精简提醒（无则 []）"],
   "art_feedback": "整理好的可直接发给美术的精简整改清单（仅含 P0/P1，全部通过则为空字符串）",
   "issues": [
@@ -5873,12 +5987,12 @@ pub fn run_agent_review_directory_workspace_with_stream(
       "category": "missing_slice" | "wrong_slice" | "edge_clipping_0px" | "naming_typo" | "transparent_waste" | "nine_slice" | "text_spec_conflict" | "other",
       "module_path": "所属子目录相对路径",
       "target_path": "问题切图的准确 rel_path（纯漏切找不到对应切图时为空字符串）",
-      "reference_path": "对应的效果图/标注图 rel_path（若能在基准图上指出位置请必填）",
+      "reference_path": "对应的效果图/标注图 rel_path（纯命名拼写类可为空字符串；漏切或视觉差异类必填）",
       "title": "简短标题（25字以内，如：缺少通用弹窗底板切图）",
       "detail": "客观具体的视觉问题描述（面向美术，不写程序逻辑）",
       "fix_action": "明确告诉美术怎么改（如：请补切该底板 PNG 并放入 General 目录）",
-      "target_boxes": [{"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.3, "label": "破损/裁切位置"}],
-      "reference_boxes": [{"x": 0.2, "y": 0.4, "w": 0.25, "h": 0.15, "label": "缺失元件位置"}]
+      "target_boxes": [{"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.3, "label": "仅视觉/裁切/破损类填写，纯命名拼写类置空 []"}],
+      "reference_boxes": [{"x": 0.2, "y": 0.4, "w": 0.25, "h": 0.15, "label": "须结合OCR/像素坐标精准定位，纯命名拼写类置空 []"}]
     }
   ],
   "items": [
@@ -6263,7 +6377,7 @@ pub fn run_agent_review_for_directory_chunk_with_refs_and_stream(
     prompt.push_str(
         "请把目标目录作为一个完整的 UI/美术功能模块来做整体验收，严格遵守下方的 P0 / P1 / 禁止挑刺标准，重点关注：\n\
          1. **对照效果图 / 标注图查漏切（P0）与差异/导错（P0）**：先看【★ 核验基准图】，核对切图是否齐全、切图与基准图及效果图与标注图之间是否存在实质差异；仅作核验依据的基准图不要放进 `items`。\n\
-         2. **P1 整改项**：严格按下方已开启项核对（默认核对命名拼写/冲突/语义反置、以及程序字规格与文字切图差异；未开启的 0px 贴边、透明留白、九宫格不对称一律不要报）。\n\
+         2. **P1 整改项**：严格按下方已开启项核对（默认核对文件名拼写/命名冲突、以及程序字规格与文字切图差异；禁止纠结 `open`/`close` 等方向语义，未开启的 0px 贴边、透明留白、九宫格不对称一律不要报）。\n\
          3. **避免越界误报**：美术效果图怎么设计我们就怎么用——绝不报半透明底图效果、`temporary` 临时命名、效果图固有内容/错字/审美、按钮显隐逻辑、纯多语言烤字、策划文案差异，以及已在「同目录」「仓库公共目录」「宿主工程」中存在的复用件。\n",
     );
     prompt.push_str(&crate::review_precheck::build_review_standard_prompt_section(
@@ -6292,6 +6406,12 @@ pub fn run_agent_review_for_directory_chunk_with_refs_and_stream(
     if !extra_ref_block.is_empty() {
         prompt.push_str("\n### 本模块配套核验基准图（仅作验收依据，无需输出在 items 中）\n");
         prompt.push_str(&extra_ref_block);
+    }
+    let chunk_ocr = collect_reference_ocr_results(engine, chunk_ref_entries, cfg, on_stream);
+    let chunk_ocr_section =
+        format_reference_ocr_section(&chunk_ocr, cfg.ocr.max_lines_in_prompt, false);
+    if !chunk_ocr_section.is_empty() {
+        prompt.push_str(&chunk_ocr_section);
     }
     prompt.push_str(&item_blocks);
 
@@ -6334,7 +6454,7 @@ pub fn run_agent_review_for_directory_chunk_with_refs_and_stream(
   "overall_risk": "low" | "medium" | "high",
   "batch_summary": "一句到两句中文整目录验收总评",
   "missing_assets": ["P0 漏切/缺图简述（无则 []）"],
-  "consistency_issues": ["P1 拼写/命名冲突/语义反置/标注差异简述（无则 []）"],
+  "consistency_issues": ["P1 文件名拼写/命名冲突/标注差异简述（无则 []）"],
   "recommendations": ["可选精简提醒（无则 []）"],
   "art_feedback": "整理好的可直接发给美术的精简整改清单（仅含 P0/P1，全部通过则为空字符串）",
   "issues": [
@@ -6343,12 +6463,12 @@ pub fn run_agent_review_for_directory_chunk_with_refs_and_stream(
       "category": "missing_slice" | "wrong_slice" | "edge_clipping_0px" | "naming_typo" | "transparent_waste" | "nine_slice" | "text_spec_conflict" | "other",
       "module_path": "所属子目录相对路径",
       "target_path": "问题切图 rel_path（漏切无对应文件时为空字符串）",
-      "reference_path": "对应的效果图/标注图 rel_path",
+      "reference_path": "对应的效果图/标注图 rel_path（纯命名拼写类可为空字符串）",
       "title": "简短标题（25字以内）",
       "detail": "客观具体的视觉问题描述",
       "fix_action": "明确整改动作",
-      "target_boxes": [{"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.3, "label": "标注说明"}],
-      "reference_boxes": [{"x": 0.2, "y": 0.4, "w": 0.25, "h": 0.15, "label": "缺失元件位置"}]
+      "target_boxes": [{"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.3, "label": "仅视觉缺陷填写，纯命名拼写类置空 []"}],
+      "reference_boxes": [{"x": 0.2, "y": 0.4, "w": 0.25, "h": 0.15, "label": "须精准定位，纯命名拼写类置空 []"}]
     }
   ],
   "items": [

@@ -20,6 +20,7 @@ resvg.workspace = true
 psd.workspace = true
 base64.workspace = true
 directories.workspace = true
+oar-ocr.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

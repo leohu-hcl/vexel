@@ -29,6 +29,7 @@ import {
   Plus,
   Rocket,
   RotateCcw,
+  ScanText,
   Search,
   ShieldAlert,
   Sparkles,
@@ -52,6 +53,7 @@ import {
   thumbUrl,
 } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
+import { makeOcrAssetKey, useOcrStore } from "../store/useOcrStore";
 import type { RevisionEntry, ReviewStatus } from "../types";
 import { AssetFolderTree } from "./AssetFolderTree";
 import { AssetPreviewPanel } from "./AssetPreviewPanel";
@@ -1316,6 +1318,83 @@ export const AssetBrowserPane: React.FC = () => {
               icon: <FileImage className="w-3.5 h-3.5 text-indigo-400" />,
               onClick: () => setLightboxOpen(true),
             },
+            ...(() => {
+              const ocrKey = makeOcrAssetKey(activeProject.id, entry.sha256, entry.rel_path);
+              const ocrState = useOcrStore.getState();
+              const existingOcr = ocrState.resultsByKey[ocrKey] ?? null;
+              const ocrShown = !!ocrState.visibleByKey[ocrKey];
+              const triggerOcr = (force = false) => {
+                setPreviewOpen(true);
+                void ocrState.runOcrForAsset({
+                  projectId: activeProject.id,
+                  revisionSelector: browserRevSelector,
+                  relPath: entry.rel_path,
+                  sha256: entry.sha256,
+                  force,
+                  showToast,
+                });
+              };
+              return [
+                {
+                  label: existingOcr
+                    ? ocrShown
+                      ? `隐藏 OCR 对比叠层 (${existingOcr.lines.length} 行)`
+                      : `显示 OCR 对比叠层 (${existingOcr.lines.length} 行)`
+                    : "OCR 文字识别并叠层对比 (PP-OCRv5)",
+                  icon: <ScanText className="w-3.5 h-3.5 text-emerald-400" />,
+                  checked: ocrShown && !!existingOcr,
+                  onClick: () => {
+                    if (existingOcr) {
+                      if (!ocrShown) setPreviewOpen(true);
+                      ocrState.toggleVisible(ocrKey);
+                    } else {
+                      triggerOcr(false);
+                    }
+                  },
+                  ...(existingOcr
+                    ? {
+                        children: [
+                          {
+                            label: ocrShown ? "隐藏叠层" : "显示叠层对比",
+                            icon: ocrShown ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                            ),
+                            onClick: () => {
+                              if (!ocrShown) setPreviewOpen(true);
+                              ocrState.toggleVisible(ocrKey);
+                            },
+                          },
+                          {
+                            label: "在全屏看图中对比 OCR 叠层",
+                            icon: <FileImage className="w-3.5 h-3.5 text-indigo-400" />,
+                            onClick: () => {
+                              ocrState.setVisible(ocrKey, true);
+                              setLightboxOpen(true);
+                            },
+                          },
+                          {
+                            label: "复制全部识别文字",
+                            icon: <Copy className="w-3.5 h-3.5 text-sky-400" />,
+                            onClick: () => {
+                              navigator.clipboard.writeText(
+                                existingOcr.lines.map((l) => l.text).join("\n"),
+                              );
+                              showToast("info", `已复制 ${existingOcr.lines.length} 行 OCR 文字`);
+                            },
+                          },
+                          {
+                            label: "重新运行 OCR 识别（忽略缓存）",
+                            icon: <RotateCcw className="w-3.5 h-3.5 text-amber-400" />,
+                            onClick: () => triggerOcr(true),
+                          },
+                        ],
+                      }
+                    : {}),
+                },
+              ];
+            })(),
             {
               label: "复制预览图到剪贴板",
               icon: <Copy className="w-3.5 h-3.5 text-indigo-400" />,

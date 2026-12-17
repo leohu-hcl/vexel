@@ -370,6 +370,11 @@ export const InspectorPane: React.FC = () => {
       {/* Visual Diff Viewport */}
       <VisualDiffCanvas
         projectId={activeProject.id}
+        revisionSelector={
+          item.change_type === "deleted"
+            ? (diffResult.from_revision?.id ?? "latest")
+            : diffResult.to_revision.id
+        }
         item={item}
         defaultBg={globalConfig?.default_canvas_bg}
         onPullMetadataBlob={handlePullMetadataBlob}

@@ -550,6 +550,11 @@ pub fn run() {
             commands::get_directory_agent_review_history,
             commands::get_directory_agent_review_log,
             commands::cancel_agent_batch_review,
+            commands::get_ocr_status,
+            commands::download_ocr_models,
+            commands::run_ocr_on_file,
+            commands::run_ocr_on_asset,
+            commands::clear_ocr_cache,
             commands::reveal_in_explorer,
             commands::open_path_default,
         ])
