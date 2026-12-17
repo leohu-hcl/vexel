@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AssetRef,
   Capability,
+  Disposable,
   PluginManifest,
   WorkspaceConfig,
 } from "@vexel/sdk";
@@ -188,6 +190,68 @@ let mockPlugins: InstalledPluginRecord[] = [
   },
   {
     manifest: {
+      id: "vexel.workflow.review",
+      name: "审核门禁、切图体检与 Unity 同步",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "独立审核门禁、7 项切图 Lint 与资产治理、独立 HTML/MD 报告、Unity 同步管线与 Webhook。",
+      activationEvents: ["onStartup"],
+      capabilities: [
+        "assets:read",
+        "fs:workspace-read",
+        "fs:workspace-write",
+        "image:primitives",
+        "http:fetch",
+        "storage:plugin-kv",
+        "clipboard:write",
+        "ui:toast",
+      ],
+    },
+    enabled: true,
+    approvedCapabilities: [
+      "assets:read",
+      "fs:workspace-read",
+      "fs:workspace-write",
+      "image:primitives",
+      "http:fetch",
+      "storage:plugin-kv",
+      "clipboard:write",
+      "ui:toast",
+    ],
+    installedMs: Date.now(),
+  },
+  {
+    manifest: {
+      id: "vexel.workflow.agent",
+      name: "AI Agent 多 CLI 联合审图",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "自动探测并调度 OMP / Codex / Claude Code / Pi / agy 5 种本地 CLI，支持实时流监控与门禁回写。",
+      activationEvents: ["onStartup"],
+      capabilities: [
+        "assets:read",
+        "fs:workspace-read",
+        "process:sidecar",
+        "storage:plugin-kv",
+        "ui:toast",
+      ],
+    },
+    enabled: true,
+    approvedCapabilities: [
+      "assets:read",
+      "fs:workspace-read",
+      "process:sidecar",
+      "storage:plugin-kv",
+      "ui:toast",
+    ],
+    installedMs: Date.now(),
+  },
+  {
+    manifest: {
       id: "vexel.tools.diagnostics",
       name: "L3 插件沙箱自检面板",
       version: "2.0.0",
@@ -251,6 +315,41 @@ export const hostApi = {
     });
     if (Array.isArray(res)) return res;
     return typeof res === "string" ? [res] : [];
+  },
+
+  async saveFile(title = "保存文件", defaultPath?: string): Promise<string | null> {
+    if (!isTauriEnv()) return null;
+    const res = await save({
+      title,
+      defaultPath,
+    });
+    return typeof res === "string" ? res : null;
+  },
+
+  onEvent<T = unknown>(eventName: string, listener: (payload: T) => void): Disposable {
+    if (!isTauriEnv()) {
+      return { dispose: () => {} };
+    }
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+    void listen<T>(eventName, (ev) => {
+      if (!disposed) {
+        listener(ev.payload);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenFn = unlisten;
+      }
+    });
+    return {
+      dispose: () => {
+        disposed = true;
+        unlistenFn?.();
+        unlistenFn = null;
+      },
+    };
   },
 
   async pickVpkgFile(): Promise<string | null> {
@@ -412,6 +511,25 @@ export const hostApi = {
       mockCheckCap(pluginId, "fs:workspace-read");
       if (action === "pollAll") return [] as T;
       throw new Error("NAS 共享目录探活与巡检需在 Tauri 桌面端中运行");
+    }
+    if (namespace === "review") {
+      mockCheckCap(pluginId, "assets:read");
+      if (action === "list") {
+        return {
+          workspaceId: ((payload as { workspaceId?: string })?.workspaceId) ?? "",
+          scope: "mock",
+          stats: { total: 0, pending: 0, approved: 0, rejected: 0, synced: 0, ignored: 0 },
+          items: [],
+        } as T;
+      }
+      if (action === "listSyncLogs") return [] as T;
+      throw new Error("审核持久化、Lint 体检与 Unity 同步需在 Tauri 桌面端中运行");
+    }
+    if (namespace === "agent") {
+      mockCheckCap(pluginId, action === "listItemReviews" || action === "listDirectoryReviews" || action === "getConfig" ? "assets:read" : "process:sidecar");
+      if (action === "detectTools") return [] as T;
+      if (action === "listItemReviews" || action === "listDirectoryReviews") return [] as T;
+      throw new Error("本地 AI Agent CLI 调度需在 Tauri 桌面端中运行");
     }
     if (namespace === "image") {
       mockCheckCap(pluginId, "image:primitives");

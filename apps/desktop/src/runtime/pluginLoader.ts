@@ -63,6 +63,8 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
       assetUrl: (kind, ref) => buildAssetStreamUrl(kind, ref),
       pickFolder: (title) => hostApi.pickFolder(title),
       pickFiles: (title, multiple) => hostApi.pickFiles(title, multiple),
+      saveFile: (title, defaultPath) => hostApi.saveFile(title, defaultPath),
+      onEvent: (eventName, listener) => track(hostApi.onEvent(eventName, listener)),
       focusView: (viewId) => useWorkspaceStore.getState().focusView(viewId),
       workspaces: {
         list: () => useWorkspaceStore.getState().workspaces,

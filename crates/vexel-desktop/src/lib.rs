@@ -14,6 +14,7 @@ use vexel_kernel::{
     Capability, CapabilityGatekeeper, ContributionPoints, InstalledPluginRecord, PluginManifest,
     PluginRegistry, PluginTier, WorkspaceConfig, WorkspaceStore, CURRENT_PLUGIN_API_VERSION,
 };
+use vexel_plugin_agent::AgentEngine;
 use vexel_plugin_local::{build_adhoc_diff, scan_local_folder};
 use vexel_plugin_media::{
     compute_pixel_diff_with_ext, extension_lower, inspect_psd_details, MediaCache,
@@ -23,10 +24,12 @@ use vexel_plugin_ocr::{
     download_ocr_models, inspect_ocr_status, recognize_image_file_with_ext, OcrConfig,
     OcrModelVariant,
 };
+use vexel_plugin_review::ReviewEngine;
 use vexel_plugin_snapshot::SnapshotEngine;
 use vexel_primitives::{PluginKvStore, PrimitiveDispatcher};
 
 mod dispatch_m4;
+mod dispatch_m5;
 
 pub struct HostState {
     pub data_dir: PathBuf,
@@ -36,6 +39,8 @@ pub struct HostState {
     pub dispatcher: Arc<PrimitiveDispatcher>,
     pub media_cache: Arc<MediaCache>,
     pub snapshots: Arc<SnapshotEngine>,
+    pub reviews: Arc<ReviewEngine>,
+    pub agents: Arc<AgentEngine>,
 }
 
 impl HostState {
@@ -60,6 +65,12 @@ impl HostState {
         let snapshots = Arc::new(
             SnapshotEngine::open(data_dir.join("snapshots")).map_err(|e| e.to_string())?,
         );
+        let reviews = Arc::new(
+            ReviewEngine::open(data_dir.join("reviews")).map_err(|e| e.to_string())?,
+        );
+        let agents = Arc::new(
+            AgentEngine::open(data_dir.join("agent")).map_err(|e| e.to_string())?,
+        );
 
         for manifest in builtin_plugin_manifests() {
             let _ = registry.register_builtin(manifest);
@@ -73,6 +84,8 @@ impl HostState {
             dispatcher,
             media_cache,
             snapshots,
+            reviews,
+            agents,
         })
     }
 }
@@ -221,6 +234,49 @@ fn builtin_plugin_manifests() -> Vec<PluginManifest> {
             capabilities: vec![
                 Capability::AssetsRead,
                 Capability::FsWorkspaceRead,
+                Capability::StoragePluginKv,
+                Capability::UiToast,
+            ],
+            contributes: ContributionPoints::default(),
+        },
+        PluginManifest {
+            id: "vexel.workflow.review".into(),
+            name: "审核门禁、切图体检与 Unity 同步".into(),
+            version: "2.0.0".into(),
+            api_version: CURRENT_PLUGIN_API_VERSION.into(),
+            tier: PluginTier::BuiltIn,
+            author: "Vexel Core".into(),
+            description: "独立审核门禁（J/K/A/R/S/Ctrl+Z 键盘流，无版本本地目录亦可用）、7 项切图 Lint 与资产治理、独立 HTML/MD 报告、Unity 同步管线与 Webhook。".into(),
+            frontend: None,
+            backend: None,
+            activation_events: vec!["onStartup".into()],
+            capabilities: vec![
+                Capability::AssetsRead,
+                Capability::FsWorkspaceRead,
+                Capability::FsWorkspaceWrite,
+                Capability::ImagePrimitives,
+                Capability::HttpFetch,
+                Capability::StoragePluginKv,
+                Capability::ClipboardWrite,
+                Capability::UiToast,
+            ],
+            contributes: ContributionPoints::default(),
+        },
+        PluginManifest {
+            id: "vexel.workflow.agent".into(),
+            name: "AI Agent 多 CLI 联合审图".into(),
+            version: "2.0.0".into(),
+            api_version: CURRENT_PLUGIN_API_VERSION.into(),
+            tier: PluginTier::BuiltIn,
+            author: "Vexel Core".into(),
+            description: "自动探测并无窗调度 OMP / Codex / Claude Code / Pi / agy 5 种本地 CLI，支持单图对比与整包目录联合审核、实时流监控控制台与门禁回写。".into(),
+            frontend: None,
+            backend: None,
+            activation_events: vec!["onStartup".into()],
+            capabilities: vec![
+                Capability::AssetsRead,
+                Capability::FsWorkspaceRead,
+                Capability::ProcessSidecar,
                 Capability::StoragePluginKv,
                 Capability::UiToast,
             ],
@@ -558,6 +614,7 @@ fn host_remove_workspace(state: State<'_, HostState>, workspace_id: String) -> R
 /// Unified, capability-enforced dispatch gateway for all L3 plugins (primitives + Tier 0 plugins).
 #[tauri::command]
 async fn plugin_dispatch(
+    app: AppHandle,
     state: State<'_, HostState>,
     plugin_id: String,
     namespace: String,
@@ -570,6 +627,8 @@ async fn plugin_dispatch(
     let workspaces = state.workspaces.clone();
     let dispatcher = state.dispatcher.clone();
     let snapshots = state.snapshots.clone();
+    let reviews = state.reviews.clone();
+    let agents = state.agents.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(m4_res) = dispatch_m4::try_dispatch_m4(
@@ -582,6 +641,20 @@ async fn plugin_dispatch(
             &payload,
         ) {
             return m4_res;
+        }
+        if let Some(m5_res) = dispatch_m5::try_dispatch_m5(
+            &app,
+            &gatekeeper,
+            &workspaces,
+            &snapshots,
+            &reviews,
+            &agents,
+            &plugin_id,
+            &namespace,
+            &action,
+            &payload,
+        ) {
+            return m5_res;
         }
 
         match (namespace.as_str(), action.as_str()) {
@@ -865,6 +938,7 @@ pub fn run() {
                     .build(app);
             }
             dispatch_m4::start_nas_background_poller(app.handle().clone());
+            dispatch_m5::start_review_wal_watcher(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -9,6 +9,8 @@ import viewerImageDiffPlugin from "@vexel/plugin-viewer-image-diff";
 import viewerSpinePlugin from "@vexel/plugin-viewer-spine";
 import viewerRichFormatsPlugin from "@vexel/plugin-viewer-rich-formats";
 import toolsCanvasPlugin from "@vexel/plugin-tools-canvas";
+import workflowReviewPlugin from "@vexel/plugin-workflow-review";
+import workflowAgentPlugin from "@vexel/plugin-workflow-agent";
 
 function makeDiagnosticsView(ctx: PluginContext) {
   return function DiagnosticsView() {
@@ -139,5 +141,7 @@ export const BUILTIN_PLUGINS: Record<string, VexelPlugin> = {
   "vexel.viewer.spine": viewerSpinePlugin,
   "vexel.viewer.rich-formats": viewerRichFormatsPlugin,
   "vexel.tools.canvas": toolsCanvasPlugin,
+  "vexel.workflow.review": workflowReviewPlugin,
+  "vexel.workflow.agent": workflowAgentPlugin,
   "vexel.tools.diagnostics": diagnosticsPlugin,
 };

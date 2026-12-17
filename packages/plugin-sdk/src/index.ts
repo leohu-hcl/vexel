@@ -403,6 +403,321 @@ export interface NasPollResult {
   error?: string | null;
 }
 
+// ===================== M5 Review Gate, Lint, Sync & Webhook =====================
+
+export type ReviewStatus = "pending" | "approved" | "rejected" | "synced" | "ignored";
+
+export interface ReviewQueueItem {
+  relPath: string;
+  prevRelPath?: string | null;
+  change: string;
+  contentHash: string;
+  asset: AssetEntry;
+  oldAsset?: AssetEntry | null;
+  status: ReviewStatus;
+  humanNote: string;
+  consumerNote: string;
+  actor: string;
+  updatedMs: number;
+}
+
+export interface ReviewListStats {
+  total: number;
+  pending: number;
+  approved: number;
+  rejected: number;
+  synced: number;
+  ignored: number;
+}
+
+export interface ReviewListResult {
+  workspaceId: string;
+  scope: string;
+  stats: ReviewListStats;
+  items: ReviewQueueItem[];
+}
+
+export interface ReviewRecordView {
+  workspaceId: string;
+  relPath: string;
+  contentHash: string;
+  status: ReviewStatus;
+  humanNote: string;
+  consumerNote: string;
+  actor: string;
+  updatedMs: number;
+}
+
+export type LintSeverity = "error" | "warning" | "info";
+
+export interface LintRules {
+  maxFileSizeKb: number;
+  requireEvenDimensions: boolean;
+  requireMultipleOf4: boolean;
+  maxResolution: number;
+  maxTransparentMarginPct: number;
+  forbidNonAsciiFilename: boolean;
+  forbidSpacesOrSpecialChars: boolean;
+  skipLintGlobs: string[];
+  alignExemptGlobs: string[];
+}
+
+export interface LintIssue {
+  relPath: string;
+  ruleCode: string;
+  severity: LintSeverity;
+  message: string;
+  detail: string;
+}
+
+export interface FormatBucket {
+  ext: string;
+  count: number;
+  totalBytes: number;
+}
+
+export interface HeavyAssetItem {
+  relPath: string;
+  sizeBytes: number;
+  width?: number | null;
+  height?: number | null;
+  ext: string;
+}
+
+export interface DuplicateGroup {
+  contentHash: string;
+  sizeBytes: number;
+  wastedBytes: number;
+  paths: string[];
+}
+
+export interface AssetGovernanceSummary {
+  totalFiles: number;
+  totalBytes: number;
+  checkedFiles: number;
+  skippedFiles: number;
+  errorCount: number;
+  warningCount: number;
+  infoCount: number;
+  healthScore: number;
+  duplicateGroupCount: number;
+  duplicateWastedBytes: number;
+  formatBreakdown: FormatBucket[];
+  largestFiles: HeavyAssetItem[];
+  duplicateGroups: DuplicateGroup[];
+}
+
+export interface LintGovernanceReport {
+  workspaceId: string;
+  rules: LintRules;
+  summary: AssetGovernanceSummary;
+  issues: LintIssue[];
+}
+
+export interface PathMappingRule {
+  sourcePrefix: string;
+  targetPrefix: string;
+}
+
+export interface ExportSyncConfig {
+  targetRoot: string;
+  mappings: PathMappingRule[];
+  flat: boolean;
+  trimTransparent: boolean;
+  alignMultipleOf4: boolean;
+  writeUnityMeta: boolean;
+  backupBeforeOverwrite: boolean;
+  autoMarkSynced: boolean;
+}
+
+export interface SyncPreviewItem {
+  relPath: string;
+  targetRelPath: string;
+  targetAbsPath: string;
+  targetExists: boolean;
+  willProcessPng: boolean;
+  hasUnityMeta: boolean;
+  nineSlice?: [number, number, number, number] | null;
+}
+
+export interface SyncPreviewResult {
+  workspaceId: string;
+  targetRoot: string;
+  totalItems: number;
+  overwriteCount: number;
+  newCount: number;
+  metaPatchCount: number;
+  items: SyncPreviewItem[];
+}
+
+export interface SyncItemOutcome {
+  relPath: string;
+  targetAbsPath: string;
+  status: string;
+  unityMetaUpdated: boolean;
+  trimmedOrPadded: boolean;
+  error?: string | null;
+}
+
+export interface SyncExecutionResult {
+  workspaceId: string;
+  targetRoot: string;
+  exportedCount: number;
+  overwrittenCount: number;
+  skippedIdenticalCount: number;
+  failedCount: number;
+  unityMetaUpdatedCount: number;
+  backupDir?: string | null;
+  markedSyncedPaths: string[];
+  items: SyncItemOutcome[];
+}
+
+export interface SyncHistoryEntry {
+  id: string;
+  workspaceId: string;
+  targetRoot: string;
+  exportedCount: number;
+  overwrittenCount: number;
+  skippedIdenticalCount: number;
+  failedCount: number;
+  unityMetaUpdatedCount: number;
+  backupDir?: string | null;
+  createdMs: number;
+}
+
+export type WebhookKind = "feishu" | "we_com" | "ding_talk" | "generic";
+
+export interface WebhookConfig {
+  enabled: boolean;
+  kind: WebhookKind;
+  url: string;
+}
+
+export interface WebhookSendResult {
+  ok: boolean;
+  statusCode: number;
+  responseBody: string;
+  error?: string | null;
+}
+
+export interface WorkspaceReviewConfig {
+  lintRules: LintRules;
+  exportSync: ExportSyncConfig;
+  webhook: WebhookConfig;
+}
+
+export interface ReportGenerateResult {
+  format: string;
+  title: string;
+  itemCount: number;
+  savedPath?: string | null;
+  content: string;
+}
+
+// ===================== M5 AI Agent Multi-CLI =====================
+
+export type AgentToolKind = "agy" | "codex" | "claude" | "omp" | "pi";
+export type AgentVerdict = "approve" | "needs_review" | "reject";
+export type AgentRiskLevel = "low" | "medium" | "high";
+
+export interface AgentProfileConfig {
+  executablePath: string;
+  model: string;
+  reasoningEffort: string;
+  extraArgs: string;
+}
+
+export interface AgentGlobalConfig {
+  activeTool: AgentToolKind;
+  timeoutSecs: number;
+  writebackMode: "advisory" | "mark_rejected" | "auto_approve_low_risk" | string;
+  customPrompt: string;
+  profiles: Record<string, AgentProfileConfig>;
+}
+
+export interface AgentToolStatus {
+  tool: AgentToolKind;
+  displayName: string;
+  installed: boolean;
+  resolvedPath?: string | null;
+  supportsWorkspaceMode: boolean;
+}
+
+export interface AgentModelOption {
+  id: string;
+  label: string;
+  reasoningLevels: string[];
+  defaultReasoningLevel?: string | null;
+}
+
+export interface AgentTestResult {
+  ok: boolean;
+  tool: string;
+  model: string;
+  durationMs: number;
+  output: string;
+  error?: string | null;
+}
+
+export interface AgentStreamEvent {
+  runId: string;
+  kind: string;
+  text: string;
+  toolName?: string | null;
+  tokens?: number | null;
+  timestampMs: number;
+}
+
+export interface AgentItemReviewRecord {
+  id: string;
+  workspaceId: string;
+  relPath: string;
+  contentHash: string;
+  tool: string;
+  model: string;
+  verdict: AgentVerdict;
+  risk: AgentRiskLevel;
+  summary: string;
+  findings: string[];
+  suggestedNote: string;
+  rawOutput: string;
+  trace: string;
+  durationMs: number;
+  createdMs: number;
+}
+
+export interface DirectoryReviewIssue {
+  relPath: string;
+  severity: string;
+  category: string;
+  message: string;
+  suggestion: string;
+}
+
+export interface DirectoryItemVerdict {
+  relPath: string;
+  verdict: AgentVerdict;
+  summary: string;
+}
+
+export interface AgentDirectoryReviewRecord {
+  id: string;
+  workspaceId: string;
+  dirPrefix: string;
+  assetCount: number;
+  tool: string;
+  model: string;
+  verdict: AgentVerdict;
+  risk: AgentRiskLevel;
+  summary: string;
+  issues: DirectoryReviewIssue[];
+  itemVerdicts: DirectoryItemVerdict[];
+  rawOutput: string;
+  trace: string;
+  durationMs: number;
+  createdMs: number;
+}
+
 export interface RegisteredViewer {
   pluginId: string;
   viewer: ViewerRegistration;
@@ -448,6 +763,8 @@ export interface HostServices {
   assetUrl(kind: "thumb" | "preview" | "raw", ref: AssetRef): string;
   pickFolder(title?: string): Promise<string | null>;
   pickFiles(title?: string, multiple?: boolean): Promise<string[]>;
+  saveFile(title?: string, defaultPath?: string): Promise<string | null>;
+  onEvent<T = unknown>(eventName: string, listener: (payload: T) => void): Disposable;
   focusView(viewId: string): void;
   readonly workspaces: WorkspaceServices;
   readonly selection: SelectionServices;
