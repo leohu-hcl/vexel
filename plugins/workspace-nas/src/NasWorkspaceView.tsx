@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Camera,
+  ClipboardCheck,
   FolderOpen,
+  Grid2X2,
   History,
   Loader2,
   Plus,
@@ -459,15 +461,39 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Grid2X2 className="w-3 h-3" />}
+                      onClick={() => {
+                        ctx.host.workspaces.setActive(ws.id);
+                        ctx.host.focusView("launchpad");
+                      }}
+                    >
+                      浏览资产
+                    </Button>
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={isBusy}
-                      icon={<RefreshCw className={`w-3 h-3 ${isBusy ? "animate-spin" : ""}`} />}
-                      onClick={() => void handlePollOne(ws, false)}
+                      icon={<History className="w-3 h-3" />}
+                      onClick={() => {
+                        ctx.host.workspaces.setActive(ws.id);
+                        ctx.host.focusView("versioning");
+                      }}
                     >
-                      巡检
+                      时间轴
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<ClipboardCheck className="w-3 h-3" />}
+                      onClick={() => {
+                        ctx.host.workspaces.setActive(ws.id);
+                        ctx.host.focusView("workflow-review");
+                      }}
+                    >
+                      审核门禁
                     </Button>
                     <Button
                       size="sm"
@@ -481,13 +507,11 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      icon={<History className="w-3 h-3" />}
-                      onClick={() => {
-                        ctx.host.workspaces.setActive(ws.id);
-                        ctx.host.focusView("versioning");
-                      }}
+                      disabled={isBusy}
+                      icon={<RefreshCw className={`w-3 h-3 ${isBusy ? "animate-spin" : ""}`} />}
+                      onClick={() => void handlePollOne(ws, false)}
                     >
-                      时间轴
+                      巡检
                     </Button>
                     <Button
                       size="sm"

@@ -412,7 +412,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     let _ = snapshots
                         .attach_workspace(SnapshotConfig::default_for(&ws.id))
                         .map_err(|e| e.to_string())?;
-                    ws.version_provider = Some("vexel.versioning.cas".into());
+                    ws.version_provider = Some("snapshot".into());
                     let _ = workspaces.upsert(ws.clone());
                 }
                 let res = snapshots
