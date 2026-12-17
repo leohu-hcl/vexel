@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taste · Vexel (Linear × Figma)</title>
+<style>
+  /* Dark canvas surround */
+  :root {
+    --canvas: #111214;
+    --canvas-ink: #8a8f98;
+    --canvas-ink-strong: #f7f8f8;
+    --canvas-panel: rgba(20, 21, 24, .94);
+    --canvas-line: rgba(255, 255, 255, .10);
+  }
+
+  /* Vexel Design Tokens — measured from linear.app + Figma studio dark */
+  :root {
+    --taste-ground: #08090a;
+    --taste-rail: #0f1011;
+    --taste-surface: #131416;
+    --taste-canvas: #191a1d;
+    --taste-hud: #1d1e22;
+    --taste-elevated: #23252a;
+    --taste-ink: #f7f8f8;
+    --taste-ink-soft: #8a8f98;
+    --taste-ink-muted: #62666d;
+    --taste-line: rgba(255, 255, 255, 0.08);
+    --taste-line-strong: #23252a;
+    --taste-accent: #5e6ad2;
+    --taste-studio: #0d99ff;
+    --taste-guide: #ff4d8d;
+    --taste-ok: #27a644;
+    --taste-warn: #f0bf00;
+    --taste-danger: #eb5757;
+    --taste-sans: "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
+    --taste-display: "Segoe UI Variable Display", "Microsoft YaHei UI", system-ui, sans-serif;
+    --taste-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+    --taste-radius-sm: 4px;
+    --taste-radius: 6px;
+    --taste-radius-hud: 10px;
+    --taste-ease: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  }
+</style>
+<script src="canvas.js"></script>
+</head>
+<body>
+<!--
+TASTE · VEXEL (LINEAR × FIGMA)
+Source:   linear.app (measured via measure.mjs) fused with Figma dark canvas studio · captured 2026-12-17
+Feels:    color-neutral dark craft, dense engineering hairlines around a generous studio canvas
+Rules:    - Neutral grounds #08090a / #0f1011 / #131416 and #191a1d canvas; text #f7f8f8 / #8a8f98 / #62666d, never pure white
+          - Borders 1px rgba(255,255,255,0.08) on overlays and 1px #23252a on structural pane splits, zero heavy drop shadows
+          - Dense UI type 12/16–13/18 at 400–600 with -0.01em tracking; every metric uses tabular-nums monospace at 11/15
+          - Radii: 4px micro badges, 6px controls/inputs, 10px floating canvas HUD, 0px sharp artboard bounds
+          - Canvas takes ≥65% of viewport width beside a 44px plugin rail and collapsible side panes; hover transitions 120ms ease
+Swaps:    Inter Variable → Segoe UI Variable Text & Display; Berkeley Mono → Cascadia Mono (offline-safe Windows faces; desktop build bundles Inter + JetBrains Mono)
+Avoid:    ambient colored glows on art surfaces, light-theme patch overrides, pure #ffffff text blocks, bouncy motion >4px
+-->
+
+<!-- 1. Palette -->
+<template id="palette" data-name="Palette · neutral grounds, hairlines and studio accents" data-w="680">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font: 12px/18px var(--taste-sans); }
+    .wrap { padding: 24px; }
+    .strip { display: flex; height: 96px; border-radius: 8px; overflow: hidden; border: 1px solid var(--taste-line); }
+    .keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 16px; margin-top: 18px; }
+    .chip { display: flex; flex-direction: column; gap: 3px; }
+    .sw { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.14); margin-bottom: 4px; }
+    .hex { font: 500 11.5px/15px var(--taste-mono); color: var(--taste-ink); font-variant-numeric: tabular-nums; }
+    .role { font-size: 11px; color: var(--taste-ink-soft); }
+  </style>
+  <div class="wrap">
+    <div class="strip">
+      <div style="flex:28;background:#08090a"></div>
+      <div style="flex:18;background:#0f1011"></div>
+      <div style="flex:18;background:#131416"></div>
+      <div style="flex:20;background:#191a1d"></div>
+      <div style="flex:6;background:#23252a"></div>
+      <div style="flex:4;background:#5e6ad2"></div>
+      <div style="flex:4;background:#0d99ff"></div>
+      <div style="flex:2;background:#ff4d8d"></div>
+    </div>
+    <div class="keys">
+      <div class="chip"><span class="sw" style="background:#08090a"></span><span class="hex">#08090a</span><span class="role">ground · shell 28%</span></div>
+      <div class="chip"><span class="sw" style="background:#0f1011"></span><span class="hex">#0f1011</span><span class="role">rail · panes 18%</span></div>
+      <div class="chip"><span class="sw" style="background:#131416"></span><span class="hex">#131416</span><span class="role">surface · cards 18%</span></div>
+      <div class="chip"><span class="sw" style="background:#191a1d"></span><span class="hex">#191a1d</span><span class="role">canvas · art void 20%</span></div>
+      <div class="chip"><span class="sw" style="background:#23252a"></span><span class="hex">#23252a</span><span class="role">line · structural 1px</span></div>
+      <div class="chip"><span class="sw" style="background:#5e6ad2"></span><span class="hex">#5e6ad2</span><span class="role">accent · primary CTA</span></div>
+      <div class="chip"><span class="sw" style="background:#0d99ff"></span><span class="hex">#0d99ff</span><span class="role">studio · selection &amp; wipe</span></div>
+      <div class="chip"><span class="sw" style="background:#ff4d8d"></span><span class="hex">#ff4d8d</span><span class="role">guide · 9-slice overlay</span></div>
+    </div>
+  </div>
+</template>
+
+<!-- 2. Fonts -->
+<template id="fonts" data-name="Fonts · UI sans and technical mono" data-w="600">
+  <style>
+    :host { display: block; background: var(--taste-rail); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .wrap { padding: 24px; display: grid; gap: 20px; }
+    .fam { border: 1px solid var(--taste-line); border-radius: 8px; background: var(--taste-surface); padding: 18px 20px; }
+    .top { display: grid; grid-template-columns: auto 1fr; gap: 18px; align-items: end; }
+    .aa { font-size: 64px; line-height: 0.85; font-weight: 600; letter-spacing: -0.03em; font-family: var(--taste-display); }
+    .aa.mono { font-family: var(--taste-mono); font-size: 52px; font-weight: 500; }
+    .glyphs { font-size: 12px; line-height: 19px; color: var(--taste-ink-soft); }
+    .rows { margin-top: 14px; border-top: 1px solid var(--taste-line); }
+    .row { display: flex; justify-content: space-between; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--taste-line); font-size: 15px; }
+    .row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .meta { font: 400 11px/15px var(--taste-mono); color: var(--taste-ink-muted); }
+  </style>
+  <div class="wrap">
+    <div class="fam">
+      <div class="top">
+        <div class="aa">Aa</div>
+        <div class="glyphs">ABCDEFGHIJKLMNOPQRSTUVWXYZ<br>abcdefghijklmnopqrstuvwxyz 0123456789<br>通用数字美术工作台 · 像素级视觉检校</div>
+      </div>
+      <div class="rows">
+        <div class="row" style="font-weight:600"><span>Vexel Studio Workspace</span><span class="meta">600 · titles, active tabs</span></div>
+        <div class="row" style="font-weight:500"><span>Plugin Capability Gate</span><span class="meta">500 · controls, labels</span></div>
+        <div class="row" style="font-weight:400;color:var(--taste-ink-soft)"><span>Inspect PNG, PSD, Spine and fonts</span><span class="meta">400 · body, descriptions</span></div>
+      </div>
+    </div>
+    <div class="fam" style="font-family:var(--taste-mono)">
+      <div class="top">
+        <div class="aa mono">01</div>
+        <div class="glyphs" style="font-family:var(--taste-mono)">2048×1024 px · Δ 4.18% · r042 · SHA-256:9f4a8c2e<br>L:48 R:48 T:44 B:44 · 60.0 fps · Ctrl+K</div>
+      </div>
+      <div class="rows">
+        <div class="row" style="font-size:13px"><span>Cascadia Mono (swap for Berkeley / JetBrains Mono)</span><span class="meta">tabular-nums · metrics</span></div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<!-- 3. Type Scale -->
+<template id="type-scale" data-name="Type scale · display to micro telemetry" data-w="700">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .wrap { padding: 8px 24px; }
+    .row { display: grid; grid-template-columns: 1fr 228px; align-items: baseline; gap: 20px; padding: 14px 0; border-top: 1px solid var(--taste-line); }
+    .row:first-child { border-top: 0; }
+    .lbl { font: 400 11px/15px var(--taste-mono); color: var(--taste-ink-muted); text-align: right; font-variant-numeric: tabular-nums; }
+  </style>
+  <div class="wrap">
+    <div class="row"><span style="font:600 30px/36px var(--taste-display);letter-spacing:-0.025em">Drop any asset folder</span><span class="lbl">display · 600 · 30/36 · -0.025em</span></div>
+    <div class="row"><span style="font:600 18px/24px var(--taste-display);letter-spacing:-0.015em">Workspace &amp; plugin registry</span><span class="lbl">heading · 600 · 18/24 · -0.015em</span></div>
+    <div class="row"><span style="font:500 13px/18px var(--taste-sans);letter-spacing:-0.01em">btn_summon_legendary.png · 待审核</span><span class="lbl">ui-body · 500 · 13/18 · -0.01em</span></div>
+    <div class="row"><span style="font:400 12px/17px var(--taste-sans);color:var(--taste-ink-soft)">Compare baseline r038 against latest r042 across 18 slices</span><span class="lbl">dense · 400 · 12/17 · 0</span></div>
+    <div class="row"><span style="font:500 11px/15px var(--taste-mono);color:var(--taste-ink-soft);font-variant-numeric:tabular-nums">2048 × 1024 px · 412 KB · ΔE 18.42 · 4.18%</span><span class="lbl">telemetry · mono · 11/15 · tabular</span></div>
+    <div class="row"><span style="font:600 10px/14px var(--taste-sans);letter-spacing:0.06em;text-transform:uppercase;color:var(--taste-ink-muted)">WORKSPACES · PLUGINS · INSPECTOR</span><span class="lbl">micro-cap · 600 · 10/14 · +0.06em</span></div>
+  </div>
+</template>
+
+<!-- 4. Signature -->
+<template id="signature" data-name="Signature · Figma studio canvas framed by Linear hairlines" data-w="960">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font: 12px/16px var(--taste-sans); }
+    .shell { display: flex; flex-direction: column; height: 540px; border: 1px solid var(--taste-line-strong); overflow: hidden; background: var(--taste-ground); }
+    .top { height: 38px; background: var(--taste-rail); border-bottom: 1px solid var(--taste-line-strong); display: flex; align-items: stretch; justify-content: space-between; padding-right: 12px; }
+    .top-l { display: flex; align-items: stretch; }
+    .mark { width: 44px; border-right: 1px solid var(--taste-line-strong); display: grid; place-items: center; color: var(--taste-studio); font: 700 13px/1 var(--taste-mono); }
+    .tab { padding: 0 14px; display: flex; align-items: center; gap: 7px; border-right: 1px solid var(--taste-line); color: var(--taste-ink-soft); font-size: 11.5px; }
+    .tab.on { background: var(--taste-ground); color: var(--taste-ink); box-shadow: inset 0 2px 0 var(--taste-studio); }
+    .top-r { display: flex; align-items: center; gap: 8px; }
+    .kbd-pill { height: 24px; padding: 0 10px; border-radius: 6px; background: var(--taste-surface); border: 1px solid var(--taste-line); color: var(--taste-ink-muted); font: 400 11px/24px var(--taste-mono); }
+    .cta { height: 24px; padding: 0 10px; border-radius: 6px; border: 0; background: var(--taste-accent); color: #f7f8f8; font: 500 11px/1 var(--taste-sans); cursor: pointer; }
+    .cta:focus-visible { outline: 2px solid var(--taste-studio); outline-offset: 2px; }
+    .body { flex: 1; display: flex; min-height: 0; }
+    .rail { width: 44px; background: var(--taste-rail); border-right: 1px solid var(--taste-line-strong); display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 6px; }
+    .rbtn { width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--taste-ink-muted); font-size: 12px; }
+    .rbtn.on { background: rgba(13,153,255,0.16); color: #67c2ff; box-shadow: inset 2px 0 0 var(--taste-studio); }
+    .side { width: 196px; background: var(--taste-rail); border-right: 1px solid var(--taste-line-strong); padding: 10px 8px; display: flex; flex-direction: column; gap: 12px; }
+    .cap { font: 600 10px/14px var(--taste-sans); letter-spacing: 0.05em; color: var(--taste-ink-muted); padding: 0 8px; }
+    .item { height: 26px; padding: 0 8px; border-radius: 6px; display: flex; align-items: center; justify-content: space-between; color: var(--taste-ink-soft); font-size: 11.5px; }
+    .item.on { background: rgba(255,255,255,0.07); color: var(--taste-ink); font-weight: 500; }
+    .dot { width: 6px; height: 6px; border-radius: 99px; }
+    .stage {
+      flex: 1; position: relative; display: grid; place-items: center;
+      background-color: var(--taste-canvas);
+      background-image:
+        linear-gradient(45deg, #202226 25%, transparent 25%),
+        linear-gradient(-45deg, #202226 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #202226 75%),
+        linear-gradient(-45deg, transparent 75%, #202226 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    }
+    .hud-top { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); background: var(--taste-hud); border: 1px solid rgba(255,255,255,0.11); border-radius: 8px; padding: 3px; display: flex; gap: 2px; box-shadow: 0 10px 26px rgba(0,0,0,0.45); }
+    .hseg { padding: 4px 10px; border-radius: 5px; font-size: 11px; color: var(--taste-ink-soft); }
+    .hseg.on { background: var(--taste-elevated); color: var(--taste-ink); font-weight: 500; }
+    .board { position: relative; width: 348px; height: 244px; outline: 1.5px solid var(--taste-studio); background: #101114; box-shadow: 0 22px 54px rgba(0,0,0,0.55); }
+    .b-lbl { position: absolute; top: -21px; left: 0; font: 500 10.5px/14px var(--taste-mono); color: #67c2ff; display: flex; gap: 8px; }
+    .hdl { position: absolute; width: 7px; height: 7px; background: #f7f8f8; border: 1.5px solid var(--taste-studio); }
+    .guide-v1 { position: absolute; top: 0; bottom: 0; left: 46px; border-left: 1px dashed rgba(255,77,141,0.75); }
+    .guide-v2 { position: absolute; top: 0; bottom: 0; right: 46px; border-right: 1px dashed rgba(255,77,141,0.75); }
+    .guide-h1 { position: absolute; left: 0; right: 0; top: 42px; border-top: 1px dashed rgba(255,77,141,0.75); }
+    .guide-h2 { position: absolute; left: 0; right: 0; bottom: 42px; border-bottom: 1px dashed rgba(255,77,141,0.75); }
+    .wipe { position: absolute; top: 0; bottom: 0; left: 53%; width: 1.5px; background: var(--taste-studio); }
+    .wknob { position: absolute; top: 50%; left: 53%; transform: translate(-50%,-50%); width: 22px; height: 22px; border-radius: 99px; background: var(--taste-studio); color: #fff; font: 700 10px/22px var(--taste-mono); text-align: center; }
+    .dim { position: absolute; bottom: -24px; left: 50%; transform: translateX(-50%); background: var(--taste-studio); color: #fff; font: 600 10px/14px var(--taste-mono); padding: 2px 7px; border-radius: 4px; }
+    .hud-bot { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); height: 34px; padding: 0 8px; background: var(--taste-hud); border: 1px solid rgba(255,255,255,0.11); border-radius: 10px; display: flex; align-items: center; gap: 6px; box-shadow: 0 10px 26px rgba(0,0,0,0.45); font-size: 11px; color: var(--taste-ink-soft); }
+    .htool { padding: 4px 8px; border-radius: 6px; }
+    .htool.on { background: rgba(255,77,141,0.18); color: #ff8ab5; }
+    .insp { width: 214px; background: var(--taste-rail); border-left: 1px solid var(--taste-line-strong); padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+    .kv2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .nbox { height: 24px; padding: 0 7px; border-radius: 5px; background: var(--taste-ground); border: 1px solid var(--taste-line); display: flex; align-items: center; justify-content: space-between; font: 400 11px/1 var(--taste-mono); }
+    .nbox i { font-style: normal; color: var(--taste-ink-muted); font-size: 10px; }
+  </style>
+  <div class="shell">
+    <div class="top">
+      <div class="top-l">
+        <div class="mark">VX</div>
+        <div class="tab">本地 · UI_Drafts</div>
+        <div class="tab on">NAS · 战纪项目组 <span style="font:500 10px var(--taste-mono);color:#67c2ff">r042</span></div>
+        <div class="tab">hero_ssr.skel</div>
+      </div>
+      <div class="top-r">
+        <span class="kbd-pill">搜索资产或插件  Ctrl K</span>
+        <button class="cta" type="button">放行 (A)</button>
+      </div>
+    </div>
+    <div class="body">
+      <div class="rail">
+        <div class="rbtn on">⇄</div>
+        <div class="rbtn">▦</div>
+        <div class="rbtn">◎</div>
+        <div class="rbtn">⛁</div>
+        <div class="rbtn" style="margin-top:auto">⊞</div>
+      </div>
+      <div class="side">
+        <div>
+          <div class="cap">WORKSPACES</div>
+          <div class="item"><span>本地直连</span><span style="font-size:10px;color:var(--taste-ink-muted)">Local</span></div>
+          <div class="item on"><span>NAS 战纪库</span><span class="dot" style="background:var(--taste-ok)"></span></div>
+        </div>
+        <div>
+          <div class="cap">DIFF · r038 → r042</div>
+          <div class="item on"><span>btn_summon.png</span><span class="dot" style="background:var(--taste-warn)"></span></div>
+          <div class="item"><span>hero_ssr.skel</span><span class="dot" style="background:var(--taste-ok)"></span></div>
+          <div class="item"><span>banner_04.psd</span><span class="dot" style="background:var(--taste-danger)"></span></div>
+          <div class="item"><span>Title_Bold.otf</span><span class="dot" style="background:var(--taste-ok)"></span></div>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="hud-top">
+          <span class="hseg">1 并排</span>
+          <span class="hseg on">2 卷帘</span>
+          <span class="hseg">3 洋葱皮</span>
+          <span class="hseg">4 像素差</span>
+        </div>
+        <div class="board">
+          <div class="b-lbl"><span>btn_summon_legendary.png</span><span style="color:#ff8ab5">9-slice</span></div>
+          <div class="hdl" style="top:-4px;left:-4px"></div>
+          <div class="hdl" style="top:-4px;right:-4px"></div>
+          <div class="hdl" style="bottom:-4px;left:-4px"></div>
+          <div class="hdl" style="bottom:-4px;right:-4px"></div>
+          <svg width="348" height="244" viewBox="0 0 348 244" fill="none">
+            <defs>
+              <linearGradient id="vx_old_bg" x1="0" y1="0" x2="348" y2="244" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#23243b"/><stop offset="100%" stop-color="#151624"/></linearGradient>
+              <linearGradient id="vx_new_bg" x1="0" y1="0" x2="348" y2="244" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#312e81"/><stop offset="100%" stop-color="#19163f"/></linearGradient>
+              <clipPath id="vx_left"><rect x="0" y="0" width="184" height="244"/></clipPath>
+              <clipPath id="vx_right"><rect x="184" y="0" width="164" height="244"/></clipPath>
+            </defs>
+            <g clip-path="url(#vx_left)">
+              <rect x="40" y="28" width="268" height="188" rx="14" fill="url(#vx_old_bg)" stroke="#8b7346" stroke-width="2.5"/>
+              <polygon points="174,50 212,80 198,130 174,144 150,130 136,80" fill="#4f6d88" stroke="#9e824d" stroke-width="2"/>
+              <rect x="92" y="160" width="164" height="36" rx="8" fill="#7c5d28" stroke="#a68449"/>
+            </g>
+            <g clip-path="url(#vx_right)">
+              <rect x="40" y="28" width="268" height="188" rx="14" fill="url(#vx_new_bg)" stroke="#f59e0b" stroke-width="2.5"/>
+              <polygon points="174,50 212,80 198,130 174,144 150,130 136,80" fill="#38bdf8" stroke="#fcd34d" stroke-width="2"/>
+              <rect x="92" y="160" width="164" height="36" rx="8" fill="#d97706" stroke="#fde68a"/>
+            </g>
+          </svg>
+          <div class="guide-v1"></div><div class="guide-v2"></div><div class="guide-h1"></div><div class="guide-h2"></div>
+          <div class="wipe"></div>
+          <div class="wknob">⇄</div>
+          <div class="dim">2048 × 1024 · Δ 4.18%</div>
+        </div>
+        <div class="hud-bot">
+          <span class="htool on">九宫格</span>
+          <span class="htool">标注</span>
+          <span class="htool">吸管</span>
+          <span class="htool">OCR</span>
+          <span style="width:1px;height:14px;background:var(--taste-line)"></span>
+          <span class="htool" style="font-family:var(--taste-mono)">100%</span>
+        </div>
+      </div>
+      <div class="insp">
+        <div class="cap" style="padding:0">INSPECTOR</div>
+        <div class="kv2">
+          <div class="nbox"><i>W</i><span>2048</span></div>
+          <div class="nbox"><i>H</i><span>1024</span></div>
+          <div class="nbox"><i>L</i><span>48</span></div>
+          <div class="nbox"><i>R</i><span>48</span></div>
+        </div>
+        <div style="border-top:1px solid var(--taste-line);padding-top:10px;display:grid;gap:6px;">
+          <div class="cap" style="padding:0">AI REVIEW</div>
+          <div style="background:var(--taste-surface);border:1px solid var(--taste-line);border-radius:6px;padding:8px;font-size:11px;line-height:16px;color:var(--taste-ink-soft)">低风险 · 宝石高光与金边对比度提升，九宫格安全区无偏移。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<!-- 5. Buttons -->
+<template id="buttons" data-name="Button · primary, secondary, studio and ghost states" data-w="640">
+  <style>
+    :host { display: block; background: var(--taste-rail); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .grid { display: grid; grid-template-columns: 76px repeat(4, auto); gap: 12px 14px; padding: 24px; align-items: center; justify-content: start; }
+    .hdr { font: 500 10.5px/14px var(--taste-mono); color: var(--taste-ink-muted); }
+    .row-lbl { font: 500 11px/14px var(--taste-sans); color: var(--taste-ink-soft); }
+    button {
+      height: 28px; padding: 0 12px; border-radius: var(--taste-radius); font: 500 12px/1 var(--taste-sans);
+      cursor: pointer; border: 1px solid transparent; transition: background-color 120ms var(--taste-ease), border-color 120ms var(--taste-ease), color 120ms var(--taste-ease);
+    }
+    .pri { background: var(--taste-accent); color: #f7f8f8; box-shadow: inset 0 1px 0 rgba(255,255,255,0.14); }
+    .pri:hover, .pri.h { background: #6c77e0; }
+    .pri:active, .pri.p { background: #505bc0; }
+    .sec { background: var(--taste-surface); border-color: var(--taste-line); color: var(--taste-ink); }
+    .sec:hover, .sec.h { background: var(--taste-elevated); border-color: rgba(255,255,255,0.14); }
+    .sec:active, .sec.p { background: #1a1c21; }
+    .gho { background: transparent; color: var(--taste-ink-soft); }
+    .gho:hover, .gho.h { background: rgba(255,255,255,0.06); color: var(--taste-ink); }
+    .gho:active, .gho.p { background: rgba(255,255,255,0.10); }
+    button:focus-visible, button.f { outline: 2px solid var(--taste-studio); outline-offset: 2px; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+  </style>
+  <div class="grid">
+    <span></span><span class="hdr">rest</span><span class="hdr">hover</span><span class="hdr">press</span><span class="hdr">focus</span>
+    <span class="row-lbl">Primary</span>
+    <button class="pri" type="button">放行资产</button>
+    <button class="pri h" type="button">放行资产</button>
+    <button class="pri p" type="button">放行资产</button>
+    <button class="pri f" type="button">放行资产</button>
+    <span class="row-lbl">Secondary</span>
+    <button class="sec" type="button">导出选区</button>
+    <button class="sec h" type="button">导出选区</button>
+    <button class="sec p" type="button">导出选区</button>
+    <button class="sec f" type="button">导出选区</button>
+    <span class="row-lbl">Ghost</span>
+    <button class="gho" type="button">打开目录</button>
+    <button class="gho h" type="button">打开目录</button>
+    <button class="gho p" type="button">打开目录</button>
+    <button class="gho f" type="button">打开目录</button>
+  </div>
+</template>
+
+<!-- 6. Controls -->
+<template id="controls" data-name="Controls · segmented diff bar, inputs and status pills" data-w="640">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .wrap { padding: 24px; display: grid; gap: 18px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .seg { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--taste-surface); border: 1px solid var(--taste-line); gap: 2px; }
+    .seg button { height: 24px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--taste-ink-soft); font: 500 11.5px/1 var(--taste-sans); cursor: pointer; transition: background-color 120ms var(--taste-ease), color 120ms var(--taste-ease); }
+    .seg button.on { background: var(--taste-elevated); color: var(--taste-ink); }
+    .seg button:focus-visible { outline: 2px solid var(--taste-studio); outline-offset: 1px; }
+    .inp { height: 28px; width: 240px; padding: 0 10px; border-radius: 6px; background: var(--taste-surface); border: 1px solid var(--taste-line); color: var(--taste-ink); font: 400 12px/1 var(--taste-sans); }
+    .inp:focus-visible { outline: 2px solid var(--taste-studio); outline-offset: 1px; border-color: transparent; }
+    .num { height: 26px; width: 84px; padding: 0 8px; border-radius: 5px; background: var(--taste-rail); border: 1px solid var(--taste-line); display: inline-flex; align-items: center; justify-content: space-between; font: 500 11.5px/1 var(--taste-mono); font-variant-numeric: tabular-nums; }
+    .num i { font-style: normal; color: var(--taste-ink-muted); font-size: 10px; }
+    .pill { height: 22px; padding: 0 8px; border-radius: 4px; display: inline-flex; align-items: center; gap: 6px; font: 500 11px/1 var(--taste-sans); border: 1px solid var(--taste-line); background: var(--taste-surface); }
+    .dot { width: 6px; height: 6px; border-radius: 99px; }
+    @media (prefers-reduced-motion: reduce) { .seg button { transition: none; } }
+  </style>
+  <div class="wrap">
+    <div class="row">
+      <div class="seg">
+        <button type="button">1 并排</button>
+        <button class="on" type="button">2 卷帘</button>
+        <button type="button">3 洋葱皮</button>
+        <button type="button">4 像素差</button>
+      </div>
+      <input class="inp" type="text" value="UI/Lobby/btn_*" aria-label="过滤路径">
+    </div>
+    <div class="row">
+      <span class="num"><i>L</i>48</span>
+      <span class="num"><i>R</i>48</span>
+      <span class="num"><i>T</i>44</span>
+      <span class="num"><i>B</i>44</span>
+      <span class="pill"><span class="dot" style="background:var(--taste-warn)"></span>待审核</span>
+      <span class="pill"><span class="dot" style="background:var(--taste-ok)"></span>已放行</span>
+      <span class="pill"><span class="dot" style="background:var(--taste-danger)"></span>体检告警</span>
+      <span class="pill"><span class="dot" style="background:var(--taste-studio)"></span>已同步</span>
+    </div>
+  </div>
+</template>
+
+<!-- 7. Floating Canvas HUD -->
+<template id="floating-hud" data-name="Canvas HUD · studio bottom toolbar and zoom controls" data-w="660">
+  <style>
+    :host {
+      display: block; font-family: var(--taste-sans);
+      background-color: var(--taste-canvas);
+      background-image:
+        linear-gradient(45deg, #202226 25%, transparent 25%),
+        linear-gradient(-45deg, #202226 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #202226 75%),
+        linear-gradient(-45deg, transparent 75%, #202226 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    }
+    .wrap { padding: 34px 28px; display: flex; justify-content: center; }
+    .dock {
+      height: 38px; padding: 0 6px; border-radius: var(--taste-radius-hud);
+      background: var(--taste-hud); border: 1px solid rgba(255,255,255,0.11);
+      box-shadow: 0 12px 32px rgba(0,0,0,0.48);
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .tbtn {
+      height: 26px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent;
+      color: var(--taste-ink-soft); font: 500 11.5px/1 var(--taste-sans); cursor: pointer;
+      transition: background-color 120ms var(--taste-ease), color 120ms var(--taste-ease);
+    }
+    .tbtn:hover { background: rgba(255,255,255,0.06); color: var(--taste-ink); }
+    .tbtn.on { background: rgba(255,77,141,0.18); color: #ff8ab5; }
+    .tbtn.ok { background: rgba(39,166,68,0.16); color: #6ee7b7; }
+    .tbtn:focus-visible { outline: 2px solid var(--taste-studio); outline-offset: 1px; }
+    .div { width: 1px; height: 16px; background: var(--taste-line); margin: 0 3px; }
+    @media (prefers-reduced-motion: reduce) { .tbtn { transition: none; } }
+  </style>
+  <div class="wrap">
+    <div class="dock">
+      <button class="tbtn on" type="button">九宫格</button>
+      <button class="tbtn" type="button">涂鸦标注</button>
+      <button class="tbtn" type="button">吸管</button>
+      <button class="tbtn" type="button">OCR 识别</button>
+      <span class="div"></span>
+      <button class="tbtn" type="button">棋盘格</button>
+      <button class="tbtn" type="button" style="font-family:var(--taste-mono)">200%</button>
+      <span class="div"></span>
+      <button class="tbtn ok" type="button">✓ 放行 (A)</button>
+    </div>
+  </div>
+</template>
+
+<!-- 8. Navigation & Plugin Rail -->
+<template id="navigation" data-name="Navigation · plugin rail, workspaces and asset tree" data-w="420">
+  <style>
+    :host { display: block; background: var(--taste-rail); color: var(--taste-ink); font: 12px/16px var(--taste-sans); }
+    .wrap { display: flex; min-height: 292px; }
+    .rail { width: 44px; border-right: 1px solid var(--taste-line-strong); padding: 12px 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .ico { width: 28px; height: 28px; border-radius: 6px; border: 0; background: transparent; color: var(--taste-ink-muted); cursor: pointer; font-size: 12px; transition: background-color 120ms var(--taste-ease), color 120ms var(--taste-ease); }
+    .ico:hover { background: rgba(255,255,255,0.06); color: var(--taste-ink); }
+    .ico.on { background: rgba(13,153,255,0.16); color: #67c2ff; box-shadow: inset 2px 0 0 var(--taste-studio); }
+    .ico:focus-visible { outline: 2px solid var(--taste-studio); outline-offset: 1px; }
+    .pane { flex: 1; padding: 14px 12px; display: flex; flex-direction: column; gap: 14px; }
+    .cap { font: 600 10px/14px var(--taste-sans); letter-spacing: 0.06em; color: var(--taste-ink-muted); padding: 0 8px; }
+    .row { height: 27px; padding: 0 8px; border-radius: 6px; display: flex; align-items: center; justify-content: space-between; color: var(--taste-ink-soft); }
+    .row.on { background: rgba(255,255,255,0.075); color: var(--taste-ink); font-weight: 500; }
+    .tag { font: 500 10px/14px var(--taste-mono); padding: 1px 5px; border-radius: 4px; background: var(--taste-surface); border: 1px solid var(--taste-line); color: var(--taste-ink-muted); }
+    @media (prefers-reduced-motion: reduce) { .ico { transition: none; } }
+  </style>
+  <div class="wrap">
+    <div class="rail">
+      <button class="ico on" type="button" aria-label="Diff">⇄</button>
+      <button class="ico" type="button" aria-label="Grid">▦</button>
+      <button class="ico" type="button" aria-label="Spine">◎</button>
+      <button class="ico" type="button" aria-label="NAS">⛁</button>
+      <button class="ico" type="button" style="margin-top:auto" aria-label="Plugins">⊞</button>
+    </div>
+    <div class="pane">
+      <div>
+        <div class="cap">WORKSPACES</div>
+        <div class="row"><span>本地 · UI_Drafts</span><span class="tag">Local</span></div>
+        <div class="row"><span>临时对比 (2 项)</span><span class="tag">Diff</span></div>
+        <div class="row on"><span>NAS · 战纪项目组</span><span class="tag" style="color:#a5b4fc">Plugin</span></div>
+      </div>
+      <div>
+        <div class="cap">FILES · UI / LOBBY</div>
+        <div class="row on"><span>btn_summon_legendary.png</span><span class="tag">4.2%</span></div>
+        <div class="row"><span>hero_ssr_idle.skel</span><span class="tag">Spine</span></div>
+        <div class="row"><span>banner_event_04.psd</span><span class="tag" style="color:#f87171">Lint</span></div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<!-- 9. Application (Vexel-only piece: L3 Plugin Capability Gate Dialog) -->
+<template id="application" data-name="Application · L3 plugin permission approval dialog" data-w="540">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font: 12px/18px var(--taste-sans); }
+    .wrap { padding: 26px; }
+    .modal { background: var(--taste-rail); border: 1px solid var(--taste-line-strong); border-radius: 10px; overflow: hidden; box-shadow: 0 20px 52px rgba(0,0,0,0.55); }
+    .head { padding: 16px 20px; border-bottom: 1px solid var(--taste-line); display: flex; align-items: center; justify-content: space-between; }
+    .title { font: 600 14px/20px var(--taste-display); letter-spacing: -0.01em; }
+    .ver { font: 500 11px/16px var(--taste-mono); padding: 2px 7px; border-radius: 4px; background: var(--taste-surface); border: 1px solid var(--taste-line); color: var(--taste-ink-soft); }
+    .body { padding: 16px 20px; display: grid; gap: 12px; }
+    .desc { color: var(--taste-ink-soft); font-size: 12px; }
+    .cap-list { border: 1px solid var(--taste-line); border-radius: 7px; background: var(--taste-surface); overflow: hidden; }
+    .cap-row { padding: 10px 12px; border-top: 1px solid var(--taste-line); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .cap-row:first-child { border-top: 0; }
+    .cap-id { font: 500 11.5px/16px var(--taste-mono); color: var(--taste-ink); }
+    .cap-note { font-size: 11px; color: var(--taste-ink-muted); }
+    .risk { font: 500 10.5px/14px var(--taste-mono); padding: 2px 6px; border-radius: 4px; }
+    .risk.low { background: rgba(39,166,68,0.14); color: #6ee7b7; }
+    .risk.high { background: rgba(240,191,0,0.14); color: #fcd34d; }
+    .foot { padding: 12px 20px; border-top: 1px solid var(--taste-line); display: flex; justify-content: flex-end; gap: 8px; background: var(--taste-ground); }
+    button { height: 28px; padding: 0 12px; border-radius: 6px; font: 500 12px/1 var(--taste-sans); cursor: pointer; border: 1px solid var(--taste-line); transition: background-color 120ms var(--taste-ease); }
+    .cancel { background: var(--taste-surface); color: var(--taste-ink-soft); }
+    .cancel:hover { background: var(--taste-elevated); color: var(--taste-ink); }
+    .allow { background: var(--taste-accent); border-color: transparent; color: #f7f8f8; }
+    .allow:hover { background: #6c77e0; }
+    button:focus-visible { outline: 2px solid var(--taste-studio); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+  </style>
+  <div class="wrap">
+    <div class="modal">
+      <div class="head">
+        <div>
+          <div class="title">安装外部插件 · glTF 3D Viewer</div>
+          <div style="font:400 11px/15px var(--taste-mono);color:var(--taste-ink-muted);margin-top:2px">com.studio.gltf-viewer · Tier 1 ESM (.vpkg)</div>
+        </div>
+        <span class="ver">api 1.0</span>
+      </div>
+      <div class="body">
+        <div class="desc">该插件声明了以下运行权限，所有系统调用将经由 Vexel Rust 权限网关实时拦截核验：</div>
+        <div class="cap-list">
+          <div class="cap-row">
+            <div><div class="cap-id">assets:read</div><div class="cap-note">通过 vexel:// 流式读取当前工作区内的 .glb / .gltf 文件</div></div>
+            <span class="risk low">LOW</span>
+          </div>
+          <div class="cap-row">
+            <div><div class="cap-id">storage:plugin-kv</div><div class="cap-note">在插件隔离命名空间中保存视角与材质显示偏好</div></div>
+            <span class="risk low">LOW</span>
+          </div>
+          <div class="cap-row">
+            <div><div class="cap-id">fs:workspace-read</div><div class="cap-note">读取同级贴图依赖文件（限定于当前已打开工作区）</div></div>
+            <span class="risk high">SCOPED</span>
+          </div>
+        </div>
+      </div>
+      <div class="foot">
+        <button class="cancel" type="button">取消</button>
+        <button class="allow" type="button">信任并启用插件</button>
+      </div>
+    </div>
+  </div>
+</template>
+</body>
+</html>

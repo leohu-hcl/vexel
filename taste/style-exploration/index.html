@@ -1,0 +1,2247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ArtVault V2 — 4 种视觉风格示意图与交互对比</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: #050507;
+    color: #e5e7eb;
+    font-family: "Inter", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  /* =========================================================
+     OUTER GALLERY SHELL (hidden when ?shot=1|2|3|4)
+     ========================================================= */
+  #gallery-bar {
+    height: 46px;
+    background: #0b0b0f;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 18px;
+    gap: 12px;
+    user-select: none;
+  }
+  .gb-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #f3f4f6;
+    letter-spacing: -0.01em;
+  }
+  .gb-badge {
+    font-size: 10px;
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: rgba(255,255,255,0.07);
+    color: #9ca3af;
+  }
+  .gb-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(255,255,255,0.04);
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.06);
+  }
+  .gb-tab {
+    border: none;
+    background: transparent;
+    color: #9ca3af;
+    font-size: 12px;
+    padding: 5px 11px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 120ms ease;
+    font-family: inherit;
+  }
+  .gb-tab:hover { color: #f3f4f6; background: rgba(255,255,255,0.05); }
+  .gb-tab.active {
+    background: rgba(255,255,255,0.12);
+    color: #fff;
+    font-weight: 500;
+  }
+  .gb-hint {
+    font-size: 11px;
+    color: #6b7280;
+  }
+
+  #stage-host {
+    width: 100%;
+    height: calc(100% - 46px);
+    overflow: hidden;
+    position: relative;
+  }
+  body.shot-mode #gallery-bar { display: none; }
+  body.shot-mode #stage-host { height: 100%; }
+
+  /* Full 1:1 view */
+  .view-single {
+    width: 100%;
+    height: 100%;
+    display: none;
+  }
+  .view-single.active { display: block; }
+
+  /* 4-Up Comparison Grid View */
+  #view-grid {
+    width: 100%;
+    height: 100%;
+    display: none;
+    padding: 20px 24px 22px;
+    background: #070709;
+    overflow: auto;
+  }
+  #view-grid.active {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .grid-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .grid-header h1 {
+    font-size: 17px;
+    font-weight: 600;
+    color: #f3f4f6;
+    letter-spacing: -0.02em;
+  }
+  .grid-header span {
+    font-size: 12px;
+    color: #7c8290;
+  }
+  .grid-4 {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+    gap: 16px;
+  }
+  .grid-card {
+    background: #101015;
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    cursor: pointer;
+    transition: border-color 140ms ease, transform 140ms ease;
+  }
+  .grid-card:hover {
+    border-color: rgba(255,255,255,0.28);
+  }
+  .grid-card-head {
+    height: 36px;
+    padding: 0 14px;
+    background: #131319;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .grid-card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #f3f4f6;
+  }
+  .grid-card-sub {
+    font-size: 11px;
+    color: #828897;
+    font-weight: 400;
+  }
+  .swatch-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .swatch {
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    border: 1px solid rgba(255,255,255,0.18);
+  }
+  .grid-card-preview {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    background: #08080a;
+  }
+  .scale-frame {
+    width: 1440px;
+    height: 900px;
+    transform-origin: top left;
+    pointer-events: none;
+  }
+
+  /* Shared micro helpers */
+  .mono {
+    font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .svg-ico { display: inline-block; flex-shrink: 0; vertical-align: middle; }
+
+  /* Checkerboards */
+  .chk-neutral {
+    background-color: #141418;
+    background-image:
+      linear-gradient(45deg, #1b1b21 25%, transparent 25%),
+      linear-gradient(-45deg, #1b1b21 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #1b1b21 75%),
+      linear-gradient(-45deg, transparent 75%, #1b1b21 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+  .chk-studio {
+    background-color: #1c1c1e;
+    background-image:
+      linear-gradient(45deg, #242427 25%, transparent 25%),
+      linear-gradient(-45deg, #242427 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #242427 75%),
+      linear-gradient(-45deg, transparent 75%, #242427 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+  .chk-dots {
+    background-color: #0b0b0b;
+    background-image: radial-gradient(rgba(255,255,255,0.12) 1px, transparent 1px);
+    background-size: 14px 14px;
+  }
+
+  /* Shared Diff Artboard Container */
+  .art-compare-box {
+    position: relative;
+    width: 440px;
+    height: 340px;
+    border-radius: 10px;
+    overflow: hidden;
+    user-select: none;
+  }
+  .art-compare-box.sharp { border-radius: 0px; }
+  .art-layer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .art-layer-old {
+    clip-path: inset(0 46% 0 0);
+  }
+  .art-layer-new {
+    clip-path: inset(0 0 0 54%);
+  }
+  .wipe-line {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 54%;
+    width: 1.5px;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .wipe-knob {
+    position: absolute;
+    top: 50%;
+    left: 54%;
+    transform: translate(-50%, -50%);
+    width: 26px;
+    height: 26px;
+    border-radius: 99px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: ew-resize;
+  }
+  .diff-tag {
+    position: absolute;
+    top: 10px;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 5px;
+    letter-spacing: 0.02em;
+  }
+  .diff-tag.left { left: 10px; }
+  .diff-tag.right { right: 10px; }
+
+  /* =========================================================
+     STYLE 1: LINEAR / ZED — PRECISION ENGINEERING DARK
+     ========================================================= */
+  .s1-root {
+    width: 100%;
+    height: 100%;
+    background: #09090b;
+    color: #ededef;
+    display: flex;
+    flex-direction: column;
+    font-size: 12px;
+    --s1-ground: #09090b;
+    --s1-rail: #0d0d10;
+    --s1-surface: #121216;
+    --s1-elev: #18181d;
+    --s1-line: rgba(255,255,255,0.075);
+    --s1-line-strong: rgba(255,255,255,0.13);
+    --s1-ink: #ededef;
+    --s1-ink-2: #92949e;
+    --s1-ink-3: #5d5f69;
+    --s1-accent: #6e7bf2;
+  }
+  .s1-topbar {
+    height: 40px;
+    background: var(--s1-rail);
+    border-bottom: 1px solid var(--s1-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    flex-shrink: 0;
+  }
+  .s1-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .s1-logo {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    background: #18181f;
+    border: 1px solid rgba(255,255,255,0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #a5b4fc;
+  }
+  .s1-crumb {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--s1-ink-2);
+  }
+  .s1-crumb strong { color: var(--s1-ink); font-weight: 500; }
+  .s1-crumb .sep { color: var(--s1-ink-3); }
+  .s1-pill-tag {
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(110,123,242,0.12);
+    color: #a5b4fc;
+    border: 1px solid rgba(110,123,242,0.22);
+  }
+  .s1-cmd {
+    width: 300px;
+    height: 26px;
+    background: var(--s1-surface);
+    border: 1px solid var(--s1-line);
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 9px;
+    color: var(--s1-ink-3);
+    font-size: 11px;
+  }
+  .s1-kbd {
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255,255,255,0.05);
+    border: 1px solid var(--s1-line);
+    color: var(--s1-ink-2);
+  }
+  .s1-top-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .s1-btn {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid var(--s1-line);
+    background: var(--s1-surface);
+    color: var(--s1-ink-2);
+    font-size: 11px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .s1-btn:hover { background: var(--s1-elev); color: var(--s1-ink); }
+  .s1-btn.primary {
+    background: #5e6ad2;
+    border-color: rgba(255,255,255,0.12);
+    color: #fff;
+  }
+  .s1-btn.primary:hover { background: #6e7bf2; }
+
+  .s1-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .s1-sidebar {
+    width: 236px;
+    background: var(--s1-rail);
+    border-right: 1px solid var(--s1-line);
+    display: flex;
+    flex-direction: column;
+    padding: 10px 8px;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+  .s1-sec-label {
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--s1-ink-3);
+    padding: 0 8px;
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    letter-spacing: 0.02em;
+  }
+  .s1-nav-item {
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--s1-ink-2);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .s1-nav-item:hover { background: rgba(255,255,255,0.04); color: var(--s1-ink); }
+  .s1-nav-item.active {
+    background: rgba(255,255,255,0.075);
+    color: var(--s1-ink);
+    font-weight: 500;
+  }
+  .s1-nav-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .s1-dot { width: 6px; height: 6px; border-radius: 99px; flex-shrink: 0; }
+  .s1-count { font-size: 10px; color: var(--s1-ink-3); }
+  .s1-plugin-badge {
+    font-size: 9px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255,255,255,0.05);
+    color: var(--s1-ink-3);
+    border: 1px solid var(--s1-line);
+  }
+  .s1-tree-item {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--s1-ink-2);
+    font-size: 11.5px;
+  }
+  .s1-tree-item.indent-1 { padding-left: 20px; }
+  .s1-tree-item.indent-2 { padding-left: 34px; }
+  .s1-tree-item.selected { background: rgba(110,123,242,0.14); color: #eef0ff; }
+  .s1-sidebar-foot {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--s1-line);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .s1-center {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--s1-ground);
+  }
+  .s1-subbar {
+    height: 38px;
+    border-bottom: 1px solid var(--s1-line);
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--s1-ground);
+  }
+  .s1-seg {
+    display: inline-flex;
+    background: var(--s1-surface);
+    border: 1px solid var(--s1-line);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .s1-seg-btn {
+    padding: 3px 9px;
+    border-radius: 4px;
+    font-size: 11px;
+    color: var(--s1-ink-2);
+    cursor: pointer;
+  }
+  .s1-seg-btn.active {
+    background: #23242d;
+    color: var(--s1-ink);
+    font-weight: 500;
+  }
+  .s1-canvas-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    padding: 20px;
+  }
+  .s1-canvas-meta {
+    position: absolute;
+    bottom: 12px;
+    left: 14px;
+    right: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--s1-ink-3);
+  }
+  .s1-filmstrip {
+    height: 92px;
+    border-top: 1px solid var(--s1-line);
+    background: var(--s1-rail);
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow: hidden;
+  }
+  .s1-thumb {
+    width: 112px;
+    height: 74px;
+    border-radius: 6px;
+    border: 1px solid var(--s1-line);
+    background: var(--s1-surface);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .s1-thumb.active {
+    border-color: #6e7bf2;
+    background: rgba(110,123,242,0.08);
+  }
+  .s1-thumb-pic {
+    height: 44px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .s1-thumb-name { font-size: 10px; color: var(--s1-ink-2); }
+
+  .s1-inspector {
+    width: 282px;
+    background: var(--s1-rail);
+    border-left: 1px solid var(--s1-line);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+  .s1-insp-head {
+    height: 38px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--s1-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .s1-insp-sec {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--s1-line);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .s1-kv {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+  }
+  .s1-kv .k { color: var(--s1-ink-3); }
+  .s1-kv .v { color: var(--s1-ink); }
+  .s1-status-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .s1-act-pill {
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid var(--s1-line);
+    background: var(--s1-surface);
+    color: var(--s1-ink-2);
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+  .s1-act-pill.pass {
+    background: rgba(52,211,153,0.1);
+    border-color: rgba(52,211,153,0.28);
+    color: #6ee7b7;
+  }
+  .s1-ai-card {
+    background: var(--s1-surface);
+    border: 1px solid var(--s1-line);
+    border-radius: 7px;
+    padding: 9px 10px;
+    font-size: 11px;
+    line-height: 1.55;
+    color: var(--s1-ink-2);
+  }
+
+  /* =========================================================
+     STYLE 2: FIGMA / RIVE — CANVAS-FIRST CREATIVE STUDIO
+     ========================================================= */
+  .s2-root {
+    width: 100%;
+    height: 100%;
+    background: #1e1e20;
+    color: #f3f3f5;
+    display: flex;
+    flex-direction: column;
+    font-size: 11.5px;
+    --s2-void: #1e1e20;
+    --s2-panel: #262629;
+    --s2-hud: #2c2c30;
+    --s2-ctrl: #343439;
+    --s2-line: rgba(255,255,255,0.085);
+    --s2-ink: #f3f3f5;
+    --s2-ink-2: #a3a3ad;
+    --s2-ink-3: #6e6e78;
+    --s2-accent: #0d99ff;
+    --s2-guide: #ff4d8d;
+  }
+  .s2-topbar {
+    height: 38px;
+    background: var(--s2-panel);
+    border-bottom: 1px solid var(--s2-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px 0 0;
+    flex-shrink: 0;
+  }
+  .s2-top-left { display: flex; align-items: center; height: 100%; }
+  .s2-corner-logo {
+    width: 44px;
+    height: 100%;
+    border-right: 1px solid var(--s2-line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #0d99ff;
+  }
+  .s2-doc-tabs {
+    display: flex;
+    align-items: center;
+    height: 100%;
+  }
+  .s2-doc-tab {
+    height: 100%;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    border-right: 1px solid var(--s2-line);
+    color: var(--s2-ink-2);
+    font-size: 11.5px;
+  }
+  .s2-doc-tab.active {
+    background: var(--s2-void);
+    color: var(--s2-ink);
+    box-shadow: inset 0 2px 0 var(--s2-accent);
+  }
+  .s2-top-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .s2-zoom-pill {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 5px;
+    background: var(--s2-ctrl);
+    color: var(--s2-ink);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .s2-share-btn {
+    height: 24px;
+    padding: 0 11px;
+    border-radius: 5px;
+    background: var(--s2-accent);
+    color: #fff;
+    font-weight: 500;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .s2-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .s2-rail {
+    width: 44px;
+    background: var(--s2-panel);
+    border-right: 1px solid var(--s2-line);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 10px 0;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .s2-rail-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--s2-ink-2);
+    position: relative;
+  }
+  .s2-rail-btn.active {
+    background: rgba(13,153,255,0.18);
+    color: #5bc0ff;
+  }
+  .s2-rail-btn.active::before {
+    content: "";
+    position: absolute;
+    left: -7px;
+    width: 3px;
+    height: 16px;
+    border-radius: 2px;
+    background: var(--s2-accent);
+  }
+  .s2-rail-sep { width: 20px; height: 1px; background: var(--s2-line); margin: 4px 0; }
+
+  .s2-layers {
+    width: 214px;
+    background: var(--s2-panel);
+    border-right: 1px solid var(--s2-line);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+  .s2-panel-head {
+    height: 34px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--s2-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+    font-size: 11px;
+    color: var(--s2-ink);
+  }
+  .s2-source-box {
+    padding: 8px;
+    border-bottom: 1px solid var(--s2-line);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .s2-src-row {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--s2-ink-2);
+  }
+  .s2-src-row.active { background: var(--s2-ctrl); color: var(--s2-ink); }
+  .s2-layer-list {
+    flex: 1;
+    padding: 8px 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .s2-layer-row {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--s2-ink-2);
+  }
+  .s2-layer-row.selected {
+    background: rgba(13,153,255,0.22);
+    color: #fff;
+  }
+
+  .s2-canvas-area {
+    flex: 1;
+    min-width: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  /* Floating top-left canvas pill */
+  .s2-float-top {
+    position: absolute;
+    top: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--s2-hud);
+    border: 1px solid rgba(255,255,255,0.11);
+    border-radius: 9px;
+    padding: 3px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.42);
+  }
+  .s2-hud-seg {
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 11px;
+    color: var(--s2-ink-2);
+  }
+  .s2-hud-seg.active {
+    background: var(--s2-accent);
+    color: #fff;
+    font-weight: 500;
+  }
+  /* Canvas artboard selection frame */
+  .s2-artboard-frame {
+    position: relative;
+    padding: 0;
+    outline: 1.5px solid #0d99ff;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+  }
+  .s2-artboard-label {
+    position: absolute;
+    top: -22px;
+    left: 0;
+    font-size: 11px;
+    color: #5bc0ff;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .s2-handle {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    background: #fff;
+    border: 1.5px solid #0d99ff;
+  }
+  .s2-dim-pill {
+    position: absolute;
+    bottom: -26px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #0d99ff;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 4px;
+  }
+  /* Nine-slice magenta guide overlay preview */
+  .s2-slice-v1, .s2-slice-v2, .s2-slice-h1, .s2-slice-h2 {
+    position: absolute;
+    pointer-events: none;
+    z-index: 4;
+  }
+  .s2-slice-v1 { top: 0; bottom: 0; left: 52px; border-left: 1px dashed rgba(255,77,141,0.75); }
+  .s2-slice-v2 { top: 0; bottom: 0; right: 52px; border-right: 1px dashed rgba(255,77,141,0.75); }
+  .s2-slice-h1 { left: 0; right: 0; top: 48px; border-top: 1px dashed rgba(255,77,141,0.75); }
+  .s2-slice-h2 { left: 0; right: 0; bottom: 48px; border-bottom: 1px dashed rgba(255,77,141,0.75); }
+
+  /* Floating bottom creative dock */
+  .s2-float-dock {
+    position: absolute;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    height: 40px;
+    padding: 0 8px;
+    background: var(--s2-hud);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 11px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.48);
+  }
+  .s2-dock-btn {
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--s2-ink-2);
+    font-size: 11px;
+  }
+  .s2-dock-btn.active {
+    background: rgba(13,153,255,0.2);
+    color: #6bc4ff;
+  }
+  .s2-dock-div { width: 1px; height: 18px; background: var(--s2-line); margin: 0 3px; }
+
+  .s2-props {
+    width: 258px;
+    background: var(--s2-panel);
+    border-left: 1px solid var(--s2-line);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+  .s2-prop-sec {
+    padding: 11px 12px;
+    border-bottom: 1px solid var(--s2-line);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .s2-prop-title {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--s2-ink);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .s2-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .s2-num-box {
+    height: 26px;
+    background: var(--s2-void);
+    border: 1px solid var(--s2-line);
+    border-radius: 5px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+  }
+  .s2-num-box span:first-child { color: var(--s2-ink-3); font-size: 10px; }
+
+  /* =========================================================
+     STYLE 3: RAYCAST / APPLE PRO — ELEVATED TRANSLUCENT CRAFT
+     ========================================================= */
+  .s3-root {
+    width: 100%;
+    height: 100%;
+    background:
+      radial-gradient(ellipse 65% 50% at 18% 8%, rgba(91,141,239,0.13), transparent 60%),
+      radial-gradient(ellipse 50% 45% at 88% 90%, rgba(139,109,248,0.11), transparent 60%),
+      #0c0e14;
+    color: #f4f6fb;
+    display: flex;
+    flex-direction: column;
+    padding: 10px;
+    gap: 10px;
+    font-size: 12px;
+    --s3-glass: rgba(23, 27, 37, 0.78);
+    --s3-glass-2: rgba(31, 36, 50, 0.72);
+    --s3-line: rgba(255,255,255,0.09);
+    --s3-top-hl: inset 0 1px 0 rgba(255,255,255,0.10);
+    --s3-ink: #f4f6fb;
+    --s3-ink-2: #9ea6ba;
+    --s3-ink-3: #646d82;
+  }
+  .s3-island {
+    background: var(--s3-glass);
+    border: 1px solid var(--s3-line);
+    box-shadow: var(--s3-top-hl), 0 12px 34px rgba(0,0,0,0.38);
+    border-radius: 13px;
+    backdrop-filter: blur(20px);
+  }
+  .s3-topbar {
+    height: 46px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .s3-traffic {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .s3-app-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 13px;
+    letter-spacing: -0.01em;
+  }
+  .s3-app-orb {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #5b8def, #8b6df8);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(105,126,245,0.45);
+  }
+  .s3-spotlight {
+    width: 390px;
+    height: 30px;
+    border-radius: 9px;
+    background: rgba(11,13,19,0.72);
+    border: 1px solid rgba(255,255,255,0.09);
+    box-shadow: inset 0 1px 2px rgba(0,0,0,0.35);
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--s3-ink-3);
+    font-size: 11.5px;
+  }
+  .s3-grad-btn {
+    height: 28px;
+    padding: 0 13px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #5b8def, #7f6cf6);
+    color: #fff;
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 4px 14px rgba(91,141,239,0.35);
+  }
+  .s3-soft-btn {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 8px;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.08);
+    color: var(--s3-ink-2);
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .s3-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 10px;
+  }
+  .s3-sidebar {
+    width: 238px;
+    padding: 12px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+  .s3-nav-pill {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--s3-ink-2);
+    font-size: 12px;
+  }
+  .s3-nav-pill.active {
+    background: linear-gradient(90deg, rgba(91,141,239,0.22), rgba(139,109,248,0.14));
+    border: 1px solid rgba(125,155,255,0.26);
+    color: #fff;
+    font-weight: 500;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.12);
+  }
+  .s3-chip {
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: rgba(255,255,255,0.07);
+    color: var(--s3-ink-2);
+  }
+
+  .s3-center {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .s3-stage {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .s3-stage-head {
+    height: 44px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--s3-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .s3-seg {
+    display: inline-flex;
+    background: rgba(10,12,18,0.65);
+    border: 1px solid var(--s3-line);
+    border-radius: 9px;
+    padding: 3px;
+    gap: 2px;
+  }
+  .s3-seg-item {
+    padding: 4px 11px;
+    border-radius: 6px;
+    font-size: 11px;
+    color: var(--s3-ink-2);
+  }
+  .s3-seg-item.active {
+    background: rgba(255,255,255,0.12);
+    color: #fff;
+    font-weight: 500;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.14);
+  }
+  .s3-stage-body {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+  .s3-gallery {
+    height: 118px;
+    padding: 10px 12px;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .s3-card {
+    border-radius: 10px;
+    background: rgba(14,17,24,0.75);
+    border: 1px solid rgba(255,255,255,0.07);
+    padding: 7px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .s3-card.active {
+    border-color: rgba(109,153,255,0.65);
+    background: rgba(91,141,239,0.12);
+    box-shadow: 0 0 0 1px rgba(109,153,255,0.28), 0 8px 20px rgba(91,141,239,0.16);
+  }
+
+  .s3-inspector {
+    width: 280px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .s3-info-card {
+    border-radius: 10px;
+    background: rgba(12,15,22,0.55);
+    border: 1px solid rgba(255,255,255,0.07);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  /* =========================================================
+     STYLE 4: TEENAGE ENGINEERING / SWISS INDUSTRIAL GRID
+     ========================================================= */
+  .s4-root {
+    width: 100%;
+    height: 100%;
+    background: #111111;
+    color: #f0f0ec;
+    display: flex;
+    flex-direction: column;
+    font-size: 11.5px;
+    --s4-bg: #111111;
+    --s4-panel: #171717;
+    --s4-well: #0b0b0b;
+    --s4-grid: #292929;
+    --s4-ink: #f0f0ec;
+    --s4-ink-2: #8f8f8a;
+    --s4-ink-3: #575753;
+    --s4-orange: #ff4d00;
+    --s4-green: #00d26a;
+  }
+  .s4-topbar {
+    height: 42px;
+    background: var(--s4-panel);
+    border-bottom: 1px solid var(--s4-grid);
+    display: flex;
+    align-items: stretch;
+    flex-shrink: 0;
+  }
+  .s4-cell {
+    display: flex;
+    align-items: center;
+    padding: 0 14px;
+    border-right: 1px solid var(--s4-grid);
+    gap: 10px;
+  }
+  .s4-led {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--s4-orange);
+    box-shadow: 0 0 8px rgba(255,77,0,0.8);
+  }
+  .s4-led.green {
+    background: var(--s4-green);
+    box-shadow: 0 0 8px rgba(0,210,106,0.7);
+  }
+  .s4-micro-cap {
+    font-size: 9.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--s4-ink-2);
+  }
+  .s4-orange-btn {
+    background: var(--s4-orange);
+    color: #0b0b0b;
+    font-weight: 700;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    letter-spacing: 0.04em;
+    font-size: 11px;
+  }
+
+  .s4-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .s4-sidebar {
+    width: 242px;
+    background: var(--s4-panel);
+    border-right: 1px solid var(--s4-grid);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+  .s4-sec {
+    border-bottom: 1px solid var(--s4-grid);
+  }
+  .s4-sec-bar {
+    height: 28px;
+    padding: 0 12px;
+    background: #141414;
+    border-bottom: 1px solid var(--s4-grid);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .s4-row {
+    height: 30px;
+    padding: 0 12px;
+    border-bottom: 1px solid #202020;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--s4-ink-2);
+  }
+  .s4-row:last-child { border-bottom: none; }
+  .s4-row.active {
+    background: #20201f;
+    color: var(--s4-ink);
+    box-shadow: inset 3px 0 0 var(--s4-orange);
+  }
+
+  .s4-center {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--s4-well);
+  }
+  .s4-mode-bar {
+    height: 36px;
+    background: var(--s4-panel);
+    border-bottom: 1px solid var(--s4-grid);
+    display: flex;
+    align-items: stretch;
+    justify-content: space-between;
+  }
+  .s4-mode-tabs { display: flex; align-items: stretch; }
+  .s4-mode-tab {
+    padding: 0 14px;
+    border-right: 1px solid var(--s4-grid);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--s4-ink-2);
+    font-size: 11px;
+  }
+  .s4-mode-tab.active {
+    background: var(--s4-well);
+    color: var(--s4-ink);
+    box-shadow: inset 0 -2px 0 var(--s4-orange);
+  }
+  .s4-ruler-wrap {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 24px 1fr;
+    grid-template-rows: 22px 1fr;
+  }
+  .s4-ruler-corner {
+    background: #151515;
+    border-right: 1px solid var(--s4-grid);
+    border-bottom: 1px solid var(--s4-grid);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+    color: var(--s4-ink-3);
+  }
+  .s4-ruler-x {
+    background: #141414;
+    border-bottom: 1px solid var(--s4-grid);
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-around;
+    padding: 0 24px 2px;
+    font-size: 9px;
+    color: var(--s4-ink-3);
+  }
+  .s4-ruler-y {
+    background: #141414;
+    border-right: 1px solid var(--s4-grid);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-around;
+    padding: 18px 0;
+    font-size: 9px;
+    color: var(--s4-ink-3);
+    writing-mode: vertical-rl;
+  }
+  .s4-viewport {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .s4-telemetry {
+    height: 74px;
+    background: var(--s4-panel);
+    border-top: 1px solid var(--s4-grid);
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    flex-shrink: 0;
+  }
+  .s4-metric {
+    padding: 10px 14px;
+    border-right: 1px solid var(--s4-grid);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .s4-metric:last-child { border-right: none; }
+  .s4-metric-val {
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--s4-ink);
+  }
+
+  .s4-inspector {
+    width: 286px;
+    background: var(--s4-panel);
+    border-left: 1px solid var(--s4-grid);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+  .s4-kv-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .s4-kv-cell {
+    padding: 8px 12px;
+    border-right: 1px solid var(--s4-grid);
+    border-bottom: 1px solid var(--s4-grid);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .s4-kv-cell:nth-child(2n) { border-right: none; }
+</style>
+</head>
+<body>
+  <!-- TOP INTERACTIVE GALLERY SWITCHER -->
+  <div id="gallery-bar">
+    <div class="gb-title">
+      <span>ArtVault V2 · 通用美术工作台</span>
+      <span class="gb-badge">方向 A + L1 插件化 · 4 种风格探索</span>
+    </div>
+    <div class="gb-tabs">
+      <button class="gb-tab active" data-view="grid">四宫格总览</button>
+      <button class="gb-tab" data-view="1">① Linear 暗黑工程</button>
+      <button class="gb-tab" data-view="2">② Figma 创意画布</button>
+      <button class="gb-tab" data-view="3">③ Raycast 通透桌面</button>
+      <button class="gb-tab" data-view="4">④ 瑞士工业仪器</button>
+    </div>
+    <div class="gb-hint">支持在画布上拖动卷帘分割线体验 · 按 0 / 1 / 2 / 3 / 4 快速切换</div>
+  </div>
+
+  <div id="stage-host">
+    <!-- 4-UP COMPARISON -->
+    <div id="view-grid" class="active">
+      <div class="grid-header">
+        <h1>ArtVault V2 — 4 种视觉风格示意图（同一业务界面 · 方向 A 通用工作台 + NAS 插件化）</h1>
+        <span>点击任意卡片进入 1:1 全屏体验 · 右上角为各风格核心色板</span>
+      </div>
+      <div class="grid-4">
+        <div class="grid-card" data-open="1">
+          <div class="grid-card-head">
+            <div class="grid-card-title">
+              <span>① 极致克制暗黑工程感</span>
+              <span class="grid-card-sub">Linear / Zed · 无色偏深炭 + 1px 发丝线</span>
+            </div>
+            <div class="swatch-row">
+              <span class="swatch" style="background:#09090B"></span>
+              <span class="swatch" style="background:#121216"></span>
+              <span class="swatch" style="background:#2A2B36"></span>
+              <span class="swatch" style="background:#6E7BF2"></span>
+              <span class="swatch" style="background:#34D399"></span>
+            </div>
+          </div>
+          <div class="grid-card-preview"><div class="scale-frame" id="mini-1"></div></div>
+        </div>
+
+        <div class="grid-card" data-open="2">
+          <div class="grid-card-head">
+            <div class="grid-card-title">
+              <span>② 专业创意画布工作台</span>
+              <span class="grid-card-sub">Figma / Rive · 插件轨 + 悬浮 HUD + 九宫格参考线</span>
+            </div>
+            <div class="swatch-row">
+              <span class="swatch" style="background:#1E1E20"></span>
+              <span class="swatch" style="background:#262629"></span>
+              <span class="swatch" style="background:#343439"></span>
+              <span class="swatch" style="background:#0D99FF"></span>
+              <span class="swatch" style="background:#FF4D8D"></span>
+            </div>
+          </div>
+          <div class="grid-card-preview"><div class="scale-frame" id="mini-2"></div></div>
+        </div>
+
+        <div class="grid-card" data-open="3">
+          <div class="grid-card-head">
+            <div class="grid-card-title">
+              <span>③ 通透原生桌面质感</span>
+              <span class="grid-card-sub">Raycast / Apple Pro · 悬浮岛屿 + 毛玻璃景深 + 卡片呼吸感</span>
+            </div>
+            <div class="swatch-row">
+              <span class="swatch" style="background:#0C0E14"></span>
+              <span class="swatch" style="background:#191E2A"></span>
+              <span class="swatch" style="background:#2A3246"></span>
+              <span class="swatch" style="background:#5B8DEF"></span>
+              <span class="swatch" style="background:#8B6DF8"></span>
+            </div>
+          </div>
+          <div class="grid-card-preview"><div class="scale-frame" id="mini-3"></div></div>
+        </div>
+
+        <div class="grid-card" data-open="4">
+          <div class="grid-card-head">
+            <div class="grid-card-title">
+              <span>④ 瑞士工业网格仪器风</span>
+              <span class="grid-card-sub">Teenage Eng / Nothing · 标尺坐标 + 等宽指标 + 信号橙</span>
+            </div>
+            <div class="swatch-row">
+              <span class="swatch" style="background:#0B0B0B"></span>
+              <span class="swatch" style="background:#171717"></span>
+              <span class="swatch" style="background:#292929"></span>
+              <span class="swatch" style="background:#FF4D00"></span>
+              <span class="swatch" style="background:#00D26A"></span>
+            </div>
+          </div>
+          <div class="grid-card-preview"><div class="scale-frame" id="mini-4"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SINGLE FULL-SIZE VIEWS -->
+    <div id="view-1" class="view-single"></div>
+    <div id="view-2" class="view-single"></div>
+    <div id="view-3" class="view-single"></div>
+    <div id="view-4" class="view-single"></div>
+  </div>
+
+<script>
+// Reusable Game UI Art SVG (OLD vs NEW versions for realistic Visual Diff inspection!)
+let svgUid = 0;
+function gameArtSvg(variant) {
+  const uid = `${variant}_${++svgUid}`;
+  const isNew = variant === 'new';
+  const frameGrad1 = isNew ? '#fcd34d' : '#c4a46b';
+  const frameGrad2 = isNew ? '#d97706' : '#856736';
+  const bg1 = isNew ? '#312e81' : '#252642';
+  const bg2 = isNew ? '#1e1b4b' : '#181829';
+  const gem1 = isNew ? '#38bdf8' : '#648da8';
+  const gem2 = isNew ? '#818cf8' : '#4a5580';
+  const gemGlow = isNew ? '0.65' : '0.18';
+  const btnFill1 = isNew ? '#f59e0b' : '#a17a36';
+  const btnFill2 = isNew ? '#b45309' : '#6c4d1f';
+  return `
+  <svg width="310" height="236" viewBox="0 0 310 236" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="bg_${uid}" x1="0" y1="0" x2="310" y2="236" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="${bg1}"/>
+        <stop offset="100%" stop-color="${bg2}"/>
+      </linearGradient>
+      <linearGradient id="fr_${uid}" x1="0" y1="0" x2="0" y2="236" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="${frameGrad1}"/>
+        <stop offset="100%" stop-color="${frameGrad2}"/>
+      </linearGradient>
+      <linearGradient id="gm_${uid}" x1="120" y1="44" x2="190" y2="124" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="${gem1}"/>
+        <stop offset="100%" stop-color="${gem2}"/>
+      </linearGradient>
+      <linearGradient id="bt_${uid}" x1="0" y1="158" x2="0" y2="202" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="${btnFill1}"/>
+        <stop offset="100%" stop-color="${btnFill2}"/>
+      </linearGradient>
+      <radialGradient id="gl_${uid}" cx="50%" cy="42%" r="48%">
+        <stop offset="0%" stop-color="#60a5fa" stop-opacity="${gemGlow}"/>
+        <stop offset="100%" stop-color="#60a5fa" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <!-- Outer Card Frame -->
+    <rect x="12" y="10" width="286" height="216" rx="18" fill="url(#bg_${uid})" stroke="url(#fr_${uid})" stroke-width="3.5"/>
+    <rect x="20" y="18" width="270" height="200" rx="12" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+    <!-- Ambient Gem Glow -->
+    <ellipse cx="155" cy="94" rx="108" ry="64" fill="url(#gl_${uid})"/>
+    <!-- Corner Ornaments -->
+    <path d="M26 36 L26 24 L38 24" stroke="${frameGrad1}" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M284 36 L284 24 L272 24" stroke="${frameGrad1}" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M26 200 L26 212 L38 212" stroke="${frameGrad2}" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M284 200 L284 212 L272 212" stroke="${frameGrad2}" stroke-width="2.2" stroke-linecap="round"/>
+    <!-- Emblem Crest -->
+    <polygon points="155,34 198,66 184,122 155,140 126,122 112,66" fill="rgba(15,23,42,0.72)" stroke="url(#fr_${uid})" stroke-width="2.4"/>
+    <polygon points="155,46 184,70 174,112 155,125 136,112 126,70" fill="url(#gm_${uid})"/>
+    <polygon points="155,46 184,70 155,86 126,70" fill="rgba(255,255,255,0.28)"/>
+    ${isNew ? `<circle cx="176" cy="54" r="3.5" fill="#fef08a"/><circle cx="132" cy="108" r="2.2" fill="#e0f2fe"/><path d="M155 24 L158 31 L165 34 L158 37 L155 44 L152 37 L145 34 L152 31 Z" fill="#fef08a"/>` : ''}
+    <!-- Primary CTA Button inside game card -->
+    <rect x="64" y="158" width="182" height="42" rx="10" fill="url(#bt_${uid})" stroke="${isNew ? '#fde68a' : '#b89456'}" stroke-width="1.6"/>
+    <rect x="68" y="161" width="174" height="14" rx="6" fill="rgba(255,255,255,0.18)"/>
+    <text x="155" y="185" text-anchor="middle" fill="#fff" font-size="14" font-weight="700" letter-spacing="2" font-family="Microsoft YaHei UI, sans-serif">${isNew ? '神话召唤 ×10' : '高级召唤 ×10'}</text>
+  </svg>`;
+}
+
+function miniThumbSvg(kind) {
+  if (kind === 'card') return `<svg width="42" height="32" viewBox="0 0 42 32"><rect x="3" y="2" width="36" height="28" rx="4" fill="#27245c" stroke="#eab308" stroke-width="1.4"/><polygon points="21,6 28,13 21,21 14,13" fill="#38bdf8"/><rect x="10" y="23" width="22" height="4" rx="2" fill="#f59e0b"/></svg>`;
+  if (kind === 'spine') return `<svg width="42" height="32" viewBox="0 0 42 32"><circle cx="21" cy="8" r="4" fill="#a78bfa"/><line x1="21" y1="12" x2="21" y2="22" stroke="#c4b5fd" stroke-width="2"/><line x1="13" y1="16" x2="29" y2="14" stroke="#818cf8" stroke-width="2"/><line x1="21" y1="22" x2="15" y2="29" stroke="#818cf8" stroke-width="2"/><line x1="21" y1="22" x2="27" y2="29" stroke="#818cf8" stroke-width="2"/></svg>`;
+  if (kind === 'psd') return `<svg width="42" height="32" viewBox="0 0 42 32"><rect x="5" y="4" width="32" height="24" rx="3" fill="#172554" stroke="#3b82f6" stroke-width="1.2"/><text x="21" y="20" text-anchor="middle" fill="#60a5fa" font-size="10" font-weight="700" font-family="monospace">PSD</text></svg>`;
+  if (kind === 'font') return `<svg width="42" height="32" viewBox="0 0 42 32"><text x="21" y="23" text-anchor="middle" fill="#d4d4d8" font-size="18" font-weight="600" font-family="Georgia, serif">Aa</text></svg>`;
+  return `<svg width="42" height="32" viewBox="0 0 42 32"><rect x="6" y="5" width="30" height="22" rx="4" fill="#14532d" stroke="#22c55e" stroke-width="1.2"/><circle cx="21" cy="16" r="6" fill="#4ade80"/></svg>`;
+}
+
+// =========================================================
+// RENDER STYLE 1: LINEAR / ZED
+// =========================================================
+function renderStyle1() {
+  return `
+  <div class="s1-root">
+    <div class="s1-topbar">
+      <div class="s1-brand">
+        <div class="s1-logo">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M8 2L14 5.5V10.5L8 14L2 10.5V5.5L8 2Z" stroke="currentColor" stroke-width="1.6"/></svg>
+        </div>
+        <div class="s1-crumb">
+          <strong>ArtVault</strong>
+          <span class="sep">/</span>
+          <span>NAS · 战纪项目组</span>
+          <span class="s1-pill-tag">NAS 插件</span>
+          <span class="sep">/</span>
+          <span style="color:#ededef">UI / Lobby / btn_summon_legendary.png</span>
+        </div>
+      </div>
+      <div class="s1-cmd">
+        <span>搜索资产、切换插件或执行命令...</span>
+        <span class="s1-kbd mono">Ctrl K</span>
+      </div>
+      <div class="s1-top-actions">
+        <button class="s1-btn"><span class="s1-dot" style="background:#34d399"></span>插件 7/9</button>
+        <button class="s1-btn">导出</button>
+        <button class="s1-btn primary">放行此项 (A)</button>
+      </div>
+    </div>
+
+    <div class="s1-body">
+      <aside class="s1-sidebar">
+        <div>
+          <div class="s1-sec-label"><span>工作区 WORKSPACES</span><span style="color:#6e7bf2;cursor:pointer">+ 打开</span></div>
+          <div class="s1-nav-item">
+            <div class="s1-nav-left"><span class="s1-dot" style="background:#60a5fa"></span><span class="truncate">本地直连 · UI_Drafts</span></div>
+            <span class="s1-plugin-badge">Local</span>
+          </div>
+          <div class="s1-nav-item">
+            <div class="s1-nav-left"><span class="s1-dot" style="background:#a78bfa"></span><span class="truncate">临时对比会话 (2)</span></div>
+            <span class="s1-plugin-badge">Diff</span>
+          </div>
+          <div class="s1-nav-item active">
+            <div class="s1-nav-left"><span class="s1-dot" style="background:#34d399"></span><span class="truncate">NAS · 战纪项目组</span></div>
+            <span class="s1-plugin-badge" style="color:#a5b4fc;border-color:rgba(110,123,242,0.3)">NAS</span>
+          </div>
+        </div>
+
+        <div>
+          <div class="s1-sec-label"><span>视图与插件视图</span></div>
+          <div class="s1-nav-item active"><div class="s1-nav-left"><span>⇄ 变更核对</span></div><span class="s1-count mono">18</span></div>
+          <div class="s1-nav-item"><div class="s1-nav-left"><span>▦ 全量浏览</span></div><span class="s1-count mono">1,428</span></div>
+          <div class="s1-nav-item"><div class="s1-nav-left"><span>◎ Spine 播放台</span></div><span class="s1-count mono">34</span></div>
+          <div class="s1-nav-item"><div class="s1-nav-left"><span>⚠ 规范体检 Lint</span></div><span class="s1-count mono" style="color:#f87171">3</span></div>
+        </div>
+
+        <div style="flex:1;min-height:0;overflow:hidden;">
+          <div class="s1-sec-label"><span>变更目录树 · r38 → r42</span></div>
+          <div class="s1-tree-item"><span>▾ UI / Lobby</span><span class="s1-count mono">9</span></div>
+          <div class="s1-tree-item indent-1 selected"><span class="truncate">btn_summon_legendary.png</span><span class="s1-dot" style="background:#fbbf24"></span></div>
+          <div class="s1-tree-item indent-1"><span class="truncate">hero_ssr_idle.skel</span><span class="s1-dot" style="background:#34d399"></span></div>
+          <div class="s1-tree-item indent-1"><span class="truncate">banner_event_04.psd</span><span class="s1-dot" style="background:#f87171"></span></div>
+          <div class="s1-tree-item indent-1"><span class="truncate">Title_Bold.otf</span><span class="s1-dot" style="background:#34d399"></span></div>
+          <div class="s1-tree-item"><span>▸ UI / Shop</span><span class="s1-count mono">6</span></div>
+          <div class="s1-tree-item"><span>▸ VFX / Common</span><span class="s1-count mono">3</span></div>
+        </div>
+
+        <div class="s1-sidebar-foot">
+          <div class="s1-nav-item"><div class="s1-nav-left"><span class="s1-dot" style="background:#34d399"></span><span>NAS 在线 · 3m 前快照</span></div><span class="s1-count mono">r42</span></div>
+          <div class="s1-nav-item"><div class="s1-nav-left"><span>⚙ 插件管理与设置</span></div></div>
+        </div>
+      </aside>
+
+      <main class="s1-center">
+        <div class="s1-subbar">
+          <div class="s1-seg">
+            <span class="s1-seg-btn">1 并排</span>
+            <span class="s1-seg-btn active">2 卷帘</span>
+            <span class="s1-seg-btn">3 洋葱皮</span>
+            <span class="s1-seg-btn">4 像素差</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="s1-btn">九宫格</span>
+            <span class="s1-btn">OCR</span>
+            <span class="s1-btn">标注</span>
+            <span class="s1-btn mono">100%</span>
+          </div>
+        </div>
+
+        <div class="s1-canvas-wrap chk-neutral">
+          <div class="art-compare-box" data-wipe="1" style="border:1px solid rgba(255,255,255,0.1);background:#101014;">
+            <div class="art-layer art-layer-old">${gameArtSvg('old')}</div>
+            <div class="art-layer art-layer-new">${gameArtSvg('new')}</div>
+            <div class="wipe-line" style="background:#6e7bf2;"></div>
+            <div class="wipe-knob" style="background:#18181d;border:1.5px solid #6e7bf2;color:#ededef;">⇄</div>
+            <span class="diff-tag left mono" style="background:rgba(9,9,11,0.82);border:1px solid rgba(255,255,255,0.1);color:#92949e;">OLD · r38 基线</span>
+            <span class="diff-tag right mono" style="background:rgba(110,123,242,0.22);border:1px solid rgba(110,123,242,0.4);color:#c7d2fe;">NEW · r42 最新</span>
+          </div>
+
+          <div class="s1-canvas-meta mono">
+            <span>2048 × 1024 px · RGBA 8-bit · 412 KB</span>
+            <span>变动像素 4.18% · 最大色差 ΔE 18.4 · 光标 (640, 312)</span>
+          </div>
+        </div>
+
+        <div class="s1-filmstrip">
+          <div class="s1-thumb active"><div class="s1-thumb-pic chk-neutral">${miniThumbSvg('card')}</div><div class="s1-thumb-name truncate">btn_summon.png</div></div>
+          <div class="s1-thumb"><div class="s1-thumb-pic chk-neutral">${miniThumbSvg('spine')}</div><div class="s1-thumb-name truncate">hero_ssr.skel</div></div>
+          <div class="s1-thumb"><div class="s1-thumb-pic chk-neutral">${miniThumbSvg('psd')}</div><div class="s1-thumb-name truncate">banner_04.psd</div></div>
+          <div class="s1-thumb"><div class="s1-thumb-pic chk-neutral">${miniThumbSvg('font')}</div><div class="s1-thumb-name truncate">Title_Bold.otf</div></div>
+          <div class="s1-thumb"><div class="s1-thumb-pic chk-neutral">${miniThumbSvg('icon')}</div><div class="s1-thumb-name truncate">ico_gem_01.png</div></div>
+        </div>
+      </main>
+
+      <aside class="s1-inspector">
+        <div class="s1-insp-head">
+          <span style="font-weight:500;">资产检视 · Inspector</span>
+          <span class="s1-pill-tag" style="background:rgba(251,191,36,0.12);color:#fcd34d;border-color:rgba(251,191,36,0.28);">待审核</span>
+        </div>
+
+        <div class="s1-insp-sec">
+          <div class="s1-sec-label" style="padding:0">审核门禁 · NAS 插件</div>
+          <div class="s1-status-bar">
+            <div class="s1-act-pill pass">✓ 放行</div>
+            <div class="s1-act-pill">✕ 退回</div>
+            <div class="s1-act-pill">⇄ 同步</div>
+          </div>
+        </div>
+
+        <div class="s1-insp-sec">
+          <div class="s1-sec-label" style="padding:0">基础属性</div>
+          <div class="s1-kv"><span class="k">分辨率</span><span class="v mono">2048 × 1024 px</span></div>
+          <div class="s1-kv"><span class="k">体积变化</span><span class="v mono">398 KB → 412 KB</span></div>
+          <div class="s1-kv"><span class="k">像素变动率</span><span class="v mono" style="color:#a5b4fc">4.18%</span></div>
+          <div class="s1-kv"><span class="k">透明留白</span><span class="v mono">6.2% (合规)</span></div>
+        </div>
+
+        <div class="s1-insp-sec">
+          <div class="s1-sec-label" style="padding:0"><span>规范体检 · Lint 插件</span><span style="color:#34d399">全部通过</span></div>
+          <div class="s1-kv"><span class="k">4px 尺寸对齐</span><span class="v" style="color:#34d399">PASS</span></div>
+          <div class="s1-kv"><span class="k">命名规范</span><span class="v" style="color:#34d399">PASS</span></div>
+        </div>
+
+        <div class="s1-insp-sec" style="border-bottom:none;flex:1;">
+          <div class="s1-sec-label" style="padding:0"><span>AI 审核建议 · Agent 插件</span><span class="mono">Claude</span></div>
+          <div class="s1-ai-card">
+            <div style="color:#ededef;font-weight:500;margin-bottom:4px;">结论：建议放行（低风险）</div>
+            文案由「高级召唤」更新为「神话召唤」，宝石高光与金边对比度提升，未改变九宫格裁切安全区，可直接同步至 Unity。
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>`;
+}
+
+// =========================================================
+// RENDER STYLE 2: FIGMA / RIVE — CANVAS-FIRST STUDIO
+// =========================================================
+function renderStyle2() {
+  return `
+  <div class="s2-root">
+    <div class="s2-topbar">
+      <div class="s2-top-left">
+        <div class="s2-corner-logo">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2" y="2" width="5" height="5" rx="1.2" fill="currentColor"/><rect x="9" y="2" width="5" height="5" rx="1.2" fill="#ff4d8d"/><rect x="2" y="9" width="5" height="5" rx="1.2" fill="#a78bfa"/><rect x="9" y="9" width="5" height="5" rx="2.5" stroke="currentColor" stroke-width="1.5"/></svg>
+        </div>
+        <div class="s2-doc-tabs">
+          <div class="s2-doc-tab"><span>📁 本地 · UI_Drafts</span></div>
+          <div class="s2-doc-tab active"><span>🗄️ NAS · 战纪项目组</span><span class="mono" style="color:#5bc0ff;font-size:10px;">r42</span></div>
+          <div class="s2-doc-tab"><span>🦴 hero_ssr_idle.skel</span></div>
+          <div class="s2-doc-tab" style="color:#6e6e78;padding:0 11px;">+</div>
+        </div>
+      </div>
+      <div class="s2-top-right">
+        <div class="s2-zoom-pill mono">Ctrl K</div>
+        <div class="s2-zoom-pill mono">100% ▾</div>
+        <div class="s2-share-btn">放行并同步 Unity</div>
+      </div>
+    </div>
+
+    <div class="s2-body">
+      <!-- Leftmost Plugin Icon Rail -->
+      <nav class="s2-rail">
+        <div class="s2-rail-btn active" title="资产浏览与对比">⇄</div>
+        <div class="s2-rail-btn" title="全量网格">▦</div>
+        <div class="s2-rail-btn" title="Spine 骨骼预览">🦴</div>
+        <div class="s2-rail-btn" title="规范体检">✓</div>
+        <div class="s2-rail-sep"></div>
+        <div class="s2-rail-btn" title="NAS 版本库插件" style="color:#34d399;">⛁</div>
+        <div class="s2-rail-btn" title="AI Agent 审核">✦</div>
+        <div style="margin-top:auto" class="s2-rail-btn" title="插件中心">⊞</div>
+      </nav>
+
+      <!-- Left Layers / Workspace Panel -->
+      <aside class="s2-layers">
+        <div class="s2-panel-head"><span>工作区与资产</span><span style="color:#6e6e78;font-weight:400;">r38 → r42</span></div>
+        <div class="s2-source-box">
+          <div class="s2-src-row"><span>📁 本地直连文件夹</span><span style="font-size:10px;color:#6e6e78">Local</span></div>
+          <div class="s2-src-row active"><span>🗄️ NAS · 战纪项目组</span><span style="font-size:10px;color:#5bc0ff">插件</span></div>
+          <div class="s2-src-row"><span>⚡ 临时拖入对比</span><span style="font-size:10px;color:#6e6e78">2 项</span></div>
+        </div>
+        <div class="s2-layer-list">
+          <div style="font-size:10px;color:#6e6e78;padding:4px 8px;">变更清单 (18)</div>
+          <div class="s2-layer-row selected"><span class="truncate">▣ btn_summon_legendary.png</span><span class="mono" style="font-size:10px;">4.2%</span></div>
+          <div class="s2-layer-row"><span class="truncate">◈ hero_ssr_idle.skel</span><span style="font-size:10px;color:#a78bfa">4.2</span></div>
+          <div class="s2-layer-row"><span class="truncate">▤ banner_event_04.psd</span><span style="font-size:10px;color:#f87171">Lint</span></div>
+          <div class="s2-layer-row"><span class="truncate">Aa Title_Bold.otf</span><span style="font-size:10px;color:#6e6e78">Font</span></div>
+          <div class="s2-layer-row"><span class="truncate">▣ btn_shop_pack.png</span><span style="font-size:10px;color:#34d399">OK</span></div>
+          <div class="s2-layer-row"><span class="truncate">▣ icon_crystal_01.png</span><span style="font-size:10px;color:#34d399">OK</span></div>
+          <div class="s2-layer-row"><span class="truncate">▣ bg_gacha_frame.png</span><span style="font-size:10px;color:#fbbf24">待审</span></div>
+        </div>
+      </aside>
+
+      <!-- Massive Studio Canvas -->
+      <main class="s2-canvas-area chk-studio">
+        <div class="s2-float-top">
+          <span class="s2-hud-seg">并排</span>
+          <span class="s2-hud-seg active">卷帘对比</span>
+          <span class="s2-hud-seg">洋葱皮</span>
+          <span class="s2-hud-seg">像素差异</span>
+        </div>
+
+        <div class="s2-artboard-frame">
+          <div class="s2-artboard-label">
+            <span>btn_summon_legendary.png</span>
+            <span style="color:#ff4d8d;font-size:10px;">九宫格参考线已开启</span>
+          </div>
+          <div class="s2-handle" style="top:-4px;left:-4px;"></div>
+          <div class="s2-handle" style="top:-4px;right:-4px;"></div>
+          <div class="s2-handle" style="bottom:-4px;left:-4px;"></div>
+          <div class="s2-handle" style="bottom:-4px;right:-4px;"></div>
+
+          <div class="art-compare-box" data-wipe="2" style="width:490px;height:366px;border-radius:0;background:#18181b;">
+            <div class="s2-slice-v1"></div>
+            <div class="s2-slice-v2"></div>
+            <div class="s2-slice-h1"></div>
+            <div class="s2-slice-h2"></div>
+            <div class="art-layer art-layer-old">${gameArtSvg('old')}</div>
+            <div class="art-layer art-layer-new">${gameArtSvg('new')}</div>
+            <div class="wipe-line" style="background:#0d99ff;"></div>
+            <div class="wipe-knob" style="background:#0d99ff;color:#fff;box-shadow:0 4px 12px rgba(13,153,255,0.5);">⇄</div>
+            <span class="diff-tag left mono" style="background:rgba(30,30,32,0.86);color:#a3a3ad;">OLD · r38</span>
+            <span class="diff-tag right mono" style="background:rgba(13,153,255,0.88);color:#fff;">NEW · r42</span>
+          </div>
+
+          <div class="s2-dim-pill mono">2048 × 1024 · Δ 4.18%</div>
+        </div>
+
+        <!-- Floating Bottom Creative Tool Dock -->
+        <div class="s2-float-dock">
+          <span class="s2-dock-btn active">▦ 九宫格</span>
+          <span class="s2-dock-btn">✎ 涂鸦标注</span>
+          <span class="s2-dock-btn">◉ 吸管</span>
+          <span class="s2-dock-btn">⌖ OCR</span>
+          <div class="s2-dock-div"></div>
+          <span class="s2-dock-btn">◐ 棋盘格</span>
+          <span class="s2-dock-btn">⛶ 全屏</span>
+          <div class="s2-dock-div"></div>
+          <span class="s2-dock-btn" style="color:#6ee7b7;">✓ 放行 (A)</span>
+        </div>
+      </main>
+
+      <!-- Compact Studio Properties Inspector -->
+      <aside class="s2-props">
+        <div class="s2-panel-head"><span>检视器</span><span style="color:#a3a3ad;font-weight:400;">插件面板</span></div>
+        <div class="s2-prop-sec">
+          <div class="s2-prop-title"><span>图像几何</span><span class="mono" style="color:#6e6e78;">PNG · RGBA</span></div>
+          <div class="s2-grid-2 mono">
+            <div class="s2-num-box"><span>W</span><span>2048</span></div>
+            <div class="s2-num-box"><span>H</span><span>1024</span></div>
+            <div class="s2-num-box"><span>SIZE</span><span>412 KB</span></div>
+            <div class="s2-num-box"><span>DIFF</span><span style="color:#5bc0ff">4.18%</span></div>
+          </div>
+        </div>
+
+        <div class="s2-prop-sec">
+          <div class="s2-prop-title"><span>九宫格切分 · Nine-Slice</span><span style="color:#ff4d8d;font-size:10px;">Unity</span></div>
+          <div class="s2-grid-2 mono">
+            <div class="s2-num-box"><span>L</span><span>48</span></div>
+            <div class="s2-num-box"><span>R</span><span>48</span></div>
+            <div class="s2-num-box"><span>T</span><span>44</span></div>
+            <div class="s2-num-box"><span>B</span><span>44</span></div>
+          </div>
+        </div>
+
+        <div class="s2-prop-sec">
+          <div class="s2-prop-title"><span>画布通道与体检</span><span style="color:#34d399;font-size:10px;">0 告警</span></div>
+          <div style="display:flex;gap:4px;">
+            <span class="s2-num-box" style="flex:1;justify-content:center;background:rgba(13,153,255,0.18);border-color:rgba(13,153,255,0.45);color:#fff;">RGBA</span>
+            <span class="s2-num-box" style="flex:1;justify-content:center;">RGB</span>
+            <span class="s2-num-box" style="flex:1;justify-content:center;">Alpha</span>
+          </div>
+        </div>
+
+        <div class="s2-prop-sec" style="border-bottom:none;flex:1;">
+          <div class="s2-prop-title"><span>✦ AI 视觉审核</span><span style="color:#6e6e78;font-weight:400;">已就绪</span></div>
+          <div style="background:#1e1e20;border:1px solid rgba(255,255,255,0.08);border-radius:6px;padding:9px;color:#a3a3ad;line-height:1.55;">
+            文案升级为「神话召唤 ×10」，宝石高光层次更清晰；九宫格安全边距未偏移，符合 UI 切图规范。
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>`;
+}
+
+// =========================================================
+// RENDER STYLE 3: RAYCAST / APPLE PRO — ELEVATED GLASS
+// =========================================================
+function renderStyle3() {
+  return `
+  <div class="s3-root">
+    <header class="s3-island s3-topbar">
+      <div class="s3-traffic">
+        <div class="s3-app-pill">
+          <div class="s3-app-orb">✦</div>
+          <span>ArtVault</span>
+        </div>
+        <span class="s3-chip" style="color:#a5c0ff;background:rgba(91,141,239,0.16);border:1px solid rgba(91,141,239,0.28);">NAS 版本库插件</span>
+      </div>
+
+      <div class="s3-spotlight">
+        <span>⌕ 搜索任意文件、拖入对比、调用插件或 AI 审核...</span>
+        <span class="mono" style="font-size:10px;padding:2px 6px;border-radius:5px;background:rgba(255,255,255,0.08);color:#cfd6e6;">Ctrl K</span>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="s3-soft-btn">⊞ 插件中心</span>
+        <span class="s3-grad-btn">✓ 放行当前资产</span>
+      </div>
+    </header>
+
+    <div class="s3-body">
+      <aside class="s3-island s3-sidebar">
+        <div>
+          <div style="font-size:10px;color:#646d82;padding:0 10px 6px;letter-spacing:0.04em;">工作区</div>
+          <div class="s3-nav-pill"><span>📁 本地直连 · UI_Drafts</span><span class="s3-chip">免库</span></div>
+          <div class="s3-nav-pill"><span>⚡ 临时对比会话</span><span class="s3-chip">2</span></div>
+          <div class="s3-nav-pill active"><span>🗄️ NAS · 战纪项目组</span><span class="s3-chip" style="background:rgba(255,255,255,0.16);color:#fff;">r42</span></div>
+        </div>
+
+        <div>
+          <div style="font-size:10px;color:#646d82;padding:0 10px 6px;letter-spacing:0.04em;">已启用插件模块</div>
+          <div class="s3-nav-pill active"><span>⇄ 视觉 Diff 审核台</span><span class="s3-chip">18</span></div>
+          <div class="s3-nav-pill"><span>▦ 资产画廊浏览</span><span class="s3-chip">1.4k</span></div>
+          <div class="s3-nav-pill"><span>🦴 Spine 骨骼预览</span><span class="s3-chip">34</span></div>
+          <div class="s3-nav-pill"><span>🛡 切图体检与治理</span><span class="s3-chip" style="color:#fda4af;background:rgba(244,63,94,0.16);">3</span></div>
+        </div>
+
+        <div style="margin-top:auto;" class="s3-info-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;">
+            <span style="color:#6ee7b7;">● NAS 已连接</span>
+            <span class="mono" style="color:#646d82;">CAS 1.4 GB</span>
+          </div>
+          <div style="font-size:10.5px;color:#9ea6ba;">基线 r38 → 最新 r42 · 已放行 12 / 18</div>
+          <div style="height:4px;border-radius:99px;background:rgba(255,255,255,0.08);overflow:hidden;">
+            <div style="width:67%;height:100%;background:linear-gradient(90deg,#5b8def,#34d399);border-radius:99px;"></div>
+          </div>
+        </div>
+      </aside>
+
+      <main class="s3-center">
+        <section class="s3-island s3-stage">
+          <div class="s3-stage-head">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <strong style="font-size:12.5px;font-weight:600;">btn_summon_legendary.png</strong>
+              <span class="s3-chip mono">2048 × 1024</span>
+              <span class="s3-chip" style="color:#93c5fd;background:rgba(59,130,246,0.16);">Δ 4.18%</span>
+            </div>
+            <div class="s3-seg">
+              <span class="s3-seg-item">并排</span>
+              <span class="s3-seg-item active">卷帘</span>
+              <span class="s3-seg-item">洋葱皮</span>
+              <span class="s3-seg-item">像素差</span>
+            </div>
+          </div>
+
+          <div class="s3-stage-body chk-neutral" style="background-color:#11141c;">
+            <div class="art-compare-box" data-wipe="3" style="border-radius:14px;border:1px solid rgba(255,255,255,0.12);box-shadow:0 20px 50px rgba(0,0,0,0.55);background:#0f121a;">
+              <div class="art-layer art-layer-old">${gameArtSvg('old')}</div>
+              <div class="art-layer art-layer-new">${gameArtSvg('new')}</div>
+              <div class="wipe-line" style="background:linear-gradient(180deg,#5b8def,#8b6df8);width:2px;"></div>
+              <div class="wipe-knob" style="background:linear-gradient(135deg,#5b8def,#8b6df8);color:#fff;box-shadow:0 4px 16px rgba(91,141,239,0.55);">⇄</div>
+              <span class="diff-tag left" style="background:rgba(12,14,20,0.75);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.1);color:#cbd5e1;">r38 基线</span>
+              <span class="diff-tag right" style="background:rgba(91,141,239,0.28);backdrop-filter:blur(10px);border:1px solid rgba(139,172,255,0.4);color:#e0e7ff;">r42 最新</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Rounded Breathing Gallery Strip -->
+        <section class="s3-island s3-gallery">
+          <div class="s3-card active"><div style="flex:1;display:flex;align-items:center;justify-content:center;">${miniThumbSvg('card')}</div><div class="truncate" style="font-size:10.5px;color:#fff;">btn_summon.png</div></div>
+          <div class="s3-card"><div style="flex:1;display:flex;align-items:center;justify-content:center;">${miniThumbSvg('spine')}</div><div class="truncate" style="font-size:10.5px;color:#9ea6ba;">hero_ssr.skel</div></div>
+          <div class="s3-card"><div style="flex:1;display:flex;align-items:center;justify-content:center;">${miniThumbSvg('psd')}</div><div class="truncate" style="font-size:10.5px;color:#9ea6ba;">banner_04.psd</div></div>
+          <div class="s3-card"><div style="flex:1;display:flex;align-items:center;justify-content:center;">${miniThumbSvg('font')}</div><div class="truncate" style="font-size:10.5px;color:#9ea6ba;">Title_Bold.otf</div></div>
+          <div class="s3-card"><div style="flex:1;display:flex;align-items:center;justify-content:center;">${miniThumbSvg('icon')}</div><div class="truncate" style="font-size:10.5px;color:#9ea6ba;">ico_gem_01.png</div></div>
+        </section>
+      </main>
+
+      <aside class="s3-island s3-inspector">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <strong style="font-size:13px;">资产详情</strong>
+          <span class="s3-chip" style="color:#fcd34d;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.28);">待审核</span>
+        </div>
+
+        <div class="s3-info-card">
+          <div style="font-size:10.5px;color:#646d82;">快捷检视工具</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <span class="s3-soft-btn" style="justify-content:center;">▦ 九宫格</span>
+            <span class="s3-soft-btn" style="justify-content:center;">⌖ OCR 识别</span>
+            <span class="s3-soft-btn" style="justify-content:center;">✎ 涂鸦标注</span>
+            <span class="s3-soft-btn" style="justify-content:center;">📋 复制对比图</span>
+          </div>
+        </div>
+
+        <div class="s3-info-card">
+          <div style="font-size:10.5px;color:#646d82;">文件与差异指标</div>
+          <div class="s1-kv"><span style="color:#646d82">尺寸</span><span class="mono">2048 × 1024 px</span></div>
+          <div class="s1-kv"><span style="color:#646d82">大小</span><span class="mono">398 KB → 412 KB</span></div>
+          <div class="s1-kv"><span style="color:#646d82">透明留白</span><span class="mono" style="color:#6ee7b7">6.2% · 合规</span></div>
+        </div>
+
+        <div class="s3-info-card" style="flex:1;">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <span style="font-size:10.5px;color:#a5c0ff;">✦ AI Agent 审核</span>
+            <span class="s3-chip" style="color:#6ee7b7;background:rgba(16,185,129,0.15);">建议放行</span>
+          </div>
+          <p style="font-size:11.5px;line-height:1.6;color:#9ea6ba;">
+            主按钮文案及宝石高光已升级，边缘抗锯齿干净，未触发任何切图体检告警，可一键同步给 Unity Agent。
+          </p>
+        </div>
+      </aside>
+    </div>
+  </div>`;
+}
+
+// =========================================================
+// RENDER STYLE 4: SWISS INDUSTRIAL / TEENAGE ENGINEERING
+// =========================================================
+function renderStyle4() {
+  return `
+  <div class="s4-root">
+    <header class="s4-topbar">
+      <div class="s4-cell" style="width:242px;justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:9px;">
+          <span class="s4-led"></span>
+          <strong class="mono" style="font-size:12.5px;letter-spacing:0.06em;">ARTVAULT // 02</strong>
+        </div>
+        <span class="mono" style="font-size:10px;color:#575753;">MODULAR</span>
+      </div>
+      <div class="s4-cell" style="flex:1;justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <span class="s4-micro-cap">PATH</span>
+          <span class="mono" style="color:#f0f0ec;">NAS:WAR_CHRONICLE / UI / LOBBY / BTN_SUMMON_LEGENDARY.PNG</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;">
+          <span class="mono" style="font-size:10.5px;color:#8f8f8a;border:1px solid #292929;padding:3px 8px;">CMD [CTRL+K]</span>
+          <span style="display:flex;align-items:center;gap:6px;" class="mono"><span class="s4-led green"></span>NAS ONLINE</span>
+        </div>
+      </div>
+      <div class="s4-orange-btn mono">APPROVE [A] →</div>
+    </header>
+
+    <div class="s4-body">
+      <aside class="s4-sidebar">
+        <div class="s4-sec">
+          <div class="s4-sec-bar"><span class="s4-micro-cap">01 / SOURCES</span><span class="mono" style="font-size:10px;color:#ff4d00;">+ ADD</span></div>
+          <div class="s4-row"><span class="mono">LOCAL://UI_DRAFTS</span><span class="mono" style="font-size:10px;">DIR</span></div>
+          <div class="s4-row"><span class="mono">ADHOC://DIFF_01</span><span class="mono" style="font-size:10px;">TMP</span></div>
+          <div class="s4-row active"><span class="mono">NAS://WAR_CHRONICLE</span><span class="mono" style="font-size:10px;color:#ff4d00;">PLG</span></div>
+        </div>
+
+        <div class="s4-sec">
+          <div class="s4-sec-bar"><span class="s4-micro-cap">02 / PLUGINS</span><span class="mono" style="font-size:10px;color:#8f8f8a;">7 ON</span></div>
+          <div class="s4-row active"><span>视觉 DIFF 引擎</span><span class="mono" style="color:#ff4d00;">018</span></div>
+          <div class="s4-row"><span>全量资产矩阵</span><span class="mono">1428</span></div>
+          <div class="s4-row"><span>SPINE 骨骼检校</span><span class="mono">034</span></div>
+          <div class="s4-row"><span>LINT 规范扫描</span><span class="mono" style="color:#ff4d00;">003</span></div>
+        </div>
+
+        <div class="s4-sec" style="flex:1;border-bottom:none;">
+          <div class="s4-sec-bar"><span class="s4-micro-cap">03 / DIFF QUEUE</span><span class="mono" style="font-size:10px;">R38→R42</span></div>
+          <div class="s4-row active"><span class="mono truncate">btn_summon.png</span><span class="mono" style="color:#ff4d00;">MOD</span></div>
+          <div class="s4-row"><span class="mono truncate">hero_ssr_idle.skel</span><span class="mono" style="color:#00d26a;">OK</span></div>
+          <div class="s4-row"><span class="mono truncate">banner_04.psd</span><span class="mono" style="color:#ff4d00;">ERR</span></div>
+          <div class="s4-row"><span class="mono truncate">Title_Bold.otf</span><span class="mono" style="color:#00d26a;">OK</span></div>
+          <div class="s4-row"><span class="mono truncate">ico_gem_01.png</span><span class="mono" style="color:#8f8f8a;">NEW</span></div>
+        </div>
+      </aside>
+
+      <main class="s4-center">
+        <div class="s4-mode-bar">
+          <div class="s4-mode-tabs mono">
+            <div class="s4-mode-tab">[01] SIDE</div>
+            <div class="s4-mode-tab active">[02] WIPE</div>
+            <div class="s4-mode-tab">[03] ONION</div>
+            <div class="s4-mode-tab">[04] PIXEL-Δ</div>
+          </div>
+          <div class="s4-mode-tabs mono">
+            <div class="s4-mode-tab" style="border-left:1px solid #292929;">9-SLICE</div>
+            <div class="s4-mode-tab">OCR</div>
+            <div class="s4-mode-tab">ANNOTATE</div>
+            <div class="s4-mode-tab" style="border-right:none;color:#f0f0ec;">100%</div>
+          </div>
+        </div>
+
+        <div class="s4-ruler-wrap">
+          <div class="s4-ruler-corner mono">PX</div>
+          <div class="s4-ruler-x mono"><span>0</span><span>256</span><span>512</span><span>768</span><span>1024</span><span>1280</span><span>1536</span><span>1792</span><span>2048</span></div>
+          <div class="s4-ruler-y mono"><span>0</span><span>256</span><span>512</span><span>768</span><span>1024</span></div>
+          <div class="s4-viewport chk-dots">
+            <div class="art-compare-box sharp" data-wipe="4" style="border:1px solid #363636;background:#0e0e0e;">
+              <div class="art-layer art-layer-old">${gameArtSvg('old')}</div>
+              <div class="art-layer art-layer-new">${gameArtSvg('new')}</div>
+              <div class="wipe-line" style="background:#ff4d00;width:1.5px;"></div>
+              <div class="wipe-knob mono" style="border-radius:0;width:24px;height:24px;background:#ff4d00;color:#0b0b0b;font-size:11px;">⇄</div>
+              <span class="diff-tag left mono" style="border-radius:0;background:#111;border:1px solid #363636;color:#8f8f8a;">BASE // R38</span>
+              <span class="diff-tag right mono" style="border-radius:0;background:#ff4d00;color:#0b0b0b;">HEAD // R42</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="s4-telemetry">
+          <div class="s4-metric"><span class="s4-micro-cap">RESOLUTION</span><span class="s4-metric-val mono">2048×1024</span></div>
+          <div class="s4-metric"><span class="s4-micro-cap">PIXEL DELTA</span><span class="s4-metric-val mono" style="color:#ff4d00;">04.18%</span></div>
+          <div class="s4-metric"><span class="s4-micro-cap">SIZE Δ</span><span class="s4-metric-val mono">+14 KB</span></div>
+          <div class="s4-metric"><span class="s4-micro-cap">ALPHA PAD</span><span class="s4-metric-val mono">06.2%</span></div>
+          <div class="s4-metric"><span class="s4-micro-cap">LINT GATE</span><span class="s4-metric-val mono" style="color:#00d26a;">PASS</span></div>
+        </div>
+      </main>
+
+      <aside class="s4-inspector">
+        <div class="s4-sec-bar"><span class="s4-micro-cap">INSPECTOR // TELEMETRY</span><span class="mono" style="color:#ff4d00;font-size:10px;">PENDING</span></div>
+        <div class="s4-kv-grid mono">
+          <div class="s4-kv-cell"><span class="s4-micro-cap">FORMAT</span><span>PNG / RGBA8</span></div>
+          <div class="s4-kv-cell"><span class="s4-micro-cap">CAS HASH</span><span>9F4A·8C2E</span></div>
+          <div class="s4-kv-cell"><span class="s4-micro-cap">ALIGN-4</span><span style="color:#00d26a;">OK (0 PX)</span></div>
+          <div class="s4-kv-cell"><span class="s4-micro-cap">MAX ΔE</span><span>18.42</span></div>
+        </div>
+
+        <div class="s4-sec-bar"><span class="s4-micro-cap">GATE ACTIONS</span><span class="mono" style="font-size:10px;color:#575753;">KEYS A/R/S</span></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;border-bottom:1px solid #292929;" class="mono">
+          <div style="padding:10px 0;text-align:center;border-right:1px solid #292929;color:#00d26a;background:#121b16;">[A] PASS</div>
+          <div style="padding:10px 0;text-align:center;border-right:1px solid #292929;color:#8f8f8a;">[R] REJECT</div>
+          <div style="padding:10px 0;text-align:center;color:#8f8f8a;">[S] SYNC</div>
+        </div>
+
+        <div class="s4-sec-bar"><span class="s4-micro-cap">AI REVIEW // AGENT PLUGIN</span><span class="mono" style="font-size:10px;color:#00d26a;">LOW RISK</span></div>
+        <div style="padding:12px;line-height:1.65;color:#a8a8a2;border-bottom:1px solid #292929;">
+          <div class="mono" style="font-size:10.5px;color:#f0f0ec;margin-bottom:6px;">VERDICT: APPROVE_RECOMMENDED</div>
+          文案由「高级召唤」升级为「神话召唤」，宝石高光对比度提升，九宫格裁切区域无位移，可直接推入 Unity 同步队列。
+        </div>
+
+        <div style="margin-top:auto;padding:10px 12px;border-top:1px solid #292929;display:flex;justify-content:space-between;" class="mono">
+          <span style="color:#575753;">CAS STORAGE</span>
+          <span style="color:#8f8f8a;">1.42 GB · DEDUP 64%</span>
+        </div>
+      </aside>
+    </div>
+  </div>`;
+}
+
+// Mount all 4 views & mini thumbnails (invoke builder twice so SVG gradient IDs stay unique)
+const builders = { 1: renderStyle1, 2: renderStyle2, 3: renderStyle3, 4: renderStyle4 };
+for (let i = 1; i <= 4; i++) {
+  document.getElementById(`view-${i}`).innerHTML = builders[i]();
+  document.getElementById(`mini-${i}`).innerHTML = builders[i]();
+}
+
+// Interactive wipe slider drag
+document.addEventListener('pointerdown', (e) => {
+  const box = e.target.closest('.art-compare-box');
+  if (!box) return;
+  const update = (clientX) => {
+    const rect = box.getBoundingClientRect();
+    const pct = Math.max(8, Math.min(92, ((clientX - rect.left) / rect.width) * 100));
+    box.querySelector('.art-layer-old').style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+    box.querySelector('.art-layer-new').style.clipPath = `inset(0 0 0 ${pct}%)`;
+    box.querySelector('.wipe-line').style.left = `${pct}%`;
+    box.querySelector('.wipe-knob').style.left = `${pct}%`;
+  };
+  update(e.clientX);
+  const onMove = (ev) => update(ev.clientX);
+  const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+});
+
+// Scale mini 1440x900 frames accurately inside 4-up cards
+function fitMinis() {
+  for (let i = 1; i <= 4; i++) {
+    const frame = document.getElementById(`mini-${i}`);
+    const box = frame.parentElement;
+    if (!box || box.clientWidth === 0) continue;
+    const scale = Math.min(box.clientWidth / 1440, box.clientHeight / 900);
+    const ox = (box.clientWidth - 1440 * scale) / 2;
+    const oy = (box.clientHeight - 900 * scale) / 2;
+    frame.style.transform = `translate(${ox}px, ${oy}px) scale(${scale})`;
+  }
+}
+
+function showView(id) {
+  document.getElementById('view-grid').classList.toggle('active', id === 'grid');
+  for (let i = 1; i <= 4; i++) {
+    document.getElementById(`view-${i}`).classList.toggle('active', String(i) === String(id));
+  }
+  document.querySelectorAll('.gb-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === String(id));
+  });
+  if (id === 'grid') requestAnimationFrame(fitMinis);
+}
+
+document.querySelectorAll('.gb-tab').forEach((btn) => {
+  btn.addEventListener('click', () => showView(btn.dataset.view));
+});
+document.querySelectorAll('.grid-card').forEach((card) => {
+  card.addEventListener('click', () => showView(card.dataset.open));
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === '0') showView('grid');
+  if (['1','2','3','4'].includes(e.key)) showView(e.key);
+});
+window.addEventListener('resize', fitMinis);
+
+// Check ?shot=1|2|3|4|grid
+const shot = new URLSearchParams(location.search).get('shot');
+if (shot) {
+  document.body.classList.add('shot-mode');
+  showView(shot);
+} else {
+  showView('grid');
+}
+requestAnimationFrame(fitMinis);
+</script>
+</body>
+</html>

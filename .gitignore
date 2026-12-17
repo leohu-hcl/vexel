@@ -6,6 +6,13 @@ Cargo.lock
 node_modules/
 frontend/dist/
 frontend/node_modules/
+apps/*/dist/
+packages/*/dist/
+plugins/*/dist/
+
+# Local tooling & taste references
+.tools/
+taste/*/source.*
 
 # Tauri build outputs
 src-tauri/target/

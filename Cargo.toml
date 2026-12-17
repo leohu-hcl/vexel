@@ -4,15 +4,17 @@ members = [
     "crates/artvault-core",
     "crates/artvault-cli",
     "src-tauri",
+    "crates/vexel-kernel",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "2.0.0-alpha.0"
 edition = "2021"
-authors = ["ArtVault"]
+authors = ["Vexel"]
 license = "MIT"
 
 [workspace.dependencies]
+async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -1,0 +1,13 @@
+[package]
+name = "vexel-kernel"
+description = "Vexel V2 core domain abstractions, plugin manifest, capability gatekeeper, and trait contracts."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

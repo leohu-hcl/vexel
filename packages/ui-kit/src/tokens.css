@@ -1,0 +1,109 @@
+/* Vexel Design System Tokens — derived directly from taste/vexel/index.html (Linear × Figma) */
+
+:root {
+  --vx-ground: #08090a;
+  --vx-rail: #0f1011;
+  --vx-surface: #131416;
+  --vx-canvas: #191a1d;
+  --vx-hud: #1d1e22;
+  --vx-elevated: #23252a;
+
+  --vx-ink: #f7f8f8;
+  --vx-ink-soft: #8a8f98;
+  --vx-ink-muted: #62666d;
+
+  --vx-line: rgba(255, 255, 255, 0.08);
+  --vx-line-strong: #23252a;
+
+  --vx-accent: #5e6ad2;
+  --vx-accent-hover: #6c77e0;
+  --vx-studio: #0d99ff;
+  --vx-guide: #ff4d8d;
+
+  --vx-ok: #27a644;
+  --vx-warn: #f0bf00;
+  --vx-danger: #eb5757;
+
+  --vx-sans: "Inter", "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --vx-display: "Inter", "Segoe UI Variable Display", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --vx-mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  --vx-radius-sm: 4px;
+  --vx-radius: 6px;
+  --vx-radius-hud: 10px;
+  --vx-ease: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+@theme {
+  --color-vx-ground: var(--vx-ground);
+  --color-vx-rail: var(--vx-rail);
+  --color-vx-surface: var(--vx-surface);
+  --color-vx-canvas: var(--vx-canvas);
+  --color-vx-hud: var(--vx-hud);
+  --color-vx-elevated: var(--vx-elevated);
+  --color-vx-ink: var(--vx-ink);
+  --color-vx-ink-soft: var(--vx-ink-soft);
+  --color-vx-ink-muted: var(--vx-ink-muted);
+  --color-vx-line: var(--vx-line);
+  --color-vx-line-strong: var(--vx-line-strong);
+  --color-vx-accent: var(--vx-accent);
+  --color-vx-studio: var(--vx-studio);
+  --color-vx-guide: var(--vx-guide);
+  --color-vx-ok: var(--vx-ok);
+  --color-vx-warn: var(--vx-warn);
+  --color-vx-danger: var(--vx-danger);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--vx-ground);
+  color: var(--vx-ink);
+  font-family: var(--vx-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.vx-mono {
+  font-family: var(--vx-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.vx-checkerboard {
+  background-color: var(--vx-canvas);
+  background-image:
+    linear-gradient(45deg, #202226 25%, transparent 25%),
+    linear-gradient(-45deg, #202226 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #202226 75%),
+    linear-gradient(-45deg, transparent 75%, #202226 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Linear-measured subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.10);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

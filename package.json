@@ -1,8 +1,16 @@
 {
-  "name": "artvault-monorepo",
-  "version": "0.1.0",
+  "name": "vexel-monorepo",
+  "version": "2.0.0-alpha.0",
   "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
+    "v2:dev": "npm -w @vexel/desktop run dev",
+    "v2:build": "npm -w @vexel/desktop run build",
+    "v2:typecheck": "npm -w @vexel/sdk run typecheck && npm -w @vexel/ui-kit run typecheck && npm -w @vexel/desktop run typecheck",
+    "v2:test:rust": "cargo test -p vexel-kernel",
     "dev:frontend": "npm --prefix frontend run dev",
     "build:frontend": "npm --prefix frontend run build",
     "tauri": "tauri",
