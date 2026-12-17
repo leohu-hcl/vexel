@@ -16,6 +16,27 @@ use artvault_core::VaultEngine;
 
 use crate::commands::AppState;
 
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 fn handle_artvault_protocol(
     app: &tauri::AppHandle,
     req: tauri::http::Request<Vec<u8>>,
@@ -41,6 +62,71 @@ fn handle_artvault_protocol(
     };
 
     let kind = parts[0];
+
+    // Serve exported review bundle annotated PNGs safely via `artvault://.../export/<review_id>/<rel_path>`
+    if kind == "export" {
+        if parts.len() < 3 {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(Vec::new())
+                .unwrap();
+        }
+        let Ok(review_id) = parts[1].parse::<i64>() else {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(Vec::new())
+                .unwrap();
+        };
+        let export_dir = VaultEngine::open_fast(&root)
+            .or_else(|_| VaultEngine::open(&root))
+            .ok()
+            .and_then(|e| e.get_directory_agent_review(review_id).ok())
+            .map(|r| r.export_dir)
+            .unwrap_or_default();
+        if export_dir.trim().is_empty() {
+            return Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Vec::new())
+                .unwrap();
+        }
+        let mut target = std::path::PathBuf::from(export_dir.trim());
+        for raw_seg in &parts[2..] {
+            let decoded = percent_decode_utf8(raw_seg);
+            let seg = decoded.trim();
+            if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') || seg.contains('\\') || seg.contains('/') {
+                return Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .body(Vec::new())
+                    .unwrap();
+            }
+            target.push(seg);
+        }
+        let ext = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mime = if ext.is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            guess_mime(&ext)
+        };
+        return match fs::read(&target) {
+            Ok(bytes) => Response::builder()
+                .status(StatusCode::OK)
+                .header("Content-Type", mime)
+                .header("Content-Length", bytes.len().to_string())
+                .header("Cache-Control", "no-store")
+                .header("Access-Control-Allow-Origin", "*")
+                .body(bytes)
+                .unwrap(),
+            Err(_) => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Vec::new())
+                .unwrap(),
+        };
+    }
+
     let sha = parts[1];
     // Validate sha contains safe hex characters only
     if sha.len() < 8 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -459,10 +545,13 @@ pub fn run() {
             commands::run_agent_review_item,
             commands::run_agent_review_batch,
             commands::run_agent_review_directory,
+            commands::reexport_directory_review,
             commands::list_directory_agent_reviews,
             commands::get_directory_agent_review_history,
+            commands::get_directory_agent_review_log,
             commands::cancel_agent_batch_review,
             commands::reveal_in_explorer,
+            commands::open_path_default,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ArtVault desktop application");

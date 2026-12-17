@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Bot,
+  Brain,
   Check,
   ChevronDown,
   Loader2,
@@ -16,6 +17,11 @@ import type {
   AgentToolKind,
   AgentToolStatus,
 } from "../types";
+import {
+  formatEffortBadge,
+  getEffortCliHint,
+  getEffortOptionsForTool,
+} from "./agentEffortUtils";
 
 const TOOL_LIST: { id: AgentToolKind; label: string }[] = [
   { id: "agy", label: "Antigravity" },
@@ -66,8 +72,13 @@ export const AgentQuickSwitcher: React.FC = () => {
   const activeProfile = agentCfg?.profiles?.[activeTool] ?? {
     executable_path: "",
     model: "",
+    reasoning_effort: "",
     extra_args: "",
   };
+  const activeEffort = (activeProfile.reasoning_effort ?? "").trim().toLowerCase();
+  const selectedModelOption = models.find((m) => m.id === (activeProfile.model ?? "").trim()) ?? null;
+  const effortOptions = getEffortOptionsForTool(activeTool, selectedModelOption);
+  const effortBadge = formatEffortBadge(activeEffort);
   const applyMode: AgentApplyMode = agentCfg?.apply_mode ?? "suggest_only";
 
   // Close popover on outside click or Escape
@@ -161,9 +172,30 @@ export const AgentQuickSwitcher: React.FC = () => {
           ...(prev.profiles[activeTool] ?? {
             executable_path: "",
             model: "",
+            reasoning_effort: "",
             extra_args: "",
           }),
           model: modelId.trim(),
+        },
+      },
+    }));
+  };
+
+  const handleSelectEffort = (effort: string) => {
+    const clean = effort.trim().toLowerCase();
+    if (clean === activeEffort) return;
+    patchAgent((prev) => ({
+      ...prev,
+      profiles: {
+        ...prev.profiles,
+        [activeTool]: {
+          ...(prev.profiles[activeTool] ?? {
+            executable_path: "",
+            model: "",
+            reasoning_effort: "",
+            extra_args: "",
+          }),
+          reasoning_effort: clean,
         },
       },
     }));
@@ -180,7 +212,7 @@ export const AgentQuickSwitcher: React.FC = () => {
     <div ref={wrapRef} className="relative">
       <button
         onClick={() => setOpen((v) => !v)}
-        title={`当前 AI 审核引擎：${activeTool}${activeProfile.model ? ` / ${activeProfile.model}` : ""}（点击快捷切换）`}
+        title={`当前 AI 审核引擎：${activeTool}${activeProfile.model ? ` / ${activeProfile.model}` : ""}${effortBadge ? ` · 思考强度: ${effortBadge}` : ""}（点击快捷切换）`}
         className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
           open
             ? "bg-violet-600/25 border-violet-400/60 text-violet-200 ring-1 ring-violet-500/30"
@@ -192,6 +224,11 @@ export const AgentQuickSwitcher: React.FC = () => {
         {shortModel && (
           <span className="hidden xl:inline text-[10.5px] font-mono text-violet-300/75 max-w-[120px] truncate">
             · {shortModel}
+          </span>
+        )}
+        {effortBadge && (
+          <span className="hidden xl:inline px-1 py-0 rounded bg-violet-500/25 border border-violet-400/35 text-[9.5px] font-mono text-violet-100 shrink-0">
+            {effortBadge}
           </span>
         )}
         <ChevronDown
@@ -297,6 +334,44 @@ export const AgentQuickSwitcher: React.FC = () => {
                   未从 {activeTool} 读取到已配置模型（将使用工具默认模型，或前往设置手填）
                 </div>
               )}
+            </div>
+
+            {/* 2.5 Reasoning effort selector */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[10.5px] font-medium text-text-muted inline-flex items-center gap-1">
+                  <Brain className="w-3 h-3 text-violet-400" />
+                  思考强度 (Reasoning Effort)
+                </span>
+                {selectedModelOption?.default_reasoning_level && !activeEffort && (
+                  <span className="text-[10px] font-mono text-text-muted">
+                    默认: {selectedModelOption.default_reasoning_level}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1 bg-bg-base p-1 rounded-lg border border-border-subtle">
+                {effortOptions.map((opt) => {
+                  const selected = activeEffort === opt.value;
+                  return (
+                    <button
+                      key={opt.value || "default"}
+                      type="button"
+                      onClick={() => handleSelectEffort(opt.value)}
+                      title={opt.tip}
+                      className={`flex-1 min-w-[42px] px-1.5 py-1 rounded-md text-[10.5px] font-medium transition cursor-pointer ${
+                        selected
+                          ? "bg-violet-600/30 text-violet-100 border border-violet-500/50"
+                          : "text-text-muted hover:text-text-primary border border-transparent"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-1 text-[9.5px] font-mono text-text-muted truncate" title={getEffortCliHint(activeTool, activeEffort)}>
+                {getEffortCliHint(activeTool, activeEffort)}
+              </div>
             </div>
 
             {/* 3. Apply mode */}

@@ -10,6 +10,8 @@ import {
   Database,
   Download,
   DownloadCloud,
+  ExternalLink,
+  Eye,
   EyeOff,
   FileCode2,
   FileImage,
@@ -32,6 +34,7 @@ import {
   Sparkles,
   Square,
   Tag,
+  Terminal,
   Type,
   X,
   XCircle,
@@ -52,8 +55,19 @@ import { useVaultStore } from "../store/useVaultStore";
 import type { RevisionEntry, ReviewStatus } from "../types";
 import { AssetFolderTree } from "./AssetFolderTree";
 import { AssetPreviewPanel } from "./AssetPreviewPanel";
+import {
+  appendIgnoreGlob,
+  buildAnyDepthDirIgnoreGlob,
+  buildExactDirIgnoreGlob,
+  doesRuleCoverDir,
+  extractIgnoredDirRules,
+  findMatchingDirIgnoreRules,
+  removeIgnoreGlobs,
+  type IgnoredDirRule,
+} from "./ignoreRulesUtils";
 import { buildFullNasPath, copyImageUrlToClipboard, openContextMenu } from "./ContextMenu";
 import { buildArtistFeedbackText } from "./DirectoryReportModal";
+import { joinFsPath } from "./directoryReviewUtils";
 import {
   findSiblingSequencePaths,
   naturalComparePath,
@@ -142,6 +156,9 @@ export const AssetBrowserPane: React.FC = () => {
     openDirectoryReviewModal,
     openDirectoryReportModal,
     openSyncModal,
+    setProjectModalMode,
+    updateProjectIgnoreGlobs,
+    setAgentMonitorOpen,
     cancelAgentBatch,
     showToast,
   } = useVaultStore();
@@ -168,6 +185,9 @@ export const AssetBrowserPane: React.FC = () => {
   // Navigation & Filters
   const [selectedDir, setSelectedDir] = useState(""); // "" = root
   const [includeSubdirs, setIncludeSubdirs] = useState(true);
+  const [showIgnoredInTree, setShowIgnoredInTree] = useState(false);
+  const [entriesWithIgnored, setEntriesWithIgnored] = useState<RevisionEntry[] | null>(null);
+  const [loadingIgnoredEntries, setLoadingIgnoredEntries] = useState(false);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<BrowserAssetCategory>("all");
   const [hideNoise, setHideNoise] = useState(true);
@@ -291,6 +311,46 @@ export const AssetBrowserPane: React.FC = () => {
     setLastClickedPath(null);
   }, [activeProjectId, browserRevSelector]);
 
+  useEffect(() => {
+    setShowIgnoredInTree(false);
+    setEntriesWithIgnored(null);
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    if (!showIgnoredInTree || !activeProjectId || revisions.length === 0) {
+      setEntriesWithIgnored(null);
+      setLoadingIgnoredEntries(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingIgnoredEntries(true);
+    api
+      .getRevisionEntries(activeProjectId, browserRevSelector, true)
+      .then((list) => {
+        if (!cancelled) setEntriesWithIgnored(list);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          showToast("error", `加载已忽略目录预览失败: ${String(err)}`);
+          setShowIgnoredInTree(false);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingIgnoredEntries(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    showIgnoredInTree,
+    activeProjectId,
+    browserRevSelector,
+    revisions.length,
+    activeProject?.updated_at,
+    revisionEntries,
+    showToast,
+  ]);
+
   // Reset scroll position whenever filters/dir/sort/viewMode change (unless locating a specific file)
   useEffect(() => {
     if (pendingScrollPathRef.current) return;
@@ -350,18 +410,44 @@ export const AssetBrowserPane: React.FC = () => {
     return { noise, lint, metaOnly, missingPsd, catCounts };
   }, [revisionEntries]);
 
-  const treeEntries = useMemo(
+  const treeEntries = useMemo(() => {
+    const base = showIgnoredInTree && entriesWithIgnored ? entriesWithIgnored : revisionEntries;
+    return hideNoise && category !== "other"
+      ? base.filter((e) => !isNoiseAsset(e.rel_path))
+      : base;
+  }, [revisionEntries, entriesWithIgnored, showIgnoredInTree, hideNoise, category]);
+
+  const matchingIgnoreRulesForSelectedDir = useMemo(
     () =>
-      hideNoise && category !== "other"
-        ? revisionEntries.filter((e) => !isNoiseAsset(e.rel_path))
-        : revisionEntries,
-    [revisionEntries, hideNoise, category],
+      selectedDir
+        ? findMatchingDirIgnoreRules(selectedDir, activeProject?.config.ignore_globs)
+        : [],
+    [selectedDir, activeProject?.config.ignore_globs],
   );
+
+  const isSelectedDirIgnored = useMemo(() => {
+    if (!showIgnoredInTree || !selectedDir || !entriesWithIgnored) return false;
+    if (matchingIgnoreRulesForSelectedDir.length > 0) return true;
+    let foundAny = false;
+    for (const e of entriesWithIgnored) {
+      const dir = getDirPath(e.rel_path);
+      if (dir === selectedDir || dir.startsWith(`${selectedDir}/`)) {
+        foundAny = true;
+        if (!e.ignored_by_rule) return false;
+      }
+    }
+    return foundAny;
+  }, [showIgnoredInTree, selectedDir, entriesWithIgnored, matchingIgnoreRulesForSelectedDir]);
 
   // Filtered + Sorted list
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = revisionEntries.filter((e) => {
+    const sourceEntries =
+      isSelectedDirIgnored && entriesWithIgnored ? entriesWithIgnored : revisionEntries;
+    const list = sourceEntries.filter((e) => {
+      if (isSelectedDirIgnored) {
+        if (!e.ignored_by_rule) return false;
+      }
       if (selectedDir) {
         const dir = getDirPath(e.rel_path);
         if (includeSubdirs) {
@@ -438,6 +524,8 @@ export const AssetBrowserPane: React.FC = () => {
     return list;
   }, [
     revisionEntries,
+    entriesWithIgnored,
+    isSelectedDirIgnored,
     selectedDir,
     includeSubdirs,
     query,
@@ -703,6 +791,166 @@ export const AssetBrowserPane: React.FC = () => {
       return;
     }
     await handleExport(dirPath === "" && recursive ? null : dirPaths, flat);
+  };
+
+  const stepOutOfIgnoredDir = useCallback(
+    (dir: string, ignoreGlobs: string[]) => {
+      if (!dir) return "";
+      const parts = dir.split("/");
+      while (parts.length > 0) {
+        const cand = parts.join("/");
+        if (findMatchingDirIgnoreRules(cand, ignoreGlobs).length === 0) {
+          return cand;
+        }
+        parts.pop();
+      }
+      return "";
+    },
+    [],
+  );
+
+  const handleIgnoreDir = async (dirPath: string, mode: "exact" | "any_depth") => {
+    const clean = dirPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!clean) return;
+    const folderName = clean.split("/").pop() ?? clean;
+    const pattern =
+      mode === "any_depth"
+        ? buildAnyDepthDirIgnoreGlob(folderName)
+        : buildExactDirIgnoreGlob(clean);
+    if (!pattern) return;
+    const label = mode === "any_depth" ? `所有同名「${folderName}」目录` : `目录「${clean}」`;
+
+    let nextGlobsAfter: string[] | null = null;
+    const ok = await updateProjectIgnoreGlobs((current) => {
+      const { next, added } = appendIgnoreGlob(current, pattern);
+      nextGlobsAfter = next;
+      return {
+        next,
+        changed: added,
+        toastMessage: added
+          ? `已忽略${label}（立即生效且后续跳过扫描；可在目录导航「已忽略」随时恢复）`
+          : `规则 ${pattern} 已在项目忽略列表中`,
+      };
+    });
+
+    if (ok && nextGlobsAfter && !showIgnoredInTree && selectedDir) {
+      const nextDir = stepOutOfIgnoredDir(selectedDir, nextGlobsAfter);
+      if (nextDir !== selectedDir) {
+        setSelectedDir(nextDir);
+        setCheckedSet(new Set());
+      }
+    }
+  };
+
+  const handleRestoreDir = async (dirPath: string) => {
+    if (!activeProject) return;
+    const matched = findMatchingDirIgnoreRules(dirPath, activeProject.config.ignore_globs);
+    if (matched.length === 0) {
+      showToast("info", "该目录由自定义通配规则忽略，请在「项目设置 → 过滤与防爆盘」中编辑");
+      setProjectModalMode("edit", "filter");
+      return;
+    }
+    const patterns = matched.map((m) => m.pattern);
+    await updateProjectIgnoreGlobs((current) => {
+      const { next, removedCount } = removeIgnoreGlobs(current, patterns);
+      return {
+        next,
+        changed: removedCount > 0,
+        toastMessage:
+          removedCount > 0
+            ? `已恢复目录「${dirPath}」（移除 ${removedCount} 条忽略规则，立即生效）`
+            : "未找到对应的忽略规则",
+      };
+    });
+  };
+
+  const handleRestoreIgnoreRule = async (rule: IgnoredDirRule) => {
+    await updateProjectIgnoreGlobs((current) => {
+      const { next, removedCount } = removeIgnoreGlobs(current, [rule.pattern]);
+      return {
+        next,
+        changed: removedCount > 0,
+        toastMessage:
+          removedCount > 0
+            ? `已恢复「${rule.label}」（后续扫描也会重新追踪）`
+            : "该忽略规则已不存在",
+      };
+    });
+  };
+
+  const handleRestoreAllIgnoredDirs = async () => {
+    if (!activeProject) return;
+    const rules = extractIgnoredDirRules(activeProject.config.ignore_globs);
+    if (rules.length === 0) return;
+    const patterns = rules.map((r) => r.pattern);
+    await updateProjectIgnoreGlobs((current) => {
+      const { next, removedCount } = removeIgnoreGlobs(current, patterns);
+      return {
+        next,
+        changed: removedCount > 0,
+        toastMessage:
+          removedCount > 0
+            ? `已全部恢复 ${removedCount} 条目录忽略规则`
+            : "没有可恢复的目录忽略规则",
+      };
+    });
+    setShowIgnoredInTree(false);
+  };
+
+  const handleToggleShowIgnoredInTree = (nextVal: boolean) => {
+    setShowIgnoredInTree(nextVal);
+    if (!nextVal && selectedDir && activeProject) {
+      const nextDir = stepOutOfIgnoredDir(selectedDir, activeProject.config.ignore_globs ?? []);
+      if (nextDir !== selectedDir) {
+        setSelectedDir(nextDir);
+        setCheckedSet(new Set());
+      }
+    }
+  };
+
+  const handleJumpToIgnoredRule = async (rule: IgnoredDirRule) => {
+    if (!activeProjectId) return;
+    let list = entriesWithIgnored;
+    if (!showIgnoredInTree || !list) {
+      setShowIgnoredInTree(true);
+      setLoadingIgnoredEntries(true);
+      try {
+        list = await api.getRevisionEntries(activeProjectId, browserRevSelector, true);
+        setEntriesWithIgnored(list);
+      } catch (err) {
+        showToast("error", `加载已忽略目录失败: ${String(err)}`);
+        setLoadingIgnoredEntries(false);
+        return;
+      } finally {
+        setLoadingIgnoredEntries(false);
+      }
+    }
+    const matchingDirs = new Set<string>();
+    for (const e of list) {
+      if (!e.ignored_by_rule) continue;
+      const d = getDirPath(e.rel_path);
+      if (d && doesRuleCoverDir(rule, d)) {
+        matchingDirs.add(d);
+      }
+    }
+    if (matchingDirs.size === 0) {
+      showToast(
+        "info",
+        `「${rule.label}」在当前快照中没有历史归档文件（点击右侧「恢复」后下次扫描将重新纳入）`,
+      );
+      return;
+    }
+    if (rule.kind === "exact") {
+      setSelectedDir(rule.dirPath);
+    } else {
+      const sorted = Array.from(matchingDirs).sort((a, b) => a.length - b.length || a.localeCompare(b));
+      // Pick the shallowest matched folder whose segment matches rule.dirPath
+      const target = sorted[0];
+      const segLower = rule.dirPath.toLowerCase();
+      const parts = target.split("/");
+      const segIdx = parts.findIndex((p) => p.toLowerCase() === segLower);
+      setSelectedDir(segIdx >= 0 ? parts.slice(0, segIdx + 1).join("/") : target);
+    }
   };
 
   const handleSyncPaths = (paths: string[], title: string, revSelector = browserRevSelector) => {
@@ -1167,9 +1415,18 @@ export const AssetBrowserPane: React.FC = () => {
           activeProject={activeProject}
           selectedDir={selectedDir}
           includeSubdirs={includeSubdirs}
+          showIgnoredInTree={showIgnoredInTree}
+          loadingIgnoredEntries={loadingIgnoredEntries}
           directoryReviews={directoryReviews}
           onSelectDir={setSelectedDir}
           onToggleIncludeSubdirs={setIncludeSubdirs}
+          onToggleShowIgnoredInTree={handleToggleShowIgnoredInTree}
+          onIgnoreDir={handleIgnoreDir}
+          onRestoreDir={handleRestoreDir}
+          onRestoreIgnoreRule={handleRestoreIgnoreRule}
+          onRestoreAllIgnoredDirs={handleRestoreAllIgnoredDirs}
+          onJumpToIgnoredRule={handleJumpToIgnoredRule}
+          onOpenIgnoreSettings={() => setProjectModalMode("edit", "filter")}
           onExportDir={handleExportDir}
           onSyncDir={handleSyncDir}
           onReviewDir={openDirectoryReviewModal}
@@ -1456,8 +1713,12 @@ export const AssetBrowserPane: React.FC = () => {
 
             <button
               onClick={() => openDirectoryReviewModal(selectedDir, includeSubdirs)}
-              disabled={Boolean(agentBatchState) || filtered.length === 0}
-              title={`对当前目录「${selectedDir || "全部根目录"}」发起 AI Agent 模块整体验收`}
+              disabled={Boolean(agentBatchState) || filtered.length === 0 || isSelectedDirIgnored}
+              title={
+                isSelectedDirIgnored
+                  ? "已忽略目录不参与 AI 审核，请先恢复此目录"
+                  : `对当前目录「${selectedDir || "全部根目录"}」发起 AI Agent 模块整体验收`
+              }
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 disabled:opacity-45 border border-violet-500/40 text-violet-300 text-[11px] font-medium cursor-pointer"
             >
               <Bot className="w-3 h-3" />
@@ -1471,11 +1732,13 @@ export const AssetBrowserPane: React.FC = () => {
                   flatExport,
                 )
               }
-              disabled={filtered.length === 0}
+              disabled={filtered.length === 0 || isSelectedDirIgnored}
               title={
-                hasActiveFilters || hideNoise
-                  ? "仅导出当前筛选出的文件"
-                  : "导出当前快照全部文件"
+                isSelectedDirIgnored
+                  ? "已忽略目录不参与导出，请先恢复此目录"
+                  : hasActiveFilters || hideNoise
+                    ? "仅导出当前筛选出的文件"
+                    : "导出当前快照全部文件"
               }
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 disabled:opacity-40 border border-indigo-500/40 text-indigo-300 text-[11px] font-medium cursor-pointer"
             >
@@ -1632,7 +1895,7 @@ export const AssetBrowserPane: React.FC = () => {
             <span>
               {filtered.length} / {revisionEntries.length} 项 · {formatBytes(filteredBytes)}
             </span>
-            {filtered.length > 0 && (
+            {filtered.length > 0 && !isSelectedDirIgnored && (
               <button
                 onClick={() => {
                   const syncable = filtered
@@ -1671,6 +1934,36 @@ export const AssetBrowserPane: React.FC = () => {
           </div>
         </div>
 
+        {/* Temporary Preview Banner when inspecting an ignored directory */}
+        {isSelectedDirIgnored && (
+          <div className="px-3 py-2 border-b border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <EyeOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">
+                当前正在临时查看已忽略目录{" "}
+                <strong className="font-mono text-amber-100">{selectedDir}</strong>
+                （共 {filtered.length} 项 · 已排除出目录统计、体检告警、Diff 核对、资产治理与引擎同步）
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => handleRestoreDir(selectedDir)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-200 font-medium cursor-pointer transition"
+              >
+                <RotateCcw className="w-3 h-3" />
+                恢复追踪此目录
+              </button>
+              <button
+                onClick={() => handleToggleShowIgnoredInTree(false)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-bg-base/70 hover:bg-bg-elevated border border-border-subtle text-text-secondary cursor-pointer transition"
+              >
+                <Eye className="w-3 h-3" />
+                退出临时查看
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Live Agent Review Progress Strip */}
         {agentBatchState && (
           <div className="px-3 py-2 border-b border-violet-500/35 bg-violet-950/35 flex items-center gap-2.5 text-[11px]">
@@ -1692,6 +1985,13 @@ export const AssetBrowserPane: React.FC = () => {
               </div>
             </div>
             <button
+              onClick={() => setAgentMonitorOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-violet-500/25 hover:bg-violet-500/40 text-violet-100 text-[10.5px] cursor-pointer shrink-0"
+            >
+              <Terminal className="w-2.5 h-2.5" />
+              实时流
+            </button>
+            <button
               onClick={() => cancelAgentBatch()}
               className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[10.5px] cursor-pointer shrink-0"
             >
@@ -1705,6 +2005,10 @@ export const AssetBrowserPane: React.FC = () => {
         {!agentBatchState && directoryReviews[selectedDir] && (() => {
           const rec = directoryReviews[selectedDir];
           const isOk = rec.overall_verdict === "approve";
+          const structured = rec.issues ?? [];
+          const activeIssues = structured.filter((i) => i.included);
+          const p0Count = activeIssues.filter((i) => i.severity === "p0").length;
+          const p1Count = activeIssues.filter((i) => i.severity === "p1").length;
           return (
             <div
               className={`px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-[11px] ${
@@ -1725,15 +2029,32 @@ export const AssetBrowserPane: React.FC = () => {
                   {isOk ? "目录 AI 通过" : "目录 AI 需复核"}
                 </span>
                 <span className="truncate text-text-primary">{rec.summary}</span>
-                {rec.missing_assets.length > 0 && (
-                  <span className="shrink-0 px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[10px] font-mono">
-                    漏切 {rec.missing_assets.length}
-                  </span>
-                )}
-                {rec.consistency_issues.length > 0 && (
-                  <span className="shrink-0 px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono">
-                    一致性 {rec.consistency_issues.length}
-                  </span>
+                {structured.length > 0 ? (
+                  <>
+                    {p0Count > 0 && (
+                      <span className="shrink-0 px-1.5 py-0.2 rounded bg-rose-500/22 text-rose-200 text-[10px] font-mono">
+                        P0 阻断 {p0Count}
+                      </span>
+                    )}
+                    {p1Count > 0 && (
+                      <span className="shrink-0 px-1.5 py-0.2 rounded bg-amber-500/22 text-amber-200 text-[10px] font-mono">
+                        P1 建议 {p1Count}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {rec.missing_assets.length > 0 && (
+                      <span className="shrink-0 px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[10px] font-mono">
+                        漏切 {rec.missing_assets.length}
+                      </span>
+                    )}
+                    {rec.consistency_issues.length > 0 && (
+                      <span className="shrink-0 px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono">
+                        一致性 {rec.consistency_issues.length}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -1745,6 +2066,34 @@ export const AssetBrowserPane: React.FC = () => {
                   <FileText className="w-3 h-3 text-indigo-400" />
                   查看完整报告
                 </button>
+                {rec.export_dir && (
+                  <>
+                    <button
+                      onClick={() =>
+                        api
+                          .openPathDefault(joinFsPath(rec.export_dir!, "report.html"))
+                          .catch((err) => showToast("error", String(err)))
+                      }
+                      title="在浏览器中打开独立 HTML 美术验收报告"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-200 text-[10.5px] cursor-pointer"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      HTML 报告
+                    </button>
+                    <button
+                      onClick={() =>
+                        api
+                          .revealInExplorer(rec.export_dir!, false)
+                          .catch((err) => showToast("error", String(err)))
+                      }
+                      title={`打开标准化审核目录：${rec.export_dir}`}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary text-[10.5px] cursor-pointer"
+                    >
+                      <FolderOpen className="w-3 h-3 text-amber-400" />
+                      审核目录
+                    </button>
+                  </>
+                )}
                 <button
                   onClick={() => {
                     navigator.clipboard.writeText(buildArtistFeedbackText(rec));
@@ -1756,7 +2105,7 @@ export const AssetBrowserPane: React.FC = () => {
                   复制整改单
                 </button>
                 <button
-                  onClick={() => openDirectoryReviewModal(selectedDir, includeSubdirs)}
+                  onClick={() => openDirectoryReviewModal(selectedDir, includeSubdirs, true)}
                   className="px-2 py-0.5 rounded hover:bg-bg-hover text-text-muted hover:text-text-primary text-[10.5px] cursor-pointer"
                 >
                   重审

@@ -14,6 +14,7 @@ import { api, formatBytes, formatRevSeq, thumbUrl } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
 import type { RevisionEntry } from "../types";
 import { buildFullNasPath, openContextMenu } from "./ContextMenu";
+import { appendIgnoreGlob } from "./ignoreRulesUtils";
 
 export const LintCenterPane: React.FC = () => {
   const {
@@ -28,6 +29,7 @@ export const LintCenterPane: React.FC = () => {
     setFilters,
     selectBrowserRevision,
     setProjectModalMode,
+    updateProjectIgnoreGlobs,
     locateInAssetBrowser,
     refreshActiveProject,
     showToast,
@@ -150,12 +152,28 @@ export const LintCenterPane: React.FC = () => {
       ...(() => {
         const idx = entry.rel_path.lastIndexOf("/");
         if (idx <= 0) return [];
-        const dirGlob = `${entry.rel_path.slice(0, idx)}/**`;
+        const dirPath = entry.rel_path.slice(0, idx);
+        const dirGlob = `${dirPath}/**`;
         return [
           {
             label: `跳过同目录体检 (${dirGlob})`,
             icon: <EyeOff className="w-3.5 h-3.5" />,
             onClick: () => handleAddSkipGlob(dirGlob),
+          },
+          {
+            label: `项目级彻底忽略此目录 (${dirPath})`,
+            icon: <EyeOff className="w-3.5 h-3.5 text-rose-400" />,
+            onClick: () =>
+              updateProjectIgnoreGlobs((current) => {
+                const { next, added } = appendIgnoreGlob(current, dirGlob);
+                return {
+                  next,
+                  changed: added,
+                  toastMessage: added
+                    ? `已彻底忽略目录「${dirPath}」（立即生效且后续跳过扫描）`
+                    : `目录「${dirPath}」已在忽略规则中`,
+                };
+              }),
           },
         ];
       })(),

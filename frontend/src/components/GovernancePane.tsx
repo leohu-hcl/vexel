@@ -17,6 +17,7 @@ import type { GovernanceReport } from "../types";
 
 export const GovernancePane: React.FC = () => {
   const {
+    projects,
     activeProjectId,
     browserRevSelector,
     revisions,
@@ -24,6 +25,8 @@ export const GovernancePane: React.FC = () => {
     refreshActiveProject,
     showToast,
   } = useVaultStore();
+  const activeProjectUpdatedAt =
+    projects.find((p) => p.id === activeProjectId)?.updated_at ?? 0;
 
   const [report, setReport] = useState<GovernanceReport | null>(null);
   const [loading, setLoading] = useState(false);
@@ -58,6 +61,7 @@ export const GovernancePane: React.FC = () => {
     }
   }, [
     activeProjectId,
+    activeProjectUpdatedAt,
     browserRevSelector,
     revisions.length,
     minSimPct,

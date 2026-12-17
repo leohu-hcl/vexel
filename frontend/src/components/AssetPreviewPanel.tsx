@@ -378,7 +378,16 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
   const [nineSliceOpen, setNineSliceOpen] = useState(false);
   const [nineSliceSymmetry, setNineSliceSymmetry] = useState<NineSliceSymmetry>("hv");
   const [nineSlicePreviewOpen, setNineSlicePreviewOpen] = useState(false);
+  const [rawAiOpen, setRawAiOpen] = useState(false);
+  const [rawAiLoading, setRawAiLoading] = useState(false);
+  const [rawAiText, setRawAiText] = useState("");
   const [loadedImgEl, setLoadedImgEl] = useState<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    setRawAiOpen(false);
+    setRawAiLoading(false);
+    setRawAiText("");
+  }, [entry?.rel_path, entry?.agent_review?.id]);
   const [nineSlice, setNineSlice] = useState<NineSliceGuides>({
     top: 16,
     right: 16,
@@ -1506,7 +1515,7 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
             )}
 
             {entry.agent_review && (
-              <div className="px-2.5 py-2 rounded-lg bg-violet-500/10 border border-violet-500/30 space-y-1">
+              <div className="px-2.5 py-2 rounded-lg bg-violet-500/10 border border-violet-500/30 space-y-1.5">
                 <div className="flex items-center justify-between text-[10.5px]">
                   <span className="inline-flex items-center gap-1 font-medium text-violet-300">
                     <Bot className="w-3 h-3" />
@@ -1519,6 +1528,54 @@ export const AssetPreviewPanel: React.FC<AssetPreviewPanelProps> = ({
                 <div className="text-[10.5px] text-text-secondary leading-relaxed">
                   {entry.agent_review.summary}
                 </div>
+                {entry.agent_review.findings.length > 0 && (
+                  <ul className="space-y-0.5 text-[10px] text-text-secondary/90 pl-3 list-disc">
+                    {entry.agent_review.findings.map((f, idx) => (
+                      <li key={idx}>{f}</li>
+                    ))}
+                  </ul>
+                )}
+                {(entry.agent_review.has_raw_output || entry.agent_review.raw_output) && (
+                  <div className="pt-0.5">
+                    <button
+                      onClick={async () => {
+                        if (rawAiOpen) {
+                          setRawAiOpen(false);
+                          return;
+                        }
+                        setRawAiOpen(true);
+                        if (entry.agent_review?.raw_output) {
+                          setRawAiText(entry.agent_review.raw_output);
+                          return;
+                        }
+                        if (!entry.agent_review) return;
+                        setRawAiLoading(true);
+                        try {
+                          const txt = await api.getAgentReviewRawOutput(entry.agent_review.id);
+                          setRawAiText(txt);
+                        } catch (e) {
+                          setRawAiText(`读取失败: ${String(e)}`);
+                        } finally {
+                          setRawAiLoading(false);
+                        }
+                      }}
+                      className="text-[10px] text-indigo-400 hover:text-indigo-300 cursor-pointer"
+                    >
+                      {rawAiOpen ? "收起原始模型输出" : "查看原始模型输出（诊断排障）"}
+                    </button>
+                    {rawAiOpen && (
+                      <div className="mt-1">
+                        {rawAiLoading ? (
+                          <div className="text-[10px] text-text-muted py-1">正在加载原始输出...</div>
+                        ) : (
+                          <pre className="max-h-40 overflow-auto rounded bg-bg-base/90 border border-border-subtle p-2 text-[10px] font-mono text-text-secondary whitespace-pre-wrap break-all select-text">
+                            {rawAiText || "(无原始输出)"}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

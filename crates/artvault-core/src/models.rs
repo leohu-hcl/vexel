@@ -151,6 +151,8 @@ pub struct ProjectProfileBundle {
     pub large_file_extensions: Vec<String>,
     pub large_ext_policy: LargeFilePolicy,
     pub lint_rules: LintRulesConfig,
+    #[serde(default)]
+    pub review_standard: ReviewStandardConfig,
     pub ai_custom_prompt: String,
     pub ai_shared_asset_globs: Vec<String>,
     pub sync_mappings: Vec<SyncPathMapping>,
@@ -171,6 +173,7 @@ impl Default for ProjectProfileBundle {
             large_file_extensions: def.large_file_extensions,
             large_ext_policy: def.large_ext_policy,
             lint_rules: def.lint_rules,
+            review_standard: def.review_standard,
             ai_custom_prompt: def.ai_custom_prompt,
             ai_shared_asset_globs: def.ai_shared_asset_globs,
             sync_mappings: def.sync_mappings,
@@ -197,6 +200,138 @@ pub struct ProjectOverviewItem {
     pub has_sync_target: bool,
 }
 
+fn default_linked_role() -> String {
+    "client_code".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkedProjectConfig {
+    /// Human-readable project label (e.g. "Daifugo-Client").
+    pub name: String,
+    /// Local directory path (e.g. "D:\\_work\\projects\\Daifugo-Client").
+    pub path: String,
+    /// Role hint: "client_code" | "engine_host" | "docs" | "other".
+    #[serde(default = "default_linked_role")]
+    pub role: String,
+    /// Optional note explaining what the AI reviewer can verify inside this project.
+    pub note: String,
+    /// Whether this linked project is exposed read-only to AI Agent reviews.
+    #[serde(default = "default_true")]
+    pub ai_readonly: bool,
+}
+
+impl Default for LinkedProjectConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            path: String::new(),
+            role: default_linked_role(),
+            note: String::new(),
+            ai_readonly: true,
+        }
+    }
+}
+
+fn default_transparent_waste_pct() -> f32 {
+    45.0
+}
+
+fn default_parallel_submodule_workers() -> usize {
+    2
+}
+
+/// Structured art-slice acceptance standard: explicitly specifies P0 blockers, P1 improvements,
+/// Project-level structured UI art review standard: defines P0/P1 delivery checks
+/// (completeness, slice-vs-reference discrepancies, naming typos) and out-of-scope
+/// noise suppression so teams get a crisp, engineering-ready acceptance list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReviewStandardConfig {
+    /// P0: Missing slices present in mockup/annotation sheets but absent from dir + shared + host
+    /// (including discrepancies between mockup and annotation sheet asset coverage).
+    #[serde(default = "default_true")]
+    pub check_missing_slices: bool,
+    /// P0: Wrong/broken slices (mismatch with mockup/annotation, empty/corrupted PNG, clipped subject
+    /// or unsplit composite). Does NOT flag artistic alpha/transparency, `temporary` filenames,
+    /// or baked text/content that matches the mockup as designed.
+    #[serde(default = "default_true")]
+    pub check_wrong_or_broken_slices: bool,
+    /// P1 (off by default): 0px edge touching on icons/buttons/elements.
+    #[serde(default)]
+    pub check_edge_clipping_0px: bool,
+    /// P1: Filename spelling typos, host naming conflicts, or inverted open/close semantics.
+    #[serde(default = "default_true")]
+    pub check_naming_typos: bool,
+    /// P1 (off by default): Excessive transparent padding waste (>= transparent_waste_threshold_pct%).
+    #[serde(default)]
+    pub check_excessive_transparency: bool,
+    #[serde(default = "default_transparent_waste_pct")]
+    pub transparent_waste_threshold_pct: f32,
+    /// P1 (off by default): 9-slice friendliness for stretchable panels/bars/buttons.
+    #[serde(default)]
+    pub check_nine_slice_friendly: bool,
+    /// P1: Flag conflict when annotation sheet gives programmatic font specs AND a baked text PNG
+    /// (or when annotation and mockup disagree on text-slice vs code-font handling).
+    #[serde(default = "default_true")]
+    pub check_font_spec_baked_text_conflict: bool,
+
+    // Explicit Ignore / Noise-Suppression Rules
+    /// Ignore UI interaction logic, button visibility, and tab highlight states (controlled by code).
+    #[serde(default = "default_true")]
+    pub ignore_ui_logic_and_button_states: bool,
+    /// Ignore export/layout quirks on mockup/annotation sheets themselves (e.g. annotation layer left visible),
+    /// while still flagging real resource-coverage discrepancies between mockup and annotation sheets.
+    #[serde(default = "default_true")]
+    pub ignore_reference_sheet_defects: bool,
+    /// Ignore general i18n baked text unless font-spec conflict above is triggered.
+    #[serde(default = "default_true")]
+    pub ignore_i18n_baked_text: bool,
+    /// Ignore design-doc copy/field/numeric disagreements (never mix into artist fix list).
+    #[serde(default = "default_true")]
+    pub ignore_design_spec_copy_diffs: bool,
+    /// Ignore effects easily handled in code/Shader (solid divider lines, tint/greyscale, button scale).
+    #[serde(default = "default_true")]
+    pub ignore_code_solvable_effects: bool,
+
+    /// Optional custom root folder for exported review report bundles (`""` => `<vault_root>/review_reports`).
+    #[serde(default)]
+    pub report_output_dir: String,
+    /// Automatically export standardized output directory (`report.html`, `report.md`, `report.json`, `annotated/`) after review.
+    #[serde(default = "default_true")]
+    pub auto_export_bundle: bool,
+    /// Number of concurrent submodule workspace workers for multi-subfolder directory reviews (1..=4).
+    #[serde(default = "default_parallel_submodule_workers")]
+    pub parallel_submodule_workers: usize,
+    /// Extra project-specific rules or exceptions appended to the standard rubric.
+    #[serde(default)]
+    pub custom_ignore_notes: String,
+}
+
+impl Default for ReviewStandardConfig {
+    fn default() -> Self {
+        Self {
+            check_missing_slices: true,
+            check_wrong_or_broken_slices: true,
+            check_edge_clipping_0px: false,
+            check_naming_typos: true,
+            check_excessive_transparency: false,
+            transparent_waste_threshold_pct: default_transparent_waste_pct(),
+            check_nine_slice_friendly: false,
+            check_font_spec_baked_text_conflict: true,
+            ignore_ui_logic_and_button_states: true,
+            ignore_reference_sheet_defects: true,
+            ignore_i18n_baked_text: true,
+            ignore_design_spec_copy_diffs: true,
+            ignore_code_solvable_effects: true,
+            report_output_dir: String::new(),
+            auto_export_bundle: true,
+            parallel_submodule_workers: default_parallel_submodule_workers(),
+            custom_ignore_notes: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectConfig {
@@ -211,6 +346,9 @@ pub struct ProjectConfig {
     pub large_file_extensions: Vec<String>,
     pub large_ext_policy: LargeFilePolicy,
     pub lint_rules: LintRulesConfig,
+    /// Structured art-slice review standard (P0/P1 checklist, ignore list, export & concurrency settings).
+    #[serde(default)]
+    pub review_standard: ReviewStandardConfig,
     /// Optional project-specific AI review guidelines appended to global `custom_prompt`.
     #[serde(default)]
     pub ai_custom_prompt: String,
@@ -220,6 +358,10 @@ pub struct ProjectConfig {
     /// Optional local Unity / Unreal / Cocos project root directory for one-click sync.
     #[serde(default)]
     pub target_project_root: String,
+    /// Linked external local projects (e.g. UPM client code repos, engine hosts, design docs)
+    /// exposed as read-only reference context during AI Agent reviews.
+    #[serde(default)]
+    pub linked_projects: Vec<LinkedProjectConfig>,
     /// Ordered directory prefix mappings from NAS relative path to target engine directory.
     #[serde(default)]
     pub sync_mappings: Vec<SyncPathMapping>,
@@ -262,9 +404,11 @@ impl Default for ProjectConfig {
             ],
             large_ext_policy: LargeFilePolicy::MetadataOnly,
             lint_rules: LintRulesConfig::default(),
+            review_standard: ReviewStandardConfig::default(),
             ai_custom_prompt: String::new(),
             ai_shared_asset_globs: Vec::new(),
             target_project_root: String::new(),
+            linked_projects: Vec::new(),
             sync_mappings: Vec::new(),
             default_export_options: ExportProcessOptions {
                 trim_transparent: false,
@@ -354,10 +498,13 @@ impl Default for AgentApplyMode {
 pub struct AgentProfileConfig {
     pub executable_path: String,
     pub model: String,
+    /// Optional reasoning/thinking effort override (`""` = follow tool/model default;
+    /// e.g. `"none"`, `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, `"ultra"`).
+    pub reasoning_effort: String,
     pub extra_args: String,
 }
 
-pub const DEFAULT_BASE_REVIEW_PROMPT: &str = "你是专业游戏 UI 与美术资源审核专家。请审核下面这次从 NAS 美术目录拉取的资源变更，判断它是否适合放行给后续的 Unity 同步流程。\n\n判定准则：\n- approve + low：常规美术迭代/新增切图，无明显裁切破损、无严重意外尺寸变动或致命规范错误，可安全放行。\n- needs_review + medium/high：尺寸改变可能影响 UI 布局、视觉明显异常/模糊/错图、大文件/重要删除需人工二次确认。\n- ignore + low：明显临时文件、废弃备份或无需进入 UI 工程的参考图。";
+pub const DEFAULT_BASE_REVIEW_PROMPT: &str = "你是面向程序 UI 接入的资源验收助手。请审核下面这次从 NAS 美术目录拉取的资源变更，核心核对【所需切图有没有给齐、切图与效果图/标注图是否存在差异、命名拼写或语义绑定有无问题】。\n\n核心原则：美术效果图怎么设计，我们就怎么用——不评判美观与设计效果（如半透明/羽化/造型不对称）、不排斥文件名含 temporary 的正式交付切图、不审效果图固有内容/错字本身对错。\n\n判定准则：\n- approve + low：所需切图齐全、与效果图/标注图一致、无空图/错图，可安全放行给 Unity 同步流程。\n- needs_review + medium/high：存在漏切、切图与效果图/标注图明显不符/导错/导坏、或存在拼写笔误/命名冲突需人工确认。\n- ignore + low：仅作核验依据、无需进入 UI 工程的效果图/标注图/设计说明图。";
 
 fn default_base_review_prompt() -> String {
     DEFAULT_BASE_REVIEW_PROMPT.to_string()
@@ -457,6 +604,10 @@ pub struct AgentToolStatus {
 pub struct AgentModelOption {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_levels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_level: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -532,6 +683,191 @@ pub struct AgentReviewRecord {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewIssueSeverity {
+    P0,
+    P1,
+}
+
+impl Default for ReviewIssueSeverity {
+    fn default() -> Self {
+        Self::P1
+    }
+}
+
+impl ReviewIssueSeverity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::P0 => "p0",
+            Self::P1 => "p1",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "p0" | "blocker" | "critical" | "high" | "error" => Self::P0,
+            _ => Self::P1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewIssueCategory {
+    MissingSlice,
+    WrongSlice,
+    #[serde(rename = "edge_clipping_0px")]
+    EdgeClipping0px,
+    NamingTypo,
+    TransparentWaste,
+    NineSlice,
+    TextSpecConflict,
+    Other,
+}
+
+impl Default for ReviewIssueCategory {
+    fn default() -> Self {
+        Self::Other
+    }
+}
+
+impl ReviewIssueCategory {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::MissingSlice => "missing_slice",
+            Self::WrongSlice => "wrong_slice",
+            Self::EdgeClipping0px => "edge_clipping_0px",
+            Self::NamingTypo => "naming_typo",
+            Self::TransparentWaste => "transparent_waste",
+            Self::NineSlice => "nine_slice",
+            Self::TextSpecConflict => "text_spec_conflict",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn label_zh(&self) -> &'static str {
+        match self {
+            Self::MissingSlice => "没切图 / 漏切",
+            Self::WrongSlice => "切图不对 / 破损",
+            Self::EdgeClipping0px => "0px 贴边",
+            Self::NamingTypo => "命名拼写 / 冲突",
+            Self::TransparentWaste => "透明留白过大",
+            Self::NineSlice => "九宫格不友好",
+            Self::TextSpecConflict => "程序字与文字切图冲突",
+            Self::Other => "其他切图问题",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "missing_slice" | "missing" | "missing_asset" | "leak" => Self::MissingSlice,
+            "wrong_slice" | "broken_slice" | "wrong" | "placeholder" | "alpha_leak" | "broken" => {
+                Self::WrongSlice
+            }
+            "edge_clipping_0px" | "edge_0px" | "0px" | "edge_clip" => Self::EdgeClipping0px,
+            "naming_typo" | "typo" | "naming" | "naming_conflict" => Self::NamingTypo,
+            "transparent_waste" | "transparent_margin" | "padding_waste" => Self::TransparentWaste,
+            "nine_slice" | "9slice" | "9_slice" => Self::NineSlice,
+            "text_spec_conflict" | "font_spec_conflict" | "baked_text_conflict" => {
+                Self::TextSpecConflict
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NormalizedBBox {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub label: String,
+}
+
+impl Default for NormalizedBBox {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            label: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DirectoryReviewIssue {
+    pub id: String,
+    pub severity: ReviewIssueSeverity,
+    pub category: ReviewIssueCategory,
+    pub module_path: String,
+    pub target_path: String,
+    pub reference_path: String,
+    pub title: String,
+    pub detail: String,
+    pub fix_action: String,
+    /// "deterministic" | "ai" | "hybrid" | "manual"
+    pub source: String,
+    pub target_boxes: Vec<NormalizedBBox>,
+    pub reference_boxes: Vec<NormalizedBBox>,
+    /// "none" | "edge_0px" | "alpha_leak" | "transparent_waste"
+    pub pixel_overlay: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotated_slice_rel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotated_ref_rel: Option<String>,
+    #[serde(default = "default_true")]
+    pub included: bool,
+}
+
+impl Default for DirectoryReviewIssue {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            severity: ReviewIssueSeverity::P1,
+            category: ReviewIssueCategory::Other,
+            module_path: String::new(),
+            target_path: String::new(),
+            reference_path: String::new(),
+            title: String::new(),
+            detail: String::new(),
+            fix_action: String::new(),
+            source: "ai".to_string(),
+            target_boxes: Vec::new(),
+            reference_boxes: Vec::new(),
+            pixel_overlay: "none".to_string(),
+            annotated_slice_rel: None,
+            annotated_ref_rel: None,
+            included: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectoryExportBundleResult {
+    pub export_dir: String,
+    pub html_path: String,
+    pub markdown_path: String,
+    pub json_path: String,
+    pub p0_count: usize,
+    pub p1_count: usize,
+    pub annotated_slice_count: usize,
+    pub annotated_ref_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReexportDirectoryReviewRequest {
+    pub review_id: i64,
+    pub issues: Vec<DirectoryReviewIssue>,
+    #[serde(default)]
+    pub output_dir_override: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectoryAgentReviewRecord {
     pub id: i64,
@@ -555,10 +891,53 @@ pub struct DirectoryAgentReviewRecord {
     pub failed_count: usize,
     pub duration_ms: u64,
     pub created_at: i64,
+    #[serde(default)]
+    pub has_raw_output: bool,
+    #[serde(default)]
+    pub issues: Vec<DirectoryReviewIssue>,
+    #[serde(default)]
+    pub export_dir: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DirectoryReviewLog {
+    pub raw_output: String,
+    pub execution_log: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentStreamEvent {
+    pub ts_ms: i64,
+    /// "status" | "tool_start" | "tool_done" | "text_delta" | "stderr" | "usage" | "warning"
+    pub kind: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_total: Option<usize>,
 }
 
 fn default_true() -> bool {
     true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryReviewMode {
+    /// Automatically pick Workspace mode for tool-capable coding agents (Codex/Claude/Agy)
+    /// and module-anchored Chunked mode for non-tool CLIs (OMP/Pi).
+    #[default]
+    Auto,
+    /// Mount the real directory tree (plus matched parent reference sheets) as a read-only
+    /// workspace and let the coding agent autonomously browse & inspect in one unified session.
+    Workspace,
+    /// Split slices into module-anchored chunks, attaching every module's own + matched parent
+    /// reference images to each chunk.
+    Chunked,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -578,6 +957,26 @@ pub struct DirectoryReviewRequest {
     pub override_tool: Option<AgentToolKind>,
     #[serde(default)]
     pub override_model: Option<String>,
+    /// Execution mode: auto (default), workspace (single-session agent), or chunked.
+    #[serde(default)]
+    pub review_mode: DirectoryReviewMode,
+    /// Optional explicit list of reference/spec/annotation rel_paths (may include parent-dir refs).
+    /// When `None`, ArtVault auto-detects reference assets across the directory and its parent.
+    #[serde(default)]
+    pub reference_paths: Option<Vec<String>>,
+    /// When true (default), reference images act strictly as inspection anchors and are excluded
+    /// from the slice review queue (no slice-level quota or slice-level warnings on spec sheets).
+    #[serde(default = "default_true")]
+    pub exclude_references_from_items: bool,
+    /// Whether to include configured `linked_projects` (`ai_readonly == true`) as read-only context.
+    #[serde(default = "default_true")]
+    pub include_linked_projects: bool,
+    /// Optional explicit subset of linked project paths for this review run.
+    #[serde(default)]
+    pub linked_project_paths: Option<Vec<String>>,
+    /// Optional per-run override for the review standard (falls back to `project.config.review_standard`).
+    #[serde(default)]
+    pub review_standard: Option<ReviewStandardConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -954,6 +1353,12 @@ pub struct RevisionEntry {
     pub agent_review: Option<AgentReviewRecord>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ignored_by_rule: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

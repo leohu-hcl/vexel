@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { formatRevSeq } from "../api/tauri";
 import { useVaultStore } from "../store/useVaultStore";
+import { AgentLiveHeaderPill } from "./AgentLiveMonitor";
 import { AgentQuickSwitcher } from "./AgentQuickSwitcher";
 
 export const HeaderBar: React.FC = () => {
@@ -294,6 +295,7 @@ export const HeaderBar: React.FC = () => {
 
         <div className="h-5 w-px bg-border-subtle mx-0.5" />
 
+        <AgentLiveHeaderPill />
         <AgentQuickSwitcher />
 
         <button

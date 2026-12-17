@@ -6,6 +6,7 @@ import type {
   AgentBatchSummary,
   AgentReviewConfig,
   AgentReviewRecord,
+  AgentStreamEvent,
   AuditLogEntry,
   ChangeType,
   CliInfo,
@@ -16,6 +17,7 @@ import type {
   GlobalConfig,
   NasChangeNotice,
   Project,
+  ReexportDirectoryReviewRequest,
   ReviewStatus,
   Revision,
   RevisionEntry,
@@ -25,6 +27,7 @@ import type {
 export type ActiveTab = "dashboard" | "diff" | "browser" | "lint" | "governance" | "audit";
 export type ViewMode = "list" | "grid";
 export type SettingsTab = "general" | "agent" | "cli";
+export type ProjectModalTab = "basic" | "scan" | "filter" | "lint" | "ai" | "linked" | "sync" | "webhook";
 
 export interface ToastMessage {
   id: number;
@@ -72,6 +75,39 @@ function loadAutoAdvancePref(): boolean {
   return true;
 }
 
+export interface AgentLiveLogEntry {
+  id: number;
+  ts_ms: number;
+  kind: string;
+  text: string;
+  tool_name?: string | null;
+  total_tokens?: number | null;
+  chunk_index?: number | null;
+  chunk_total?: number | null;
+}
+
+export interface AgentLiveSession {
+  active: boolean;
+  cancelled: boolean;
+  mode: "single" | "batch" | "directory";
+  title: string;
+  tool: string;
+  model: string;
+  startedAt: number;
+  finishedAt: number | null;
+  current: number;
+  total: number;
+  chunkIndex: number;
+  chunkTotal: number;
+  currentLabel: string;
+  succeeded: number;
+  failed: number;
+  totalTokens: number;
+  warningText: string | null;
+  streamingText: string;
+  events: AgentLiveLogEntry[];
+}
+
 interface VaultState {
   loading: boolean;
   globalConfig: GlobalConfig | null;
@@ -112,6 +148,7 @@ interface VaultState {
   // Modals & Alerts
   scanModalOpen: boolean;
   projectModalMode: null | "create" | "edit";
+  projectModalInitialTab: ProjectModalTab;
   settingsModalOpen: boolean;
   settingsInitialTab: SettingsTab;
   reportModalOpen: boolean;
@@ -138,8 +175,14 @@ interface VaultState {
     failed: number;
   } | null;
   agentLastBatchSummary: AgentBatchSummary | null;
+  agentLiveSession: AgentLiveSession | null;
+  agentMonitorOpen: boolean;
   directoryReviews: Record<string, DirectoryAgentReviewRecord>;
-  directoryReviewModalTarget: { dirPath: string; includeSubdirs: boolean } | null;
+  directoryReviewModalTarget: {
+    dirPath: string;
+    includeSubdirs: boolean;
+    isReReview?: boolean;
+  } | null;
   directoryReportModalDir: string | null;
 
   // Actions
@@ -172,7 +215,10 @@ interface VaultState {
   setCheckedPaths: (paths: string[]) => void;
 
   setScanModalOpen: (open: boolean) => void;
-  setProjectModalMode: (mode: null | "create" | "edit") => void;
+  setProjectModalMode: (mode: null | "create" | "edit", initialTab?: ProjectModalTab) => void;
+  updateProjectIgnoreGlobs: (
+    updater: (current: string[]) => { next: string[]; changed: boolean; toastMessage?: string },
+  ) => Promise<boolean>;
   setSettingsModalOpen: (open: boolean, initialTab?: SettingsTab) => void;
   setReportModalOpen: (open: boolean) => void;
   openSyncModal: (req: SyncModalRequest) => void;
@@ -184,14 +230,20 @@ interface VaultState {
   runAgentReviewSingle: (item: DiffItem) => Promise<void>;
   runAgentReviewBatch: (items: DiffItem[]) => Promise<void>;
   runAgentReviewDirectory: (req: Omit<DirectoryReviewRequest, "project_id" | "revision_selector">) => Promise<void>;
-  openDirectoryReviewModal: (dirPath: string, includeSubdirs: boolean) => void;
+  reexportDirectoryReview: (
+    req: ReexportDirectoryReviewRequest,
+  ) => Promise<DirectoryAgentReviewRecord | null>;
+  openDirectoryReviewModal: (dirPath: string, includeSubdirs: boolean, isReReview?: boolean) => void;
   closeDirectoryReviewModal: () => void;
   openDirectoryReportModal: (dirPath: string) => void;
   closeDirectoryReportModal: () => void;
   updateAgentReviewConfig: (agentReview: AgentReviewConfig) => Promise<void>;
   cancelAgentBatch: () => Promise<void>;
   clearAgentFeedback: () => void;
+  setAgentMonitorOpen: (open: boolean) => void;
+  dismissAgentLiveSession: () => void;
   handleAgentBatchProgress: (ev: AgentBatchProgressEvent) => void;
+  handleAgentStreamEvent: (ev: AgentStreamEvent) => void;
   patchDiffItemAgentReview: (relPath: string, rec: AgentReviewRecord) => void;
 
   bootstrap: () => Promise<void>;
@@ -227,6 +279,7 @@ interface VaultState {
 }
 
 let toastSeq = 1;
+let streamLogSeq = 1;
 const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 let confirmResolver: ((accepted: boolean) => void) | null = null;
 
@@ -284,6 +337,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
 
   scanModalOpen: false,
   projectModalMode: null,
+  projectModalInitialTab: "basic",
   settingsModalOpen: false,
   settingsInitialTab: "general",
   reportModalOpen: false,
@@ -300,6 +354,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   agentSingleError: null,
   agentBatchState: null,
   agentLastBatchSummary: null,
+  agentLiveSession: null,
+  agentMonitorOpen: false,
   directoryReviews: {},
   directoryReviewModalTarget: null,
   directoryReportModalDir: null,
@@ -468,7 +524,43 @@ export const useVaultStore = create<VaultState>((set, get) => ({
 
   setCheckedPaths: (paths) => set({ checkedPaths: paths }),
   setScanModalOpen: (open) => set({ scanModalOpen: open }),
-  setProjectModalMode: (mode) => set({ projectModalMode: mode }),
+  setProjectModalMode: (mode, initialTab) =>
+    set((s) => ({
+      projectModalMode: mode,
+      projectModalInitialTab: initialTab ?? (mode ? "basic" : s.projectModalInitialTab),
+    })),
+  updateProjectIgnoreGlobs: async (updater) => {
+    const { projects, activeProjectId } = get();
+    const project = projects.find((p) => p.id === activeProjectId);
+    if (!project) return false;
+    const current = project.config.ignore_globs ?? [];
+    const { next, changed, toastMessage } = updater(current);
+    if (!changed) {
+      if (toastMessage) get().showToast("info", toastMessage);
+      return false;
+    }
+    const nextConfig = {
+      ...project.config,
+      ignore_globs: next,
+    };
+    try {
+      const updated = await api.updateProject(
+        project.id,
+        project.name,
+        project.source_path,
+        nextConfig,
+      );
+      set((s) => ({
+        projects: s.projects.map((p) => (p.id === updated.id ? updated : p)),
+      }));
+      await get().refreshActiveProject();
+      if (toastMessage) get().showToast("success", toastMessage);
+      return true;
+    } catch (e) {
+      get().showToast("error", `更新忽略规则失败: ${String(e)}`);
+      return false;
+    }
+  },
   setSettingsModalOpen: (open, initialTab) =>
     set((s) => ({
       settingsModalOpen: open,
@@ -502,11 +594,47 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   },
 
   clearAgentFeedback: () => set({ agentLastBatchSummary: null, agentSingleError: null }),
+  setAgentMonitorOpen: (open) => set({ agentMonitorOpen: open }),
+  dismissAgentLiveSession: () =>
+    set((s) => (s.agentLiveSession?.active ? { agentMonitorOpen: false } : { agentLiveSession: null, agentMonitorOpen: false })),
 
   runAgentReviewSingle: async (item) => {
-    const { activeProjectId, fromSelector, toSelector } = get();
+    const { activeProjectId, fromSelector, toSelector, globalConfig } = get();
     if (!activeProjectId) return;
-    set({ agentReviewingPath: item.rel_path, agentSingleError: null });
+    const activeTool = globalConfig?.agent_review?.active_tool ?? "agy";
+    const activeModel = globalConfig?.agent_review?.profiles?.[activeTool]?.model || "default";
+    set({
+      agentReviewingPath: item.rel_path,
+      agentSingleError: null,
+      agentLiveSession: {
+        active: true,
+        cancelled: false,
+        mode: "single",
+        title: `单文件审核：${item.rel_path.split("/").pop() || item.rel_path}`,
+        tool: activeTool,
+        model: activeModel,
+        startedAt: Date.now(),
+        finishedAt: null,
+        current: 0,
+        total: 1,
+        chunkIndex: 1,
+        chunkTotal: 1,
+        currentLabel: item.rel_path,
+        succeeded: 0,
+        failed: 0,
+        totalTokens: 0,
+        warningText: null,
+        streamingText: "",
+        events: [
+          {
+            id: streamLogSeq++,
+            ts_ms: Date.now(),
+            kind: "status",
+            text: `开始单文件 AI 审核：${item.rel_path}`,
+          },
+        ],
+      },
+    });
     try {
       const fromArg = fromSelector === "empty" ? null : fromSelector;
       const rec = await api.runAgentReviewItem(activeProjectId, fromArg, toSelector, item.rel_path);
@@ -518,6 +646,18 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           : rec.verdict === "ignore"
             ? "建议忽略"
             : "需人工复核";
+      set((s) => ({
+        agentLiveSession: s.agentLiveSession
+          ? {
+              ...s.agentLiveSession,
+              active: false,
+              finishedAt: Date.now(),
+              current: 1,
+              succeeded: 1,
+              currentLabel: `完成：${verdictZh}`,
+            }
+          : null,
+      }));
       get().showToast(
         "success",
         `AI 审核完成 (${rec.tool}/${rec.model})：${verdictZh}${
@@ -526,18 +666,34 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       );
     } catch (e) {
       const errStr = String(e);
-      set({ agentSingleError: { relPath: item.rel_path, error: errStr } });
-      get().showToast("error", `Agent 审核失败: ${errStr}`);
+      const wasCancelled = errStr.includes("已取消");
+      set((s) => ({
+        agentSingleError: wasCancelled ? null : { relPath: item.rel_path, error: errStr },
+        agentLiveSession: s.agentLiveSession
+          ? {
+              ...s.agentLiveSession,
+              active: false,
+              cancelled: wasCancelled,
+              finishedAt: Date.now(),
+              failed: wasCancelled ? 0 : 1,
+              currentLabel: wasCancelled ? "已中止" : `失败：${errStr}`,
+            }
+          : null,
+      }));
+      get().showToast(wasCancelled ? "info" : "error", wasCancelled ? "已中止 AI 审核" : `Agent 审核失败: ${errStr}`);
     } finally {
       set({ agentReviewingPath: null });
     }
   },
 
   runAgentReviewBatch: async (items) => {
-    const { activeProjectId, fromSelector, toSelector } = get();
+    const { activeProjectId, fromSelector, toSelector, globalConfig } = get();
     if (!activeProjectId || items.length === 0) return;
+    const activeTool = globalConfig?.agent_review?.active_tool ?? "agy";
+    const activeModel = globalConfig?.agent_review?.profiles?.[activeTool]?.model || "default";
     set({
       agentLastBatchSummary: null,
+      agentMonitorOpen: true,
       agentBatchState: {
         current: 0,
         total: items.length,
@@ -546,6 +702,34 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         relPath: items[0].rel_path,
         succeeded: 0,
         failed: 0,
+      },
+      agentLiveSession: {
+        active: true,
+        cancelled: false,
+        mode: "batch",
+        title: `批量审核（${items.length} 项变更）`,
+        tool: activeTool,
+        model: activeModel,
+        startedAt: Date.now(),
+        finishedAt: null,
+        current: 0,
+        total: items.length,
+        chunkIndex: 1,
+        chunkTotal: 1,
+        currentLabel: `准备送审 ${items.length} 项变更...`,
+        succeeded: 0,
+        failed: 0,
+        totalTokens: 0,
+        warningText: null,
+        streamingText: "",
+        events: [
+          {
+            id: streamLogSeq++,
+            ts_ms: Date.now(),
+            kind: "status",
+            text: `开始批量 AI 审核，共 ${items.length} 项（${activeTool} / ${activeModel}）`,
+          },
+        ],
       },
       checkedPaths: [],
     });
@@ -557,17 +741,34 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         toSelector,
         items.map((i) => i.rel_path),
       );
-      set({ agentLastBatchSummary: summary });
+      set((s) => ({
+        agentLastBatchSummary: summary,
+        agentLiveSession: s.agentLiveSession
+          ? {
+              ...s.agentLiveSession,
+              active: false,
+              cancelled: summary.cancelled,
+              finishedAt: Date.now(),
+              current: summary.completed,
+              total: summary.total,
+              succeeded: summary.succeeded,
+              failed: summary.failed,
+              currentLabel: summary.cancelled
+                ? `已中止（完成 ${summary.succeeded}/${summary.total}）`
+                : `全部完成（成功 ${summary.succeeded}/${summary.total}${summary.failed > 0 ? `，失败 ${summary.failed}` : ""}）`,
+            }
+          : null,
+      }));
       await get().refreshActiveProject();
       get().showToast(
-        summary.failed > 0 ? "error" : "success",
+        summary.failed > 0 ? "error" : summary.cancelled ? "info" : "success",
         `批量 AI 审核${summary.cancelled ? "已中止" : "完成"}：成功 ${summary.succeeded}/${summary.total}${
           summary.failed > 0 ? `，失败 ${summary.failed}` : ""
         }`,
       );
     } catch (e) {
       const errStr = String(e);
-      set({
+      set((s) => ({
         agentLastBatchSummary: {
           total: items.length,
           completed: 0,
@@ -577,15 +778,24 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           batch_summaries: [],
           errors: [errStr],
         },
-      });
+        agentLiveSession: s.agentLiveSession
+          ? {
+              ...s.agentLiveSession,
+              active: false,
+              finishedAt: Date.now(),
+              failed: items.length,
+              currentLabel: `执行失败：${errStr}`,
+            }
+          : null,
+      }));
       get().showToast("error", `批量 Agent 审核失败: ${errStr}`);
     } finally {
       set({ agentBatchState: null });
     }
   },
 
-  openDirectoryReviewModal: (dirPath, includeSubdirs) =>
-    set({ directoryReviewModalTarget: { dirPath, includeSubdirs } }),
+  openDirectoryReviewModal: (dirPath, includeSubdirs, isReReview = false) =>
+    set({ directoryReviewModalTarget: { dirPath, includeSubdirs, isReReview } }),
   closeDirectoryReviewModal: () => set({ directoryReviewModalTarget: null }),
   openDirectoryReportModal: (dirPath) => set({ directoryReportModalDir: dirPath }),
   closeDirectoryReportModal: () => set({ directoryReportModalDir: null }),
@@ -605,18 +815,51 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   },
 
   runAgentReviewDirectory: async (req) => {
-    const { activeProjectId, browserRevSelector } = get();
+    const { activeProjectId, browserRevSelector, globalConfig } = get();
     if (!activeProjectId) return;
+    const activeTool = req.override_tool ?? globalConfig?.agent_review?.active_tool ?? "agy";
+    const activeModel =
+      req.override_model || globalConfig?.agent_review?.profiles?.[activeTool]?.model || "default";
+    const dirLabel = req.dir_path || "(根目录)";
     set({
       directoryReviewModalTarget: null,
+      agentMonitorOpen: true,
       agentBatchState: {
         current: 0,
         total: 1,
         chunkIndex: 1,
         chunkTotal: 1,
-        relPath: `准备审核目录 ${req.dir_path || "/"}...`,
+        relPath: `准备审核目录 ${dirLabel}...`,
         succeeded: 0,
         failed: 0,
+      },
+      agentLiveSession: {
+        active: true,
+        cancelled: false,
+        mode: "directory",
+        title: `目录审核：${dirLabel}`,
+        tool: activeTool,
+        model: activeModel,
+        startedAt: Date.now(),
+        finishedAt: null,
+        current: 0,
+        total: 1,
+        chunkIndex: 1,
+        chunkTotal: 1,
+        currentLabel: `正在准备目录 ${dirLabel} 的资源与参考图...`,
+        succeeded: 0,
+        failed: 0,
+        totalTokens: 0,
+        warningText: null,
+        streamingText: "",
+        events: [
+          {
+            id: streamLogSeq++,
+            ts_ms: Date.now(),
+            kind: "status",
+            text: `开始目录 AI 审核：${dirLabel}（${activeTool} / ${activeModel}）`,
+          },
+        ],
       },
     });
     try {
@@ -631,6 +874,25 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           directoryReviews: { ...s.directoryReviews, [saved.dir_path]: saved },
         }));
       }
+      set((s) => ({
+        agentLiveSession: s.agentLiveSession
+          ? {
+              ...s.agentLiveSession,
+              active: false,
+              cancelled: res.cancelled,
+              finishedAt: Date.now(),
+              current: res.reviewed,
+              total: Math.max(res.reviewed, s.agentLiveSession.total),
+              succeeded: res.succeeded,
+              failed: res.failed,
+              currentLabel: res.cancelled
+                ? `已中止（完成 ${res.succeeded}/${res.reviewed}）`
+                : res.reviewed === 0 && res.skipped > 0
+                  ? `目录内 ${res.skipped} 项均已审核，无需重审`
+                  : `审核完成：成功 ${res.succeeded}/${res.reviewed}${res.failed > 0 ? `，失败 ${res.failed}` : ""}`,
+            }
+          : null,
+      }));
       await get().refreshActiveProject();
       if (res.reviewed === 0 && res.skipped > 0) {
         get().showToast(
@@ -639,26 +901,76 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         );
       } else if (res.record) {
         get().showToast(
-          res.failed > 0 ? "info" : "success",
+          res.failed > 0 ? "info" : res.cancelled ? "info" : "success",
           `目录 [${res.dir_path || "/"}] AI 审核${res.cancelled ? "已中止" : "完成"}：成功 ${res.succeeded}/${res.reviewed}${
             res.skipped > 0 ? `，跳过已审 ${res.skipped}` : ""
           }`,
         );
         set({ directoryReportModalDir: res.record.dir_path });
+      } else if (res.cancelled) {
+        get().showToast("info", `目录 [${res.dir_path || "/"}] AI 审核已中止`);
       } else if (res.errors.length > 0) {
         get().showToast("error", `目录审核失败：${res.errors[0]}`);
       }
     } catch (e) {
-      get().showToast("error", `目录 AI 审核失败: ${String(e)}`);
+      const errStr = String(e);
+      set((s) => ({
+        agentLiveSession: s.agentLiveSession
+          ? {
+              ...s.agentLiveSession,
+              active: false,
+              finishedAt: Date.now(),
+              currentLabel: `执行失败：${errStr}`,
+            }
+          : null,
+      }));
+      get().showToast("error", `目录 AI 审核失败: ${errStr}`);
     } finally {
       set({ agentBatchState: null });
+    }
+  },
+
+  reexportDirectoryReview: async (req) => {
+    try {
+      const updated = await api.reexportDirectoryReview(req);
+      set((s) => ({
+        directoryReviews: { ...s.directoryReviews, [updated.dir_path]: updated },
+      }));
+      const active = (updated.issues ?? []).filter((i) => i.included);
+      const p0 = active.filter((i) => i.severity === "p0").length;
+      const p1 = active.filter((i) => i.severity === "p1").length;
+      get().showToast(
+        "success",
+        `已重新导出审核目录（P0 ${p0} / P1 ${p1}）：${updated.export_dir || ""}`,
+      );
+      return updated;
+    } catch (e) {
+      get().showToast("error", `重新导出审核目录失败: ${String(e)}`);
+      return null;
     }
   },
 
   cancelAgentBatch: async () => {
     try {
       await api.cancelAgentBatchReview();
-      get().showToast("info", "正在中止剩余批量审核任务...");
+      set((s) => ({
+        agentLiveSession: s.agentLiveSession
+          ? {
+              ...s.agentLiveSession,
+              currentLabel: "正在中止当前 AI 进程...",
+              events: [
+                ...s.agentLiveSession.events.slice(-299),
+                {
+                  id: streamLogSeq++,
+                  ts_ms: Date.now(),
+                  kind: "status",
+                  text: "已发出中止指令，正在结束当前 Agent 进程...",
+                },
+              ],
+            }
+          : null,
+      }));
+      get().showToast("info", "正在中止当前 AI 审核进程...");
     } catch {
       // ignore
     }
@@ -668,21 +980,84 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     set((s) => {
       const prev = s.agentBatchState;
       const isResultTick = ev.record !== null || ev.error !== null;
+      const nextChunkIdx = ev.chunk_index || prev?.chunkIndex || 1;
+      const nextChunkTot = ev.chunk_total || prev?.chunkTotal || 1;
+      const nextSucceeded = (prev?.succeeded ?? 0) + (isResultTick && ev.ok ? 1 : 0);
+      const nextFailed = (prev?.failed ?? 0) + (isResultTick && !ev.ok ? 1 : 0);
+      const live = s.agentLiveSession;
+      const chunkChanged = live && live.chunkIndex !== nextChunkIdx && !isResultTick;
       return {
         agentBatchState: {
           current: ev.current,
           total: ev.total,
-          chunkIndex: ev.chunk_index || prev?.chunkIndex || 1,
-          chunkTotal: ev.chunk_total || prev?.chunkTotal || 1,
+          chunkIndex: nextChunkIdx,
+          chunkTotal: nextChunkTot,
           relPath: ev.rel_path,
-          succeeded: (prev?.succeeded ?? 0) + (isResultTick && ev.ok ? 1 : 0),
-          failed: (prev?.failed ?? 0) + (isResultTick && !ev.ok ? 1 : 0),
+          succeeded: nextSucceeded,
+          failed: nextFailed,
         },
+        agentLiveSession: live
+          ? {
+              ...live,
+              current: ev.current,
+              total: ev.total,
+              chunkIndex: nextChunkIdx,
+              chunkTotal: nextChunkTot,
+              succeeded: nextSucceeded,
+              failed: nextFailed,
+              currentLabel: isResultTick ? `已写入结果：${ev.rel_path}` : ev.rel_path,
+              streamingText: chunkChanged ? "" : live.streamingText,
+            }
+          : null,
       };
     });
     if (ev.record) {
       get().patchDiffItemAgentReview(ev.rel_path, ev.record);
     }
+  },
+
+  handleAgentStreamEvent: (ev) => {
+    set((s) => {
+      const live = s.agentLiveSession;
+      if (!live) return s;
+      if (ev.kind === "text_delta") {
+        // Cap in-memory live text buffer to last 120KB so DOM stays snappy even on giant runs
+        const combined = live.streamingText + ev.text;
+        const capped = combined.length > 120_000 ? combined.slice(-120_000) : combined;
+        return {
+          agentLiveSession: {
+            ...live,
+            streamingText: capped,
+            currentLabel: "模型正在流式输出...",
+          },
+        };
+      }
+      const nextEvents = [
+        ...live.events.slice(-299),
+        {
+          id: streamLogSeq++,
+          ts_ms: ev.ts_ms || Date.now(),
+          kind: ev.kind,
+          text: ev.text,
+          tool_name: ev.tool_name,
+          total_tokens: ev.total_tokens,
+          chunk_index: ev.chunk_index,
+          chunk_total: ev.chunk_total,
+        },
+      ];
+      return {
+        agentLiveSession: {
+          ...live,
+          events: nextEvents,
+          totalTokens: ev.total_tokens ?? live.totalTokens,
+          warningText: ev.kind === "warning" ? ev.text : live.warningText,
+          currentLabel:
+            ev.kind === "tool_start" || ev.kind === "tool_done" || ev.kind === "status"
+              ? ev.text
+              : live.currentLabel,
+        },
+      };
+    });
   },
 
   setNasNotice: (notice) =>

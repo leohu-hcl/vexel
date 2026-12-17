@@ -10,6 +10,8 @@ pub mod lint;
 pub mod models;
 pub mod psd_handler;
 pub mod report;
+pub mod review_export;
+pub mod review_precheck;
 pub mod scanner;
 pub mod storage;
 pub mod webhook;
@@ -22,7 +24,7 @@ use crate::diff::{
     compute_pixel_diff, compute_raw_diff, content_fingerprint_for_pair, enrich_diff_items,
 };
 use crate::error::{Result, VaultError};
-use crate::lint::CompiledLintRules;
+use crate::lint::{CompiledLintRules, PathIgnoreMatcher};
 use crate::models::{
     AgentReviewConfig, AgentReviewRecord, AgentRiskLevel, AgentToolKind, AgentVerdict,
     AssetAnnotation, AuditLogEntry, CreateAnnotationRequest, DiffResult, ExportProcessOptions,
@@ -180,16 +182,32 @@ impl VaultEngine {
             }
         }
 
-        // Fast O(R * delta) path: aggregate review progress & dimension_changed from cached deltas only
+        // Fast O(R * delta) path: aggregate review progress & change stats from cached deltas,
+        // dynamically excluding paths matched by current project ignore rules.
         let review_map = self.db.get_review_states_map(&project.id)?;
         let deltas_map = self.db.get_project_revision_deltas(&project.id)?;
         let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
+        let ignore_matcher = PathIgnoreMatcher::new(&project.config.ignore_globs);
 
         for rev in &mut revs {
             if let Some(deltas) = deltas_map.get(&rev.id) {
                 let mut progress = ReviewProgress::default();
                 let mut dim_changed = 0usize;
-                for (rel_path, fp, raw_dim_chg) in deltas {
+                let mut added = 0usize;
+                let mut modified = 0usize;
+                let mut deleted = 0usize;
+                let mut renamed = 0usize;
+                for (rel_path, change_type, fp, raw_dim_chg) in deltas {
+                    if ignore_matcher.is_ignored(rel_path) {
+                        continue;
+                    }
+                    match change_type.as_str() {
+                        "added" => added += 1,
+                        "modified" => modified += 1,
+                        "deleted" => deleted += 1,
+                        "renamed" => renamed += 1,
+                        _ => {}
+                    }
                     progress.total += 1;
                     let status = review_map
                         .get(&(rel_path.clone(), fp.clone()))
@@ -210,6 +228,10 @@ impl VaultEngine {
                     }
                 }
                 rev.review_progress = progress;
+                rev.stats.added = added;
+                rev.stats.modified = modified;
+                rev.stats.deleted = deleted;
+                rev.stats.renamed = renamed;
                 rev.stats.dimension_changed = dim_changed;
             }
         }
@@ -354,9 +376,27 @@ impl VaultEngine {
         project_id: &str,
         revision_selector: &str,
     ) -> Result<Vec<RevisionEntry>> {
+        self.get_revision_entries_with_options(project_id, revision_selector, false)
+    }
+
+    pub fn get_revision_entries_with_options(
+        &self,
+        project_id: &str,
+        revision_selector: &str,
+        include_ignored: bool,
+    ) -> Result<Vec<RevisionEntry>> {
         let project = self.db.get_project(project_id)?;
         let rev = self.db.resolve_revision(&project.id, revision_selector)?;
         let mut entries = self.db.get_revision_entries(&rev.id)?;
+        let ignore_matcher = PathIgnoreMatcher::new(&project.config.ignore_globs);
+        if include_ignored {
+            for e in &mut entries {
+                e.ignored_by_rule = ignore_matcher.is_ignored(&e.rel_path);
+            }
+        } else if !ignore_matcher.is_empty() {
+            entries.retain(|e| !ignore_matcher.is_ignored(&e.rel_path));
+        }
+
         let review_map = self.db.get_review_states_map(&project.id)?;
         let last_synced_notes = self.db.get_last_synced_notes_map(&project.id)?;
         let agent_reviews = self.db.get_latest_agent_reviews_map(&project.id)?;
@@ -365,31 +405,36 @@ impl VaultEngine {
         let compiled_lint = CompiledLintRules::new(&project.config.lint_rules);
         let path_set_lower: std::collections::HashSet<String> = entries
             .iter()
+            .filter(|e| !e.ignored_by_rule)
             .map(|e| e.rel_path.to_lowercase())
             .collect();
         for e in &mut entries {
-            e.lint_warnings = compiled_lint.evaluate(
-                &e.rel_path,
-                e.size,
-                e.asset_kind,
-                &e.meta,
-            );
-            // Cross-entry Spine `.atlas` texture dependency check
-            if !compiled_lint.is_skipped(&e.rel_path) {
-                if let Some(spine) = &e.meta.spine {
-                    let parent = e.rel_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-                    for page in &spine.atlas_pages {
-                        let expected = if parent.is_empty() {
-                            page.to_lowercase()
-                        } else {
-                            format!("{}/{}", parent, page).to_lowercase()
-                        };
-                        if !path_set_lower.contains(&expected) {
-                            e.lint_warnings.push(crate::models::LintWarning {
-                                code: "SPINE_MISSING_TEXTURE".into(),
-                                severity: crate::models::LintSeverity::Warning,
-                                message: format!("Spine 图集引用了缺失贴图: {}", page),
-                            });
+            if e.ignored_by_rule {
+                e.lint_warnings = Vec::new();
+            } else {
+                e.lint_warnings = compiled_lint.evaluate(
+                    &e.rel_path,
+                    e.size,
+                    e.asset_kind,
+                    &e.meta,
+                );
+                // Cross-entry Spine `.atlas` texture dependency check
+                if !compiled_lint.is_skipped(&e.rel_path) {
+                    if let Some(spine) = &e.meta.spine {
+                        let parent = e.rel_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                        for page in &spine.atlas_pages {
+                            let expected = if parent.is_empty() {
+                                page.to_lowercase()
+                            } else {
+                                format!("{}/{}", parent, page).to_lowercase()
+                            };
+                            if !path_set_lower.contains(&expected) {
+                                e.lint_warnings.push(crate::models::LintWarning {
+                                    code: "SPINE_MISSING_TEXTURE".into(),
+                                    severity: crate::models::LintSeverity::Warning,
+                                    message: format!("Spine 图集引用了缺失贴图: {}", page),
+                                });
+                            }
                         }
                     }
                 }
@@ -428,8 +473,12 @@ impl VaultEngine {
         status_filter: Option<ReviewStatus>,
     ) -> Result<DiffResult> {
         let project = self.db.get_project(project_id)?;
+        let ignore_matcher = PathIgnoreMatcher::new(&project.config.ignore_globs);
         let to_rev = self.db.resolve_revision(&project.id, to_selector)?;
-        let to_entries = self.db.get_revision_entries(&to_rev.id)?;
+        let mut to_entries = self.db.get_revision_entries(&to_rev.id)?;
+        if !ignore_matcher.is_empty() {
+            to_entries.retain(|e| !ignore_matcher.is_ignored(&e.rel_path));
+        }
 
         let from_rev = match from_selector {
             None => None,
@@ -448,10 +497,13 @@ impl VaultEngine {
             Some(s) => Some(self.db.resolve_revision(&project.id, s)?),
         };
 
-        let from_entries = match &from_rev {
+        let mut from_entries = match &from_rev {
             Some(fr) => self.db.get_revision_entries(&fr.id)?,
             None => Vec::new(),
         };
+        if !ignore_matcher.is_empty() {
+            from_entries.retain(|e| !ignore_matcher.is_ignored(&e.rel_path));
+        }
 
         let pairs = compute_raw_diff(&from_entries, &to_entries);
         let review_map = self.db.get_review_states_map(&project.id)?;
@@ -626,6 +678,10 @@ impl VaultEngine {
         skipped_count: usize,
         failed_count: usize,
         duration_ms: u64,
+        raw_output: &str,
+        execution_log: &str,
+        issues: &[crate::models::DirectoryReviewIssue],
+        export_dir: &str,
     ) -> Result<crate::models::DirectoryAgentReviewRecord> {
         let project = self.db.get_project(project_id)?;
         self.db.insert_directory_agent_review(
@@ -648,7 +704,36 @@ impl VaultEngine {
             skipped_count,
             failed_count,
             duration_ms,
+            raw_output,
+            execution_log,
+            issues,
+            export_dir,
         )
+    }
+
+    pub fn get_directory_agent_review(
+        &self,
+        review_id: i64,
+    ) -> Result<crate::models::DirectoryAgentReviewRecord> {
+        self.db.get_directory_agent_review(review_id)
+    }
+
+    pub fn update_directory_agent_review_export(
+        &self,
+        review_id: i64,
+        issues: &[crate::models::DirectoryReviewIssue],
+        export_dir: &str,
+        art_feedback: &str,
+    ) -> Result<crate::models::DirectoryAgentReviewRecord> {
+        self.db
+            .update_directory_agent_review_export(review_id, issues, export_dir, art_feedback)
+    }
+
+    pub fn get_directory_agent_review_log(
+        &self,
+        review_id: i64,
+    ) -> Result<crate::models::DirectoryReviewLog> {
+        self.db.get_directory_agent_review_log(review_id)
     }
 
     pub fn list_latest_directory_agent_reviews(
@@ -680,6 +765,32 @@ impl VaultEngine {
         override_tool: Option<AgentToolKind>,
         override_model: Option<&str>,
     ) -> Result<AgentReviewRecord> {
+        self.run_agent_review_single_with_stream(
+            project_id,
+            from_selector,
+            to_selector,
+            rel_path,
+            cfg,
+            override_tool,
+            override_model,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_agent_review_single_with_stream(
+        &self,
+        project_id: &str,
+        from_selector: Option<&str>,
+        to_selector: &str,
+        rel_path: &str,
+        cfg: &AgentReviewConfig,
+        override_tool: Option<AgentToolKind>,
+        override_model: Option<&str>,
+        cancel: Option<&AtomicBool>,
+        on_stream: Option<crate::agent_review::AgentStreamCallback<'_>>,
+    ) -> Result<AgentReviewRecord> {
         let project = self.db.get_project(project_id)?;
         let effective_cfg = cfg.merged_with_project(&project.config);
         let diff = self.diff(project_id, from_selector, to_selector, None)?;
@@ -688,7 +799,7 @@ impl VaultEngine {
             .iter()
             .find(|i| i.rel_path == rel_path)
             .ok_or_else(|| VaultError::NotFound(format!("未在差异列表中找到文件: {}", rel_path)))?;
-        crate::agent_review::run_agent_review_for_item(
+        crate::agent_review::run_agent_review_for_item_with_stream(
             self,
             &diff.project_id,
             &diff.project_name,
@@ -696,6 +807,8 @@ impl VaultEngine {
             &effective_cfg,
             override_tool,
             override_model,
+            cancel,
+            on_stream,
         )
     }
 
@@ -1012,6 +1125,11 @@ impl VaultEngine {
             large_file_extensions: c.large_file_extensions,
             large_ext_policy: c.large_ext_policy,
             lint_rules: c.lint_rules,
+            review_standard: {
+                let mut rs = c.review_standard;
+                rs.report_output_dir.clear();
+                rs
+            },
             ai_custom_prompt: c.ai_custom_prompt,
             ai_shared_asset_globs: c.ai_shared_asset_globs,
             sync_mappings: c.sync_mappings,
@@ -1034,6 +1152,9 @@ impl VaultEngine {
         cfg.large_file_extensions = bundle.large_file_extensions.clone();
         cfg.large_ext_policy = bundle.large_ext_policy;
         cfg.lint_rules = bundle.lint_rules.clone();
+        let prev_output_dir = cfg.review_standard.report_output_dir.clone();
+        cfg.review_standard = bundle.review_standard.clone();
+        cfg.review_standard.report_output_dir = prev_output_dir;
         cfg.ai_custom_prompt = bundle.ai_custom_prompt.clone();
         cfg.ai_shared_asset_globs = bundle.ai_shared_asset_globs.clone();
         cfg.sync_mappings = bundle.sync_mappings.clone();
@@ -1064,6 +1185,29 @@ impl VaultEngine {
                 ReviewProgress::default()
             };
 
+            let (latest_total_files, latest_total_bytes, latest_lint_warnings) =
+                if let Some(lat) = latest {
+                    match self.get_revision_entries(&p.id, &lat.id) {
+                        Ok(entries) => {
+                            let bytes = entries
+                                .iter()
+                                .fold(0u64, |acc, e| acc.saturating_add(e.size));
+                            let warns = entries
+                                .iter()
+                                .filter(|e| !e.lint_warnings.is_empty())
+                                .count();
+                            (entries.len(), bytes, warns)
+                        }
+                        Err(_) => (
+                            lat.stats.total_files,
+                            lat.stats.total_bytes,
+                            lat.stats.lint_warnings,
+                        ),
+                    }
+                } else {
+                    (0, 0, 0)
+                };
+
             out.push(ProjectOverviewItem {
                 project_id: p.id,
                 project_name: p.name,
@@ -1073,9 +1217,9 @@ impl VaultEngine {
                 baseline_seq: p.baseline_seq,
                 latest_seq: p.latest_seq,
                 latest_created_at: latest.map(|r| r.created_at),
-                latest_total_files: latest.map(|r| r.stats.total_files).unwrap_or(0),
-                latest_total_bytes: latest.map(|r| r.stats.total_bytes).unwrap_or(0),
-                latest_lint_warnings: latest.map(|r| r.stats.lint_warnings).unwrap_or(0),
+                latest_total_files,
+                latest_total_bytes,
+                latest_lint_warnings,
                 review_progress,
                 webhook_enabled: p.config.webhook.enabled && !p.config.webhook.url.trim().is_empty(),
                 has_sync_target: !p.config.target_project_root.trim().is_empty(),
@@ -2378,5 +2522,112 @@ mod tests {
             skel.meta.spine.as_ref().unwrap().spine_version.as_deref(),
             Some("3.8.99")
         );
+    }
+
+    #[test]
+    fn directory_ignore_rules_take_effect_immediately_and_prevent_spurious_deletes() {
+        let vault_dir = tempdir().unwrap();
+        let nas_dir = tempdir().unwrap();
+
+        let dir_active = nas_dir.path().join("UI").join("和风");
+        let dir_deprecated = nas_dir.path().join("UI").join("废弃").join("段位升降");
+        let dir_style = nas_dir.path().join("风格测试素材");
+        std::fs::create_dir_all(&dir_active).unwrap();
+        std::fs::create_dir_all(&dir_deprecated).unwrap();
+        std::fs::create_dir_all(&dir_style).unwrap();
+
+        // Active clean 64x64 image (no lint warning)
+        let ok_img = image::RgbaImage::from_pixel(64, 64, image::Rgba([60, 180, 90, 255]));
+        ok_img.save(dir_active.join("btn_ok.png")).unwrap();
+
+        // Deprecated & style-test images with odd dimensions (trigger lint warnings before ignore)
+        let odd_img = image::RgbaImage::from_pixel(63, 63, image::Rgba([200, 80, 40, 255]));
+        odd_img.save(dir_deprecated.join("old_rank.png")).unwrap();
+        odd_img.save(dir_style.join("style_probe.png")).unwrap();
+
+        let mut engine = VaultEngine::open(vault_dir.path()).unwrap();
+        let mut cfg = ProjectConfig::default();
+        cfg.stability_window_secs = 0;
+        let proj = engine
+            .create_project("目录忽略集成测试", &nas_dir.path().to_string_lossy(), Some(cfg))
+            .unwrap();
+
+        // Initial ingest captures all 3 files
+        engine
+            .ingest(&proj.id, "manual", "r1", &[], true, false)
+            .unwrap();
+        assert_eq!(engine.get_revision_entries(&proj.id, "r1").unwrap().len(), 3);
+
+        // User ignores UI/废弃/** and 风格测试素材/**
+        let mut next_cfg = proj.config.clone();
+        next_cfg.ignore_globs.push("UI/废弃/**".to_string());
+        next_cfg.ignore_globs.push("风格测试素材/**".to_string());
+        engine
+            .update_project(&proj.id, &proj.name, &proj.source_path, next_cfg.clone())
+            .unwrap();
+
+        // 1. Existing r1 entries immediately exclude ignored dirs without rescanning
+        let active_entries = engine.get_revision_entries(&proj.id, "r1").unwrap();
+        assert_eq!(active_entries.len(), 1);
+        assert_eq!(active_entries[0].rel_path, "UI/和风/btn_ok.png");
+        assert!(!active_entries[0].ignored_by_rule);
+
+        // 2. Temporary preview (`include_ignored = true`) returns all 3 with ignored_by_rule flagged & lint cleared
+        let all_entries = engine
+            .get_revision_entries_with_options(&proj.id, "r1", true)
+            .unwrap();
+        assert_eq!(all_entries.len(), 3);
+        let ignored_items: Vec<_> = all_entries.iter().filter(|e| e.ignored_by_rule).collect();
+        assert_eq!(ignored_items.len(), 2);
+        assert!(ignored_items.iter().all(|e| e.lint_warnings.is_empty()));
+
+        // 3. Diff, revision list, workspace overview, and governance immediately exclude ignored dirs
+        let diff_r1 = engine.diff(&proj.id, None, "r1", None).unwrap();
+        assert_eq!(diff_r1.items.len(), 1);
+        assert_eq!(diff_r1.stats.review_progress.total, 1);
+
+        let revs = engine.list_revisions(&proj.id).unwrap();
+        assert_eq!(revs[0].review_progress.total, 1);
+        assert_eq!(revs[0].stats.added, 1);
+
+        let overview = engine.get_workspace_overview().unwrap();
+        assert_eq!(overview[0].latest_total_files, 1);
+        assert_eq!(overview[0].latest_lint_warnings, 0);
+
+        let gov = engine.get_governance_report(&proj.id, "r1", 6).unwrap();
+        assert_eq!(gov.total_files, 1);
+        assert_eq!(gov.revision_trend[0].total_files, 1);
+
+        // 4. Subsequent NAS changes inside ignored dir produce ZERO diff & ZERO fake deletes
+        odd_img.save(dir_deprecated.join("more_junk.png")).unwrap();
+        let preview_clean = engine.scan_preview(&proj.id, true).unwrap();
+        assert_eq!(preview_clean.added, 0);
+        assert_eq!(preview_clean.deleted, 0);
+        assert_eq!(preview_clean.modified, 0);
+        assert!(preview_clean.items.is_empty());
+        assert!(preview_clean.skipped_ignored >= 2);
+
+        // Adding a real active file ingests ONLY the active file (no spurious deletions)
+        ok_img.save(dir_active.join("btn_new.png")).unwrap();
+        let rev2 = engine
+            .ingest(&proj.id, "manual", "r2", &[], true, false)
+            .unwrap()
+            .expect("should create r2");
+        assert_eq!(rev2.stats.added, 1);
+        assert_eq!(rev2.stats.deleted, 0);
+        assert_eq!(engine.get_revision_entries(&proj.id, "r2").unwrap().len(), 2);
+
+        // 5. Restoring UI/废弃/** brings r1's archived entry back immediately and next scan picks up new files
+        next_cfg.ignore_globs.retain(|g| g != "UI/废弃/**");
+        engine
+            .update_project(&proj.id, &proj.name, &proj.source_path, next_cfg)
+            .unwrap();
+        let r1_restored = engine.get_revision_entries(&proj.id, "r1").unwrap();
+        assert_eq!(r1_restored.len(), 2);
+        assert!(r1_restored.iter().any(|e| e.rel_path == "UI/废弃/段位升降/old_rank.png"));
+
+        let preview_after_restore = engine.scan_preview(&proj.id, true).unwrap();
+        assert_eq!(preview_after_restore.added, 2);
+        assert_eq!(preview_after_restore.deleted, 0);
     }
 }

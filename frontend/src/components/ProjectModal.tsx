@@ -4,10 +4,12 @@ import {
   Bot,
   CheckCircle2,
   Download,
+  ExternalLink,
   Filter,
   FolderSearch,
   FolderSync,
   HardDrive,
+  Link2,
   Loader2,
   Plus,
   RefreshCw,
@@ -25,17 +27,20 @@ import {
   pickOpenProfilePath,
   pickSaveProfilePath,
 } from "../api/tauri";
-import { useVaultStore } from "../store/useVaultStore";
+import { useVaultStore, type ProjectModalTab } from "../store/useVaultStore";
 import type {
   DetectMode,
   ExportProcessOptions,
   LargeFilePolicy,
+  LinkedProjectConfig,
   ProjectConfig,
+  ReviewStandardConfig,
   ScanTriggerMode,
   SourceCheckResult,
   SyncPathMapping,
   WebhookConfig,
 } from "../types";
+import { DEFAULT_REVIEW_STANDARD, mergeReviewStandard } from "./directoryReviewUtils";
 
 const DEFAULT_CONFIG: ProjectConfig = {
   scan_trigger_mode: "manual",
@@ -74,6 +79,7 @@ const DEFAULT_CONFIG: ProjectConfig = {
   ai_custom_prompt: "",
   ai_shared_asset_globs: [],
   target_project_root: "",
+  linked_projects: [],
   sync_mappings: [],
   default_export_options: {
     trim_transparent: false,
@@ -96,6 +102,7 @@ export const ProjectModal: React.FC = () => {
     activeProjectId,
     globalConfig,
     projectModalMode,
+    projectModalInitialTab,
     setProjectModalMode,
     bootstrap,
     selectProject,
@@ -109,9 +116,7 @@ export const ProjectModal: React.FC = () => {
       ? projects.find((p) => p.id === activeProjectId) ?? null
       : null;
 
-  const [tab, setTab] = useState<
-    "basic" | "scan" | "filter" | "lint" | "ai" | "sync" | "webhook"
-  >("basic");
+  const [tab, setTab] = useState<ProjectModalTab>("basic");
   const [name, setName] = useState("");
   const [sourcePath, setSourcePath] = useState("");
   const [cfg, setCfg] = useState<ProjectConfig>(DEFAULT_CONFIG);
@@ -122,7 +127,11 @@ export const ProjectModal: React.FC = () => {
   const [exemptText, setExemptText] = useState("");
   const [aiCustomPrompt, setAiCustomPrompt] = useState("");
   const [aiSharedGlobsText, setAiSharedGlobsText] = useState("");
+  const [reviewStandard, setReviewStandard] = useState<ReviewStandardConfig>(
+    DEFAULT_REVIEW_STANDARD,
+  );
   const [targetProjectRoot, setTargetProjectRoot] = useState("");
+  const [linkedProjects, setLinkedProjects] = useState<LinkedProjectConfig[]>([]);
   const [syncMappings, setSyncMappings] = useState<SyncPathMapping[]>([]);
   const [defaultExportOpts, setDefaultExportOpts] = useState<ExportProcessOptions>(
     DEFAULT_CONFIG.default_export_options!,
@@ -143,7 +152,7 @@ export const ProjectModal: React.FC = () => {
 
   useEffect(() => {
     if (!projectModalMode) return;
-    setTab("basic");
+    setTab(projectModalInitialTab || "basic");
     setCheckRes(null);
     if (projectModalMode === "edit" && editingProject) {
       setName(editingProject.name);
@@ -156,7 +165,9 @@ export const ProjectModal: React.FC = () => {
       setExemptText((editingProject.config.lint_rules.align_exempt_globs ?? []).join("\n"));
       setAiCustomPrompt(editingProject.config.ai_custom_prompt ?? "");
       setAiSharedGlobsText((editingProject.config.ai_shared_asset_globs ?? []).join("\n"));
+      setReviewStandard(mergeReviewStandard(editingProject.config.review_standard));
       setTargetProjectRoot(editingProject.config.target_project_root ?? "");
+      setLinkedProjects(editingProject.config.linked_projects ?? []);
       setSyncMappings(editingProject.config.sync_mappings ?? []);
       setDefaultExportOpts({
         ...DEFAULT_CONFIG.default_export_options!,
@@ -178,7 +189,9 @@ export const ProjectModal: React.FC = () => {
       setExemptText((baseCfg.lint_rules.align_exempt_globs ?? []).join("\n"));
       setAiCustomPrompt(baseCfg.ai_custom_prompt ?? "");
       setAiSharedGlobsText((baseCfg.ai_shared_asset_globs ?? []).join("\n"));
+      setReviewStandard(mergeReviewStandard(baseCfg.review_standard));
       setTargetProjectRoot(baseCfg.target_project_root ?? "");
+      setLinkedProjects(baseCfg.linked_projects ?? []);
       setSyncMappings(baseCfg.sync_mappings ?? []);
       setDefaultExportOpts({
         ...DEFAULT_CONFIG.default_export_options!,
@@ -189,7 +202,7 @@ export const ProjectModal: React.FC = () => {
         ...(baseCfg.webhook ?? {}),
       });
     }
-  }, [projectModalMode, editingProject, globalConfig]);
+  }, [projectModalMode, projectModalInitialTab, editingProject, globalConfig]);
 
   useEffect(() => {
     if (!projectModalMode) return;
@@ -259,7 +272,34 @@ export const ProjectModal: React.FC = () => {
         .split(/\r?\n/)
         .map((s) => s.trim())
         .filter(Boolean),
+      review_standard: {
+        ...reviewStandard,
+        transparent_waste_threshold_pct: Math.max(
+          15,
+          Math.min(95, Number(reviewStandard.transparent_waste_threshold_pct) || 45),
+        ),
+        parallel_submodule_workers: Math.max(
+          1,
+          Math.min(4, Math.round(Number(reviewStandard.parallel_submodule_workers) || 2)),
+        ),
+        report_output_dir: reviewStandard.report_output_dir.trim(),
+        custom_ignore_notes: reviewStandard.custom_ignore_notes.trim(),
+      },
       target_project_root: targetProjectRoot.trim(),
+      linked_projects: linkedProjects
+        .map((lp) => {
+          const cleanPath = lp.path.trim();
+          const fallbackName =
+            cleanPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || cleanPath;
+          return {
+            name: lp.name.trim() || fallbackName,
+            path: cleanPath,
+            role: lp.role || "client_code",
+            note: lp.note.trim(),
+            ai_readonly: lp.ai_readonly !== false,
+          };
+        })
+        .filter((lp) => lp.path !== ""),
       sync_mappings: syncMappings
         .map((m) => ({
           source_prefix: m.source_prefix.trim(),
@@ -342,6 +382,7 @@ export const ProjectModal: React.FC = () => {
                 ["filter", "过滤与防爆盘", Filter],
                 ["lint", "切图规范体检", ShieldCheck],
                 ["ai", "AI 审核规范", Bot],
+                ["linked", "关联项目", Link2],
                 ["sync", "引擎交付映射", FolderSync],
                 ["webhook", "群通知 Webhook", Bell],
               ] as const
@@ -364,6 +405,11 @@ export const ProjectModal: React.FC = () => {
                     }`}
                   />
                   <span className="truncate flex-1">{label}</span>
+                  {id === "linked" && linkedProjects.filter((lp) => lp.path.trim()).length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-indigo-300 font-mono text-[10px]">
+                      {linkedProjects.filter((lp) => lp.path.trim()).length}
+                    </span>
+                  )}
                   {id === "sync" && syncMappings.length > 0 && (
                     <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-300 font-mono text-[10px]">
                       {syncMappings.length}
@@ -599,14 +645,18 @@ export const ProjectModal: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-text-secondary font-medium mb-1">
-                    忽略规则黑名单（每行一条 glob）
+                    忽略规则黑名单（每行一条 glob，支持目录忽略且与「目录导航」双向同步）
                   </label>
                   <textarea
-                    rows={5}
+                    rows={6}
                     value={ignoreText}
                     onChange={(e) => setIgnoreText(e.target.value)}
+                    placeholder={"例如：\nUI/废弃/**\n风格测试素材/**\n**/废弃/**\n**/*.tmp"}
                     className="w-full bg-bg-base border border-border-subtle rounded-lg p-2.5 font-mono text-[11px]"
                   />
+                  <p className="mt-1 text-[10.5px] text-text-muted leading-relaxed">
+                    保存后立即在已有快照的目录树、体检、Diff 与治理统计中生效，且后续 NAS 扫描整目录跳过（不产生虚假删除，可随时恢复）。
+                  </p>
                 </div>
                 <div>
                   <label className="block text-text-secondary font-medium mb-1">
@@ -809,7 +859,237 @@ export const ProjectModal: React.FC = () => {
           {tab === "ai" && (
             <div className="space-y-4">
               <div className="p-3 rounded-xl bg-indigo-500/8 border border-indigo-500/25 text-[11px] text-text-secondary leading-relaxed">
-                多项目并行时，可在此配置<strong>当前项目专属</strong>的 AI 审核规范与公共资源路径白名单，避免不同项目（如二次元竖屏 vs 写实横屏）相互串规则。留空则完全沿用「全局设置 → Agent 审核」配置。
+                为当前项目制定明确的<strong>切图验收标准（P0 阻断 / P1 建议 / 明确不关心）</strong>、并发审核策略与标准化输出目录。AI 审核与确定性像素预检将严格遵守此标准，只给美术输出高信噪比整改项。
+              </div>
+
+              {/* P0 & P1 Acceptance Checklist */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl bg-rose-500/6 border border-rose-500/25 space-y-2">
+                  <div className="font-semibold text-rose-300 text-[11.5px]">
+                    P0 阻断项（必须修改 / 补图）
+                  </div>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={reviewStandard.check_missing_slices}
+                      onChange={(e) =>
+                        setReviewStandard((prev) => ({
+                          ...prev,
+                          check_missing_slices: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 accent-rose-500 cursor-pointer"
+                    />
+                    <span className="text-text-primary leading-snug">
+                      <strong>没切图 / 漏切 / 基准差异</strong>（当前目录、General 公共目录与宿主工程均缺失，含效果图与标注图资源差异）
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={reviewStandard.check_wrong_or_broken_slices}
+                      onChange={(e) =>
+                        setReviewStandard((prev) => ({
+                          ...prev,
+                          check_wrong_or_broken_slices: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 accent-rose-500 cursor-pointer"
+                    />
+                    <span className="text-text-primary leading-snug">
+                      <strong>切图不符 / 导错 / 破损</strong>（切图与基准图不符、空图、主体裁断；不审半透明效果、temporary 命名与效果图固有内容）
+                    </span>
+                  </label>
+                </div>
+
+                <div className="p-3 rounded-xl bg-amber-500/6 border border-amber-500/25 space-y-2">
+                  <div className="font-semibold text-amber-300 text-[11.5px]">
+                    P1 建议优化项（非阻断）
+                  </div>
+                  {(
+                    [
+                      ["check_naming_typos", "命名拼写笔误 / 宿主冲突 / 语义反置"],
+                      [
+                        "check_font_spec_baked_text_conflict",
+                        "程序字与文字切图差异（标注图同时给出两者时核对）",
+                      ],
+                      ["check_edge_clipping_0px", "0px 贴边（默认关闭，按需开启）"],
+                      ["check_nine_slice_friendly", "九宫格不友好（默认关闭，不质疑刻意不对称造型）"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="flex items-start gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(reviewStandard[key])}
+                        onChange={(e) =>
+                          setReviewStandard((prev) => ({
+                            ...prev,
+                            [key]: e.target.checked,
+                          }))
+                        }
+                        className="mt-0.5 accent-amber-500 cursor-pointer"
+                      />
+                      <span className="text-text-primary leading-snug">{label}</span>
+                    </label>
+                  ))}
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={reviewStandard.check_excessive_transparency}
+                        onChange={(e) =>
+                          setReviewStandard((prev) => ({
+                            ...prev,
+                            check_excessive_transparency: e.target.checked,
+                          }))
+                        }
+                        className="accent-amber-500 cursor-pointer"
+                      />
+                      <span className="text-text-primary">透明留白过大阈值（默认关闭）</span>
+                    </label>
+                    <div className="inline-flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={15}
+                        max={95}
+                        disabled={!reviewStandard.check_excessive_transparency}
+                        value={reviewStandard.transparent_waste_threshold_pct}
+                        onChange={(e) =>
+                          setReviewStandard((prev) => ({
+                            ...prev,
+                            transparent_waste_threshold_pct: Number(e.target.value) || 45,
+                          }))
+                        }
+                        className="w-16 bg-bg-surface border border-border-subtle rounded-md px-2 py-0.5 font-mono text-right disabled:opacity-40"
+                      />
+                      <span className="text-text-muted">%</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Explicit Ignore / Noise Suppression List */}
+              <div className="p-3 rounded-xl bg-bg-base/70 border border-border-subtle space-y-2">
+                <div className="font-semibold text-text-secondary text-[11.5px]">
+                  明确不关心清单（已内置静默：美术半透明效果、temporary 临时命名、效果图固有错字/审美与造型不对称）
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      ["ignore_ui_logic_and_button_states", "忽略界面交互逻辑 / 按钮显隐与亮暗态"],
+                      ["ignore_reference_sheet_defects", "忽略效果图/标注图本身导出瑕疵（如 A3 忘关标注层）"],
+                      ["ignore_i18n_baked_text", "默认忽略单纯多语言烤字（仅核对程序字+切图矛盾）"],
+                      ["ignore_design_spec_copy_diffs", "忽略策划案文案 / 字段 / 数值口径差异"],
+                      ["ignore_code_solvable_effects", "忽略纯色分割线 / 置灰变暗 / 缩放等程序可解决效果"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="flex items-start gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(reviewStandard[key])}
+                        onChange={(e) =>
+                          setReviewStandard((prev) => ({
+                            ...prev,
+                            [key]: e.target.checked,
+                          }))
+                        }
+                        className="mt-0.5 accent-emerald-500 cursor-pointer"
+                      />
+                      <span className="text-text-secondary leading-snug">{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Concurrency & Standardized Report Export */}
+              <div className="p-3 rounded-xl bg-bg-base/70 border border-border-subtle space-y-2.5">
+                <div className="font-semibold text-text-secondary text-[11.5px]">
+                  并发审核与标准化审核目录导出
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={reviewStandard.auto_export_bundle}
+                      onChange={(e) =>
+                        setReviewStandard((prev) => ({
+                          ...prev,
+                          auto_export_bundle: e.target.checked,
+                        }))
+                      }
+                      className="accent-indigo-500 cursor-pointer"
+                    />
+                    <span className="text-text-primary">
+                      审核完成后自动导出目录（report.html / md / json + 标注切图）
+                    </span>
+                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-text-secondary">多子模块并发工作区数</span>
+                    <select
+                      value={reviewStandard.parallel_submodule_workers}
+                      onChange={(e) =>
+                        setReviewStandard((prev) => ({
+                          ...prev,
+                          parallel_submodule_workers: Number(e.target.value) || 2,
+                        }))
+                      }
+                      className="bg-bg-surface border border-border-subtle rounded-md px-2.5 py-1 text-text-primary cursor-pointer"
+                    >
+                      <option value={1}>1 路串行（低负载）</option>
+                      <option value={2}>2 路并发（推荐）</option>
+                      <option value={3}>3 路并发</option>
+                      <option value={4}>4 路并发（最快）</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-text-muted mb-1">
+                    审核输出根目录（留空默认存入本地仓库的 <code className="font-mono">review_reports/</code>）
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      value={reviewStandard.report_output_dir}
+                      onChange={(e) =>
+                        setReviewStandard((prev) => ({
+                          ...prev,
+                          report_output_dir: e.target.value,
+                        }))
+                      }
+                      placeholder="留空使用 <仓库根目录>/review_reports/<项目>/<目录_时间戳>/"
+                      className="flex-1 bg-bg-surface border border-border-subtle rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-text-primary focus:outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const d = await pickDirectory("选择审核报告默认输出根目录");
+                        if (d) {
+                          setReviewStandard((prev) => ({ ...prev, report_output_dir: d }));
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary inline-flex items-center gap-1 cursor-pointer shrink-0 text-[11px]"
+                    >
+                      <FolderSearch className="w-3 h-3" />
+                      浏览
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-text-muted mb-1">
+                    本项目补充豁免说明（选填，追加到验收标准末尾）
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={reviewStandard.custom_ignore_notes}
+                    onChange={(e) =>
+                      setReviewStandard((prev) => ({
+                        ...prev,
+                        custom_ignore_notes: e.target.value,
+                      }))
+                    }
+                    placeholder="例如：立绘与角色半身像允许 0px 贴底边；活动横幅标题允许直接烤字..."
+                    className="w-full bg-bg-surface border border-border-subtle rounded-lg p-2 text-[11px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
               </div>
 
               <div>
@@ -817,11 +1097,11 @@ export const ProjectModal: React.FC = () => {
                   项目专属 AI 审核追加规范（将自动追加在全局自定义规范之后）
                 </label>
                 <textarea
-                  rows={6}
+                  rows={4}
                   value={aiCustomPrompt}
                   onChange={(e) => setAiCustomPrompt(e.target.value)}
                   placeholder={
-                    "例如：\n- 本项目为 1080×1920 竖屏二次元卡牌 UI，按钮切图需重点关注九宫格边框对称性与描边防截断\n- UI/Activity/ 下带 _temp 后缀的图标必须判为 needs_review 并提醒美术出正式稿"
+                    "例如：\n- 本项目为 1080×1920 竖屏二次元卡牌 UI，按钮切图需重点关注描边防截断\n- UI/Activity/ 下带 _temp 后缀的图标必须判为 P0 并提醒美术出正式稿"
                   }
                   className="w-full bg-bg-base border border-border-subtle rounded-lg p-2.5 text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:border-indigo-500"
                 />
@@ -832,13 +1112,244 @@ export const ProjectModal: React.FC = () => {
                   项目专属公共/共享资源目录白名单（每行一条 glob；留空则继承全局默认配置）
                 </label>
                 <textarea
-                  rows={4}
+                  rows={3}
                   value={aiSharedGlobsText}
                   onChange={(e) => setAiSharedGlobsText(e.target.value)}
                   placeholder={"留空使用全局配置，填写则覆盖。例如：\n**/Common/**\n**/UI_Shared/**\nArt/Public/**"}
                   className="w-full bg-bg-base border border-border-subtle rounded-lg p-2.5 font-mono text-[11px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-indigo-500"
                 />
               </div>
+            </div>
+          )}
+
+          {tab === "linked" && (
+            <div className="space-y-4">
+              <div className="p-3 rounded-xl bg-indigo-500/8 border border-indigo-500/25 text-[11px] text-text-secondary leading-relaxed">
+                将相关的<strong>客户端代码工程（如 UPM 包）</strong>、<strong>引擎宿主工程</strong>或<strong>设计/开发规范仓库</strong>关联到当前美术项目。启用「对 AI 审核只读可见」后，AI Agent 在审核切图或整目录时可按需只读查阅关联工程中的 UI 代码、资源引用路径与 <code className="font-mono">Documentation~/</code>、<code className="font-mono">AGENTS.md</code> 规范，严禁修改任何文件。
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-text-secondary font-medium">
+                  已关联的外部参考工程（{linkedProjects.length}）
+                </span>
+                <div className="flex items-center gap-2">
+                  {targetProjectRoot.trim() &&
+                    !linkedProjects.some(
+                      (lp) =>
+                        lp.path.trim().replace(/\//g, "\\").toLowerCase() ===
+                        targetProjectRoot.trim().replace(/\//g, "\\").toLowerCase(),
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const root = targetProjectRoot.trim();
+                          const base = root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || root;
+                          setLinkedProjects((prev) => [
+                            ...prev,
+                            {
+                              name: base,
+                              path: root,
+                              role: "engine_host",
+                              note: "Unity 宿主工程：核对已有同步资产、Prefab 引用与 .meta 九宫格配置",
+                              ai_readonly: true,
+                            },
+                          ]);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-emerald-300 text-[11px] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        导入当前引擎工程
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const picked = await pickDirectory("选择要关联的本地工程目录");
+                      if (!picked) return;
+                      const base = picked.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || picked;
+                      setLinkedProjects((prev) => [
+                        ...prev,
+                        {
+                          name: base,
+                          path: picked,
+                          role: "client_code",
+                          note: "UI 客户端代码、资源引用路径与开发规范参考",
+                          ai_readonly: true,
+                        },
+                      ]);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-200 text-[11px] font-medium cursor-pointer"
+                  >
+                    <FolderSearch className="w-3 h-3" />
+                    浏览添加关联工程
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLinkedProjects((prev) => [
+                        ...prev,
+                        {
+                          name: "",
+                          path: "",
+                          role: "client_code",
+                          note: "",
+                          ai_readonly: true,
+                        },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary text-[11px] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    手动填一行
+                  </button>
+                </div>
+              </div>
+
+              {linkedProjects.length === 0 ? (
+                <div className="p-6 rounded-xl border border-dashed border-border-subtle text-center text-text-muted space-y-1.5">
+                  <Link2 className="w-6 h-6 mx-auto opacity-50" />
+                  <div className="text-xs text-text-secondary">尚未关联外部参考工程</div>
+                  <div className="text-[11px]">
+                    点击上方「浏览添加关联工程」选择本地代码仓库（如 <code className="font-mono">D:\_work\projects\Daifugo-Client</code>）即可关联。
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {linkedProjects.map((lp, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3 rounded-xl bg-bg-base/75 border border-border-subtle space-y-2.5"
+                    >
+                      <div className="grid grid-cols-12 gap-2 items-center">
+                        <div className="col-span-5">
+                          <label className="block text-[10px] text-text-muted mb-0.5">工程名称</label>
+                          <input
+                            value={lp.name}
+                            onChange={(e) =>
+                              setLinkedProjects((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx ? { ...it, name: e.target.value } : it,
+                                ),
+                              )
+                            }
+                            placeholder="例如：Daifugo-Client"
+                            className="w-full bg-bg-surface border border-border-subtle rounded-md px-2.5 py-1.5 text-xs text-text-primary focus:outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                        <div className="col-span-4">
+                          <label className="block text-[10px] text-text-muted mb-0.5">工程角色</label>
+                          <select
+                            value={lp.role || "client_code"}
+                            onChange={(e) =>
+                              setLinkedProjects((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx ? { ...it, role: e.target.value } : it,
+                                ),
+                              )
+                            }
+                            className="w-full bg-bg-surface border border-border-subtle rounded-md px-2 py-1.5 text-xs text-text-primary focus:outline-none focus:border-indigo-500 cursor-pointer"
+                          >
+                            <option value="client_code">客户端代码工程</option>
+                            <option value="engine_host">引擎宿主工程</option>
+                            <option value="docs">规范与文档库</option>
+                            <option value="other">其他参考工程</option>
+                          </select>
+                        </div>
+                        <div className="col-span-3 flex items-end justify-end gap-1 pt-3.5">
+                          {lp.path.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => api.revealInExplorer(lp.path.trim(), false)}
+                              title="在资源管理器中打开该目录"
+                              className="p-1.5 rounded-md bg-bg-surface hover:bg-bg-hover border border-border-subtle text-text-secondary hover:text-text-primary cursor-pointer"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLinkedProjects((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            title="移除关联"
+                            className="p-1.5 rounded-md bg-bg-surface hover:bg-rose-500/20 border border-border-subtle text-text-muted hover:text-rose-300 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] text-text-muted mb-0.5">本地目录路径</label>
+                        <div className="flex gap-2">
+                          <input
+                            value={lp.path}
+                            onChange={(e) =>
+                              setLinkedProjects((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx ? { ...it, path: e.target.value } : it,
+                                ),
+                              )
+                            }
+                            placeholder="例如：D:\_work\projects\Daifugo-Client"
+                            className="flex-1 bg-bg-surface border border-border-subtle rounded-md px-2.5 py-1.5 font-mono text-[11px] text-text-primary focus:outline-none focus:border-indigo-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const picked = await pickDirectory("选择关联工程根目录");
+                              if (!picked) return;
+                              const base =
+                                picked.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || picked;
+                              setLinkedProjects((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx
+                                    ? { ...it, path: picked, name: it.name.trim() || base }
+                                    : it,
+                                ),
+                              );
+                            }}
+                            className="px-2.5 py-1.5 rounded-md bg-bg-elevated hover:bg-bg-hover border border-border-subtle text-text-secondary inline-flex items-center gap-1 cursor-pointer shrink-0 text-[11px]"
+                          >
+                            <FolderSearch className="w-3 h-3" />
+                            浏览
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3">
+                        <input
+                          value={lp.note}
+                          onChange={(e) =>
+                            setLinkedProjects((prev) =>
+                              prev.map((it, i) =>
+                                i === idx ? { ...it, note: e.target.value } : it,
+                              ),
+                            )
+                          }
+                          placeholder="用途说明（选填）：例如 UI 代码、资源命名与开发规范参考..."
+                          className="flex-1 bg-bg-surface border border-border-subtle rounded-md px-2.5 py-1 text-[11px] text-text-secondary placeholder:text-text-muted focus:outline-none focus:border-indigo-500"
+                        />
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-text-secondary cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={lp.ai_readonly !== false}
+                            onChange={(e) =>
+                              setLinkedProjects((prev) =>
+                                prev.map((it, i) =>
+                                  i === idx ? { ...it, ai_readonly: e.target.checked } : it,
+                                ),
+                              )
+                            }
+                            className="w-3.5 h-3.5 accent-indigo-500 cursor-pointer"
+                          />
+                          <span>AI 审核只读可见</span>
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

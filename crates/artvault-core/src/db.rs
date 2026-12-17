@@ -240,6 +240,53 @@ impl Database {
                 [],
             )?;
         }
+
+        // Backwards-compatible additive column migrations for directory review raw output, stream log, structured issues & export dir
+        let mut has_dir_raw_col = false;
+        let mut has_dir_log_col = false;
+        let mut has_dir_issues_col = false;
+        let mut has_dir_export_col = false;
+        {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA table_info(directory_agent_reviews)")?;
+            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            for c in cols.flatten() {
+                if c == "raw_output" {
+                    has_dir_raw_col = true;
+                } else if c == "execution_log" {
+                    has_dir_log_col = true;
+                } else if c == "issues_json" {
+                    has_dir_issues_col = true;
+                } else if c == "export_dir" {
+                    has_dir_export_col = true;
+                }
+            }
+        }
+        if !has_dir_raw_col {
+            self.conn.execute(
+                "ALTER TABLE directory_agent_reviews ADD COLUMN raw_output TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !has_dir_log_col {
+            self.conn.execute(
+                "ALTER TABLE directory_agent_reviews ADD COLUMN execution_log TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !has_dir_issues_col {
+            self.conn.execute(
+                "ALTER TABLE directory_agent_reviews ADD COLUMN issues_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !has_dir_export_col {
+            self.conn.execute(
+                "ALTER TABLE directory_agent_reviews ADD COLUMN export_dir TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -543,6 +590,7 @@ impl Database {
                 last_consumer_note: None,
                 agent_review: None,
                 tags: Vec::new(),
+                ignored_by_rule: false,
             })
         })?;
         let mut out = Vec::new();
@@ -1179,19 +1227,25 @@ impl Database {
         skipped_count: usize,
         failed_count: usize,
         duration_ms: u64,
+        raw_output: &str,
+        execution_log: &str,
+        issues: &[crate::models::DirectoryReviewIssue],
+        export_dir: &str,
     ) -> Result<DirectoryAgentReviewRecord> {
         let now = Utc::now().timestamp_millis();
         let missing_json = serde_json::to_string(missing_assets)?;
         let consistency_json = serde_json::to_string(consistency_issues)?;
         let rec_json = serde_json::to_string(recommendations)?;
+        let issues_json = serde_json::to_string(issues)?;
         self.conn.execute(
             "INSERT INTO directory_agent_reviews (
                 project_id, revision_id, dir_path, include_subdirs, tool, model,
                 overall_verdict, overall_risk, summary,
                 missing_assets_json, consistency_issues_json, recommendations_json,
                 art_feedback, extra_instruction,
-                item_count, reviewed_count, skipped_count, failed_count, duration_ms, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                item_count, reviewed_count, skipped_count, failed_count, duration_ms, created_at,
+                raw_output, execution_log, issues_json, export_dir
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 project_id,
                 revision_id,
@@ -1212,7 +1266,11 @@ impl Database {
                 skipped_count as i64,
                 failed_count as i64,
                 duration_ms as i64,
-                now
+                now,
+                raw_output,
+                execution_log,
+                issues_json,
+                export_dir
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -1238,7 +1296,47 @@ impl Database {
             failed_count,
             duration_ms,
             created_at: now,
+            has_raw_output: !raw_output.trim().is_empty() || !execution_log.trim().is_empty(),
+            issues: issues.to_vec(),
+            export_dir: export_dir.to_string(),
         })
+    }
+
+    pub fn update_directory_agent_review_export(
+        &self,
+        review_id: i64,
+        issues: &[crate::models::DirectoryReviewIssue],
+        export_dir: &str,
+        art_feedback: &str,
+    ) -> Result<DirectoryAgentReviewRecord> {
+        let issues_json = serde_json::to_string(issues)?;
+        self.conn.execute(
+            "UPDATE directory_agent_reviews
+             SET issues_json = ?1, export_dir = ?2, art_feedback = ?3
+             WHERE id = ?4",
+            params![issues_json, export_dir, art_feedback, review_id],
+        )?;
+        self.get_directory_agent_review(review_id)
+    }
+
+    pub fn get_directory_agent_review(&self, review_id: i64) -> Result<DirectoryAgentReviewRecord> {
+        self.conn
+            .query_row(
+                "SELECT id, project_id, revision_id, dir_path, include_subdirs, tool,
+                        overall_verdict, overall_risk, summary,
+                        missing_assets_json, consistency_issues_json, recommendations_json,
+                        art_feedback, extra_instruction,
+                        item_count, reviewed_count, skipped_count, failed_count, duration_ms,
+                        model, created_at,
+                        CASE WHEN length(raw_output) > 0 OR length(execution_log) > 0 OR reviewed_count > 0 THEN 1 ELSE 0 END,
+                        issues_json, export_dir
+                 FROM directory_agent_reviews
+                 WHERE id = ?1",
+                params![review_id],
+                Self::map_directory_review_row,
+            )
+            .optional()?
+            .ok_or_else(|| VaultError::NotFound(format!("未找到目录 AI 审核记录: {}", review_id)))
     }
 
     fn map_directory_review_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DirectoryAgentReviewRecord> {
@@ -1247,6 +1345,9 @@ impl Database {
         let missing_str: String = row.get(9)?;
         let consistency_str: String = row.get(10)?;
         let rec_str: String = row.get(11)?;
+        let has_log: i64 = row.get(21).unwrap_or(0);
+        let issues_str: String = row.get(22).unwrap_or_else(|_| "[]".to_string());
+        let export_dir: String = row.get(23).unwrap_or_default();
         Ok(DirectoryAgentReviewRecord {
             id: row.get(0)?,
             project_id: row.get(1)?,
@@ -1269,6 +1370,9 @@ impl Database {
             failed_count: row.get::<_, i64>(17)? as usize,
             duration_ms: row.get::<_, i64>(18)? as u64,
             created_at: row.get(20)?,
+            has_raw_output: has_log != 0,
+            issues: serde_json::from_str(&issues_str).unwrap_or_default(),
+            export_dir,
         })
     }
 
@@ -1283,7 +1387,9 @@ impl Database {
                     missing_assets_json, consistency_issues_json, recommendations_json,
                     art_feedback, extra_instruction,
                     item_count, reviewed_count, skipped_count, failed_count, duration_ms,
-                    model, created_at
+                    model, created_at,
+                    CASE WHEN length(raw_output) > 0 OR length(execution_log) > 0 OR reviewed_count > 0 THEN 1 ELSE 0 END,
+                    issues_json, export_dir
              FROM directory_agent_reviews
              WHERE project_id = ?1
              ORDER BY id ASC",
@@ -1312,7 +1418,9 @@ impl Database {
                     missing_assets_json, consistency_issues_json, recommendations_json,
                     art_feedback, extra_instruction,
                     item_count, reviewed_count, skipped_count, failed_count, duration_ms,
-                    model, created_at
+                    model, created_at,
+                    CASE WHEN length(raw_output) > 0 OR length(execution_log) > 0 OR reviewed_count > 0 THEN 1 ELSE 0 END,
+                    issues_json, export_dir
              FROM directory_agent_reviews
              WHERE project_id = ?1 AND dir_path = ?2
              ORDER BY id DESC
@@ -1327,6 +1435,76 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Lazy-load full `raw_output` and `execution_log` for a directory review record.
+    /// For legacy records created before `raw_output` was added to `directory_agent_reviews`,
+    /// seamlessly falls back to the matching `agent_reviews.raw_output` persisted during the same run.
+    pub fn get_directory_agent_review_log(
+        &self,
+        review_id: i64,
+    ) -> Result<crate::models::DirectoryReviewLog> {
+        let (project_id, dir_path, tool, model, created_at, mut raw_output, execution_log): (
+            String,
+            String,
+            String,
+            String,
+            i64,
+            String,
+            String,
+        ) = self
+            .conn
+            .query_row(
+                "SELECT project_id, dir_path, tool, model, created_at, raw_output, execution_log
+                 FROM directory_agent_reviews
+                 WHERE id = ?1",
+                params![review_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| VaultError::NotFound(format!("未找到目录 AI 审核记录: {}", review_id)))?;
+
+        if raw_output.trim().is_empty() {
+            let prefix = if dir_path.is_empty() {
+                "%".to_string()
+            } else {
+                format!("{}/%", dir_path.trim_matches('/'))
+            };
+            let fallback: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT raw_output FROM agent_reviews
+                     WHERE project_id = ?1
+                       AND tool = ?2
+                       AND model = ?3
+                       AND rel_path LIKE ?4
+                       AND length(raw_output) > 0
+                       AND abs(created_at - ?5) <= 600000
+                     ORDER BY abs(created_at - ?5) ASC, id DESC
+                     LIMIT 1",
+                    params![project_id, tool, model, prefix, created_at],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(txt) = fallback {
+                raw_output = txt;
+            }
+        }
+
+        Ok(crate::models::DirectoryReviewLog {
+            raw_output,
+            execution_log,
+        })
     }
 
     pub fn storage_counts(&self) -> Result<(usize, usize, usize, usize, u64)> {
@@ -1422,13 +1600,13 @@ impl Database {
         }
     }
 
-    /// Read compact precomputed delta tuples `(rel_path, content_fingerprint, dimension_changed)` grouped by `revision_id`.
+    /// Read compact precomputed delta tuples `(rel_path, change_type, content_fingerprint, dimension_changed)` grouped by `revision_id`.
     pub fn get_project_revision_deltas(
         &self,
         project_id: &str,
-    ) -> Result<HashMap<String, Vec<(String, String, bool)>>> {
+    ) -> Result<HashMap<String, Vec<(String, String, String, bool)>>> {
         let mut stmt = self.conn.prepare(
-            "SELECT d.revision_id, d.rel_path, d.content_fingerprint, d.dimension_changed
+            "SELECT d.revision_id, d.rel_path, d.change_type, d.content_fingerprint, d.dimension_changed
              FROM revision_deltas d
              JOIN revisions r ON r.id = d.revision_id
              WHERE r.project_id = ?1",
@@ -1438,15 +1616,33 @@ impl Database {
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)? != 0,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)? != 0,
             ))
         })?;
-        let mut map: HashMap<String, Vec<(String, String, bool)>> = HashMap::new();
+        let mut map: HashMap<String, Vec<(String, String, String, bool)>> = HashMap::new();
         for row in rows {
-            let (rev_id, rel_path, fp, dim_chg) = row?;
-            map.entry(rev_id).or_default().push((rel_path, fp, dim_chg));
+            let (rev_id, rel_path, change_type, fp, dim_chg) = row?;
+            map.entry(rev_id)
+                .or_default()
+                .push((rel_path, change_type, fp, dim_chg));
         }
         Ok(map)
+    }
+
+    /// Lightweight query of `(rel_path, size)` for all entries in a single revision.
+    pub fn get_revision_entry_sizes(&self, revision_id: &str) -> Result<Vec<(String, u64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rel_path, size FROM revision_entries WHERE revision_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![revision_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// Delete a non-baseline revision and invalidate its successor's cached delta so timeline stats stay exact.

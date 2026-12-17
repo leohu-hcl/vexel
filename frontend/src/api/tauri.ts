@@ -16,6 +16,7 @@ import type {
   CreateAnnotationRequest,
   DiffResult,
   DirectoryAgentReviewRecord,
+  DirectoryReviewLog,
   DirectoryReviewRequest,
   DirectoryReviewRunResult,
   ExportProcessOptions,
@@ -30,6 +31,7 @@ import type {
   ProjectOverviewItem,
   ProjectTagCount,
   PsdRefreshResult,
+  ReexportDirectoryReviewRequest,
   ReviewStateRecord,
   ReviewStatus,
   ReviewUpdateRequest,
@@ -59,6 +61,21 @@ export function previewUrl(cacheKey: string): string {
 export function blobUrl(sha256: string, relPath: string): string {
   const filename = relPath.split("/").pop() || "asset.bin";
   return `${PROTOCOL_BASE}/blob/${sha256}/${encodeURIComponent(filename)}`;
+}
+
+export function reviewExportAssetUrl(
+  reviewId: number,
+  relSubpath: string,
+  cacheBust?: number,
+): string {
+  const encoded = relSubpath
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  const suffix = cacheBust ? `?v=${cacheBust}` : "";
+  return `${PROTOCOL_BASE}/export/${reviewId}/${encoded}${suffix}`;
 }
 
 export function formatRevSeq(seq: number): string {
@@ -163,8 +180,12 @@ export const api = {
     invoke<void>("delete_revision", { projectId, revisionSelector }),
   updateRevisionMeta: (revisionId: string, note: string, tags: string[]) =>
     invoke<void>("update_revision_meta", { revisionId, note, tags }),
-  getRevisionEntries: (projectId: string, revisionSelector: string) =>
-    invoke<RevisionEntry[]>("get_revision_entries", { projectId, revisionSelector }),
+  getRevisionEntries: (projectId: string, revisionSelector: string, includeIgnored = false) =>
+    invoke<RevisionEntry[]>("get_revision_entries", {
+      projectId,
+      revisionSelector,
+      includeIgnored,
+    }),
   getAssetHistory: (projectId: string, relPath: string) =>
     invoke<AssetHistoryPoint[]>("get_asset_history", { projectId, relPath }),
 
@@ -402,8 +423,14 @@ export const api = {
       dirPath,
       limit,
     }),
+  getDirectoryAgentReviewLog: (reviewId: number) =>
+    invoke<DirectoryReviewLog>("get_directory_agent_review_log", { reviewId }),
   runAgentReviewDirectory: (req: DirectoryReviewRequest) =>
     invoke<DirectoryReviewRunResult>("run_agent_review_directory", { req }),
+  reexportDirectoryReview: (req: ReexportDirectoryReviewRequest) =>
+    invoke<DirectoryAgentReviewRecord>("reexport_directory_review", { req }),
   revealInExplorer: (targetPath: string, selectFile = false) =>
     invoke<void>("reveal_in_explorer", { targetPath, selectFile }),
+  openPathDefault: (targetPath: string) =>
+    invoke<void>("open_path_default", { targetPath }),
 };

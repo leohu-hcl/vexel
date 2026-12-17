@@ -2,6 +2,7 @@ import React, { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Copy, FolderPlus, Loader2, X } from "lucide-react";
 import { formatRevSeq } from "./api/tauri";
+import { AgentLiveMonitor } from "./components/AgentLiveMonitor";
 import { AssetBrowserPane } from "./components/AssetBrowserPane";
 import { AuditLogPane } from "./components/AuditLogPane";
 import { ChangeListPane } from "./components/ChangeListPane";
@@ -24,7 +25,12 @@ import { Sidebar } from "./components/Sidebar";
 import { SyncProjectModal } from "./components/SyncProjectModal";
 import { WorkspaceDashboard } from "./components/WorkspaceDashboard";
 import { useVaultStore } from "./store/useVaultStore";
-import type { AgentBatchProgressEvent, AutoIngestNotice, NasChangeNotice } from "./types";
+import type {
+  AgentBatchProgressEvent,
+  AgentStreamEvent,
+  AutoIngestNotice,
+  NasChangeNotice,
+} from "./types";
 
 export default function App() {
   const {
@@ -54,6 +60,7 @@ export default function App() {
     setShortcutsModalOpen,
     setNasNotice,
     handleAgentBatchProgress,
+    handleAgentStreamEvent,
     showToast,
     clearToast,
     pauseToast,
@@ -119,6 +126,10 @@ export default function App() {
           if (!alive) return;
           handleAgentBatchProgress(ev.payload);
         });
+        const uStream = await listen<AgentStreamEvent>("vault:agent-stream", (ev) => {
+          if (!alive) return;
+          handleAgentStreamEvent(ev.payload);
+        });
         const u5 = await listen<{ changed_projects: number; message: string }>(
           "vault:poll-all-finished",
           (ev) => {
@@ -128,7 +139,7 @@ export default function App() {
             }
           },
         );
-        unsubs.push(u1, u2, u3, u4, u5);
+        unsubs.push(u1, u2, u3, u4, uStream, u5);
       } catch {
         // Not running inside Tauri webview (e.g. plain browser preview)
       }
@@ -138,7 +149,7 @@ export default function App() {
       alive = false;
       unsubs.forEach((fn) => fn());
     };
-  }, [refreshActiveProject, setNasNotice, handleAgentBatchProgress, showToast]);
+  }, [refreshActiveProject, setNasNotice, handleAgentBatchProgress, handleAgentStreamEvent, showToast]);
 
   // Fast keyboard review workflow in Diff tab (J/K or ArrowUp/Down navigate VISIBLE filtered list,
   // A approve, S sync, I ignore, Ctrl+Z undo) + Global Ctrl+K Command Palette & ? Shortcuts Cheatsheet.
@@ -306,6 +317,7 @@ export default function App() {
       <ConfirmDialog />
       <CommandPalette />
       <ContextMenuHost />
+      <AgentLiveMonitor />
 
       {/* Stacked Floating Toasts (hover pauses auto-dismiss, errors support copy) */}
       {toasts.length > 0 && (

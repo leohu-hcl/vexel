@@ -79,6 +79,7 @@ export const ChangeListPane: React.FC = () => {
     runAgentReviewSingle,
     runAgentReviewBatch,
     cancelAgentBatch,
+    setAgentMonitorOpen,
     clearAgentFeedback,
     refreshActiveProject,
     setSettingsModalOpen,
@@ -1007,6 +1008,13 @@ export const ChangeListPane: React.FC = () => {
               />
             </div>
           </div>
+          <button
+            onClick={() => setAgentMonitorOpen(true)}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 text-[10.5px] cursor-pointer shrink-0"
+          >
+            <Terminal className="w-2.5 h-2.5" />
+            实时流
+          </button>
           <button
             onClick={() => cancelAgentBatch()}
             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[10.5px] cursor-pointer shrink-0"

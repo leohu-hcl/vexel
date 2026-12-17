@@ -1,12 +1,21 @@
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Mutex;
 
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
 use artvault_core::agent_review::detect_agent_tools;
 use artvault_core::config::{load_global_config, resolve_vault_root, save_global_config};
-use artvault_core::models::{AgentToolKind, ChangeType, ExportProcessOptions, ReviewStatus};
+use artvault_core::models::{
+    AgentRiskLevel, AgentToolKind, AgentVerdict, ChangeType, DirectoryReviewIssue,
+    ExportProcessOptions, ReviewIssueCategory, ReviewIssueSeverity, ReviewStatus, RevisionEntry,
+};
+use artvault_core::review_export::{
+    build_artist_feedback_from_issues, commit_directory_review, export_directory_review_bundle,
+    prepare_directory_review, DirectoryReviewCommitInput,
+};
 use artvault_core::VaultEngine;
 
 #[derive(Parser)]
@@ -73,6 +82,9 @@ enum Commands {
         project: String,
         #[arg(long, default_value = "latest")]
         rev: String,
+        /// 包含被项目忽略规则排除的历史快照条目
+        #[arg(long)]
+        include_ignored: bool,
     },
     /// 计算跨版本净变更（默认对比 baseline -> latest）
     Diff {
@@ -223,6 +235,105 @@ enum Commands {
     Agent {
         #[command(subcommand)]
         action: AgentAction,
+    },
+    /// 目录级切图验收工作流（prepare 预检挂载 / commit 提交并生成标注与 HTML 报告 / run 调用外部 Agent / reexport 重导）
+    DirReview {
+        #[command(subcommand)]
+        action: DirReviewAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum DirReviewAction {
+    /// 执行确定性像素预检、宿主/关联工程预扫描，并挂载只读工作区与子模块清单（供当前或外部 Agent 直接看图验收）
+    Prepare {
+        #[arg(long)]
+        project: String,
+        /// 目标目录相对路径（留空表示项目根目录）
+        #[arg(long, default_value = "")]
+        dir: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+        /// 不递归子目录（仅当前层）
+        #[arg(long)]
+        no_subdirs: bool,
+        /// 不自动排除 .meta/.mat 等杂项
+        #[arg(long)]
+        include_noise: bool,
+        /// 可选：指定只读工作区输出目录（留空则自动创建在 <vault_root>/.agent_workspaces/）
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// 仅执行预检与清单分析，不复制文件到工作区
+        #[arg(long)]
+        no_stage: bool,
+    },
+    /// 提交结构化目录验收 JSON，自动合并像素预检、生成标注切图与 HTML/MD/JSON 报告，并写回 vault.db
+    Commit {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "")]
+        dir: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+        /// 审核结果 JSON 文件路径（包含 summary / issues / suppress_deterministic_ids / items）
+        #[arg(long)]
+        input: PathBuf,
+        /// 覆盖记录中的审核工具名（默认读取 JSON 或 antigravity）
+        #[arg(long)]
+        tool: Option<String>,
+        /// 覆盖记录中的模型名
+        #[arg(long)]
+        model: Option<String>,
+        /// 不自动合并确定性像素预检（仅使用 input 中的 issues）
+        #[arg(long)]
+        no_merge_precheck: bool,
+        /// 可选：自定义标准化审核目录输出路径
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// 仅写库不导出 HTML / 标注切图目录
+        #[arg(long)]
+        no_export: bool,
+        /// 标记本次审核未包含子目录
+        #[arg(long)]
+        no_subdirs: bool,
+    },
+    /// 直接从命令行调用本机外部 AI Agent（codex/claude/agy/omp/pi）并发执行整目录验收并自动导出报告
+    Run {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "")]
+        dir: String,
+        #[arg(long, default_value = "latest")]
+        rev: String,
+        /// 指定外部工具（omp / codex / claude / pi / agy），留空沿用全局配置
+        #[arg(long)]
+        tool: Option<String>,
+        /// 指定模型，留空沿用全局配置
+        #[arg(long)]
+        model: Option<String>,
+        /// 临时补充审核要求
+        #[arg(long, default_value = "")]
+        extra: String,
+        /// 跳过已有同指纹 AI 审核的文件
+        #[arg(long)]
+        skip_reviewed: bool,
+        /// 仅审核当前目录，不递归子目录
+        #[arg(long)]
+        no_subdirs: bool,
+        /// 可选：自定义标准化审核目录输出路径
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// 按最新勾选或指定 JSON 重新导出历史目录审核的 HTML 报告与标注切图
+    Reexport {
+        #[arg(long)]
+        review_id: i64,
+        /// 可选：更新后的 DirectoryReviewIssue[] JSON 文件路径
+        #[arg(long)]
+        input: Option<PathBuf>,
+        /// 可选：覆盖导出目标目录（留空则原位更新）
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -583,14 +694,26 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 }
             }
         }
-        Commands::Entries { project, rev } => {
+        Commands::Entries {
+            project,
+            rev,
+            include_ignored,
+        } => {
             let engine = open_engine(cli.vault.as_ref())?;
-            let entries = engine.get_revision_entries(&project, &rev)?;
+            let entries =
+                engine.get_revision_entries_with_options(&project, &rev, include_ignored)?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&entries)?);
             } else {
                 for e in entries {
-                    println!("{} ({} B, {})", e.rel_path, e.size, e.storage_state.as_str());
+                    let ign = if e.ignored_by_rule { " [已忽略]" } else { "" };
+                    println!(
+                        "{} ({} B, {}){}",
+                        e.rel_path,
+                        e.size,
+                        e.storage_state.as_str(),
+                        ign
+                    );
                 }
             }
         }
@@ -1164,6 +1287,604 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                         rec.risk.as_str(),
                         rec.duration_ms,
                         rec.summary
+                    );
+                }
+            }
+        },
+        Commands::DirReview { action } => match action {
+            DirReviewAction::Prepare {
+                project,
+                dir,
+                rev,
+                no_subdirs,
+                include_noise,
+                workspace,
+                no_stage,
+            } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let cfg = load_global_config().unwrap_or_default().agent_review;
+                let prepared = prepare_directory_review(
+                    &engine,
+                    &project,
+                    &rev,
+                    &dir,
+                    !no_subdirs,
+                    !include_noise,
+                    !no_stage,
+                    workspace.as_deref(),
+                    &cfg,
+                )?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&prepared)?);
+                } else {
+                    let det_p0 = prepared
+                        .deterministic_issues
+                        .iter()
+                        .filter(|i| i.severity == ReviewIssueSeverity::P0)
+                        .count();
+                    let det_p1 = prepared
+                        .deterministic_issues
+                        .iter()
+                        .filter(|i| i.severity == ReviewIssueSeverity::P1)
+                        .count();
+                    println!(
+                        "准备完成 [{}]: {} 子模块 · {} 切图 · {} 基准图 · {} 公共复用件",
+                        if prepared.dir_path.is_empty() {
+                            "/"
+                        } else {
+                            &prepared.dir_path
+                        },
+                        prepared.submodules.len(),
+                        prepared.total_slices,
+                        prepared.total_refs,
+                        prepared.total_shared
+                    );
+                    println!(
+                        "确定性前置体检: P0={} · P1={} | 宿主索引={} | 关联代码线索={}",
+                        det_p0,
+                        det_p1,
+                        prepared.host_summary_lines.len(),
+                        prepared.linked_code_lines.len()
+                    );
+                    if let Some(ws) = &prepared.workspace_dir {
+                        println!("工作区目录: {}", ws);
+                    }
+                }
+            }
+            DirReviewAction::Commit {
+                project,
+                dir,
+                rev,
+                input,
+                tool,
+                model,
+                no_merge_precheck,
+                out,
+                no_export,
+                no_subdirs,
+            } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let raw = std::fs::read_to_string(&input)?;
+                let mut payload: DirectoryReviewCommitInput = serde_json::from_str(&raw)?;
+                if let Some(t) = tool {
+                    payload.tool = t;
+                }
+                if let Some(m) = model {
+                    payload.model = m;
+                }
+                let res = commit_directory_review(
+                    &engine,
+                    &project,
+                    &rev,
+                    &dir,
+                    !no_subdirs,
+                    !no_merge_precheck,
+                    !no_export,
+                    out.as_deref(),
+                    payload,
+                )?;
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!(
+                        "已写入审核记录 #{} [{}]: P0 阻断 {} 项 · P1 建议 {} 项（剔除 {} 项）",
+                        res.record.id,
+                        res.record.dir_path,
+                        res.p0_count,
+                        res.p1_count,
+                        res.excluded_count
+                    );
+                    if let Some(b) = &res.bundle {
+                        println!("标准化审核目录: {}", b.export_dir);
+                        println!("HTML 报告: {}", b.html_path);
+                        println!(
+                            "标注图: {} 张问题切图 + {} 张基准图标注",
+                            b.annotated_slice_count, b.annotated_ref_count
+                        );
+                    }
+                }
+            }
+            DirReviewAction::Run {
+                project,
+                dir,
+                rev,
+                tool,
+                model,
+                extra,
+                skip_reviewed,
+                no_subdirs,
+                out,
+            } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let proj = engine.get_project(&project)?;
+                let base_cfg = load_global_config().unwrap_or_default().agent_review;
+                let cfg = base_cfg.merged_with_project(&proj.config);
+                let standard = proj.config.review_standard.clone();
+                let override_tool = match tool {
+                    Some(t) => Some(match t.to_lowercase().as_str() {
+                        "omp" => AgentToolKind::Omp,
+                        "codex" => AgentToolKind::Codex,
+                        "claude" | "claude-code" => AgentToolKind::Claude,
+                        "pi" => AgentToolKind::Pi,
+                        "agy" | "antigravity" => AgentToolKind::Agy,
+                        other => anyhow::bail!(
+                            "不支持的 Agent 工具: {}（可选: omp, codex, claude, pi, agy）",
+                            other
+                        ),
+                    }),
+                    None => None,
+                };
+                let active_tool = override_tool.unwrap_or(cfg.active_tool);
+                let all_entries = engine.get_revision_entries(&proj.id, &rev)?;
+                let norm_dir = dir.replace('\\', "/").trim_matches('/').to_string();
+                let include_subdirs = !no_subdirs;
+
+                let dir_entries: Vec<&RevisionEntry> = all_entries
+                    .iter()
+                    .filter(|e| {
+                        let ed = e.rel_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                        let in_scope = if norm_dir.is_empty() {
+                            include_subdirs || ed.is_empty()
+                        } else if include_subdirs {
+                            ed == norm_dir || ed.starts_with(&format!("{}/", norm_dir))
+                        } else {
+                            ed == norm_dir
+                        };
+                        in_scope && !artvault_core::agent_review::is_noise_asset_path(&e.rel_path)
+                    })
+                    .collect();
+                if dir_entries.is_empty() {
+                    anyhow::bail!("该目录下没有可审核的美术资源");
+                }
+
+                let collected = artvault_core::agent_review::collect_directory_references(
+                    &norm_dir,
+                    &dir_entries,
+                    &all_entries,
+                    None,
+                );
+                let ref_entries = collected.refs;
+                let inherited = collected.inherited_parent_paths;
+                let ref_set: HashSet<&str> =
+                    ref_entries.iter().map(|e| e.rel_path.as_str()).collect();
+                let non_refs: Vec<&RevisionEntry> = dir_entries
+                    .iter()
+                    .copied()
+                    .filter(|e| !ref_set.contains(e.rel_path.as_str()))
+                    .collect();
+                let (candidates, exclude_refs) = if non_refs.is_empty() {
+                    (dir_entries.clone(), false)
+                } else {
+                    (non_refs, true)
+                };
+                let target_entries: Vec<&RevisionEntry> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|e| !(skip_reviewed && e.agent_review.is_some()))
+                    .collect();
+                if target_entries.is_empty() {
+                    anyhow::bail!("目录内全部切图均已有审核记录，请移除 --skip-reviewed 重审");
+                }
+
+                let active_linked: Vec<_> = proj
+                    .config
+                    .linked_projects
+                    .iter()
+                    .filter(|lp| lp.ai_readonly && !lp.path.trim().is_empty())
+                    .cloned()
+                    .collect();
+
+                let wall_start = std::time::Instant::now();
+                let precheck = artvault_core::review_precheck::run_directory_precheck(
+                    engine.vault_root(),
+                    &norm_dir,
+                    &target_entries,
+                    &all_entries,
+                    &standard,
+                    &proj.config.target_project_root,
+                    &active_linked,
+                );
+
+                let plans = artvault_core::agent_review::plan_workspace_submodules(
+                    &norm_dir,
+                    &target_entries,
+                    &ref_entries,
+                    &inherited,
+                    &dir_entries,
+                );
+                let supports_ws = artvault_core::agent_review::tool_supports_workspace_mode(active_tool);
+
+                let mut summaries: Vec<String> = Vec::new();
+                let mut missing_assets: Vec<String> = Vec::new();
+                let mut consistency_issues: Vec<String> = Vec::new();
+                let mut recommendations: Vec<String> = Vec::new();
+                let mut collected_issues: Vec<DirectoryReviewIssue> = Vec::new();
+                let mut raw_parts: Vec<String> = Vec::new();
+                let mut exec_parts: Vec<String> = Vec::new();
+                let mut succeeded = 0usize;
+                let mut failed = 0usize;
+                let mut tool_used = active_tool.as_str().to_string();
+                let mut model_used = model.clone().unwrap_or_default();
+
+                if supports_ws {
+                    let plan_total = plans.len();
+                    let workers = standard.parallel_submodule_workers.clamp(1, 4).min(plan_total);
+                    let queue: Mutex<VecDeque<usize>> = Mutex::new((0..plan_total).collect());
+                    let gathered: Mutex<Vec<(usize, Result<artvault_core::agent_review::DirectoryChunkOutcome, String>)>> =
+                        Mutex::new(Vec::new());
+                    let vault_root_path = engine.vault_root().to_path_buf();
+
+                    std::thread::scope(|scope| {
+                        for _ in 0..workers {
+                            let q_ref = &queue;
+                            let g_ref = &gathered;
+                            let plans_ref = &plans;
+                            let vr_ref = &vault_root_path;
+                            let proj_ref = &proj;
+                            let all_ref = &all_entries;
+                            let linked_ref = &active_linked;
+                            let std_ref = &standard;
+                            let pre_ref = &precheck;
+                            let extra_ref = &extra;
+                            let cfg_ref = &cfg;
+                            let model_ref = model.as_deref();
+
+                            scope.spawn(move || loop {
+                                let idx_opt = q_ref.lock().unwrap().pop_front();
+                                let Some(idx) = idx_opt else { break };
+                                let plan = &plans_ref[idx];
+                                let eng = match VaultEngine::open_fast(vr_ref) {
+                                    Ok(e) => e,
+                                    Err(e) => {
+                                        g_ref.lock().unwrap().push((idx, Err(e.to_string())));
+                                        continue;
+                                    }
+                                };
+                                let mod_pre = pre_ref.scoped_to_targets(&plan.target_entries);
+                                let mod_label = plan.label.clone();
+                                eprintln!(
+                                    "[dir-review] 开始模块 [{}]（{} 切图 · {} 基准图 · 确定性预检 {} 条）",
+                                    mod_label,
+                                    plan.target_entries.len(),
+                                    plan.ref_entries.len(),
+                                    mod_pre.issues.len()
+                                );
+                                let stream_cb = move |ev: artvault_core::models::AgentStreamEvent| {
+                                    match ev.kind.as_str() {
+                                        "status" | "warning" | "usage" => {
+                                            eprintln!("[dir-review][{}] [{}] {}", mod_label, ev.kind, ev.text);
+                                        }
+                                        "tool_start" => {
+                                            let tn = ev.tool_name.as_deref().unwrap_or("tool");
+                                            eprintln!("[dir-review][{}] tool_start({}): {}", mod_label, tn, ev.text);
+                                        }
+                                        _ => {}
+                                    }
+                                };
+                                let res = artvault_core::agent_review::run_agent_review_directory_workspace_with_stream(
+                                    &eng,
+                                    &proj_ref.id,
+                                    &proj_ref.name,
+                                    &plan.module_dir,
+                                    &plan.target_entries,
+                                    &plan.ref_entries,
+                                    &plan.inherited_parent_paths,
+                                    &plan.all_module_entries,
+                                    all_ref,
+                                    linked_ref,
+                                    std_ref,
+                                    Some(&mod_pre),
+                                    exclude_refs,
+                                    extra_ref,
+                                    cfg_ref,
+                                    override_tool,
+                                    model_ref,
+                                    None,
+                                    Some(&stream_cb),
+                                )
+                                .map_err(|e| e.to_string());
+                                match &res {
+                                    Ok(o) => eprintln!(
+                                        "[dir-review] 完成模块 [{}]：AI 发现 {} 条问题（耗时 {:.1}s）",
+                                        plan.label,
+                                        o.issues.len(),
+                                        o.duration_ms as f64 / 1000.0
+                                    ),
+                                    Err(e) => eprintln!("[dir-review] 模块 [{}] 失败: {}", plan.label, e),
+                                }
+                                g_ref.lock().unwrap().push((idx, res));
+                            });
+                        }
+                    });
+
+                    let mut list = gathered.into_inner().unwrap_or_default();
+                    list.sort_by_key(|(idx, _)| *idx);
+                    for (idx, res) in list {
+                        match res {
+                            Ok(o) => {
+                                tool_used = o.tool_used;
+                                model_used = o.model_used;
+                                if !o.summary.trim().is_empty() {
+                                    summaries.push(format!("[{}] {}", plans[idx].label, o.summary.trim()));
+                                }
+                                missing_assets.extend(o.missing_assets);
+                                consistency_issues.extend(o.consistency_issues);
+                                recommendations.extend(o.recommendations);
+                                collected_issues.extend(o.issues);
+                                if !o.raw_output.trim().is_empty() {
+                                    raw_parts.push(o.raw_output);
+                                }
+                                if !o.execution_log.trim().is_empty() {
+                                    exec_parts.push(o.execution_log);
+                                }
+                                for (_, r) in o.item_results {
+                                    if r.is_ok() {
+                                        succeeded += 1;
+                                    } else {
+                                        failed += 1;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                failed += plans[idx].target_entries.len();
+                                eprintln!("[{}] 模块执行失败: {}", plans[idx].label, e);
+                            }
+                        }
+                    }
+                } else {
+                    let paths: Vec<String> = target_entries.iter().map(|e| e.rel_path.clone()).collect();
+                    let chunks = artvault_core::agent_review::group_paths_by_module_chunks(
+                        &paths,
+                        cfg.batch_chunk_size,
+                    );
+                    for cpaths in chunks {
+                        let centries: Vec<&RevisionEntry> = cpaths
+                            .iter()
+                            .filter_map(|p| target_entries.iter().copied().find(|e| &e.rel_path == p))
+                            .collect();
+                        if centries.is_empty() {
+                            continue;
+                        }
+                        let sd = centries[0].rel_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                        let mrefs = artvault_core::agent_review::match_references_for_subfolder(sd, &ref_entries);
+                        let cpre = precheck.scoped_to_targets(&centries);
+                        let o = artvault_core::agent_review::run_agent_review_for_directory_chunk_with_refs_and_stream(
+                            &engine,
+                            &proj.id,
+                            &proj.name,
+                            &norm_dir,
+                            &centries,
+                            &mrefs,
+                            &dir_entries,
+                            &all_entries,
+                            &active_linked,
+                            &standard,
+                            Some(&cpre),
+                            "",
+                            &extra,
+                            &cfg,
+                            override_tool,
+                            model.as_deref(),
+                            None,
+                            None,
+                        )?;
+                        tool_used = o.tool_used;
+                        model_used = o.model_used;
+                        if !o.summary.trim().is_empty() {
+                            summaries.push(o.summary);
+                        }
+                        missing_assets.extend(o.missing_assets);
+                        consistency_issues.extend(o.consistency_issues);
+                        recommendations.extend(o.recommendations);
+                        collected_issues.extend(o.issues);
+                        if !o.raw_output.trim().is_empty() {
+                            raw_parts.push(o.raw_output);
+                        }
+                        for (_, r) in o.item_results {
+                            if r.is_ok() {
+                                succeeded += 1;
+                            } else {
+                                failed += 1;
+                            }
+                        }
+                    }
+                }
+
+                if collected_issues.is_empty() {
+                    for m in &missing_assets {
+                        collected_issues.push(DirectoryReviewIssue {
+                            severity: ReviewIssueSeverity::P0,
+                            category: ReviewIssueCategory::MissingSlice,
+                            module_path: norm_dir.clone(),
+                            title: m.chars().take(48).collect(),
+                            detail: m.clone(),
+                            fix_action: "请对照效果图/标注图补齐该切图。".into(),
+                            source: "ai".into(),
+                            included: true,
+                            ..Default::default()
+                        });
+                    }
+                }
+
+                let mut final_issues = artvault_core::review_precheck::merge_and_normalize_issues(
+                    precheck.issues,
+                    collected_issues,
+                    &standard,
+                );
+                let p0_count = final_issues
+                    .iter()
+                    .filter(|i| i.included && i.severity == ReviewIssueSeverity::P0)
+                    .count();
+                let p1_count = final_issues
+                    .iter()
+                    .filter(|i| i.included && i.severity == ReviewIssueSeverity::P1)
+                    .count();
+                let summary_str = if summaries.is_empty() {
+                    format!("完成目录 {} 验收（P0 {} / P1 {}）", norm_dir, p0_count, p1_count)
+                } else {
+                    summaries.join(" | ")
+                };
+                let rev_id = target_entries
+                    .first()
+                    .map(|e| e.revision_id.clone())
+                    .or_else(|| proj.latest_revision_id.clone())
+                    .unwrap_or_default();
+
+                let mut export_dir = String::new();
+                let mut bundle_opt = None;
+                if standard.auto_export_bundle || out.is_some() {
+                    let (b, updated) = export_directory_review_bundle(
+                        engine.vault_root(),
+                        &proj.id,
+                        &proj.name,
+                        &rev_id,
+                        &norm_dir,
+                        &tool_used,
+                        &model_used,
+                        &summary_str,
+                        &all_entries,
+                        &final_issues,
+                        Some(&precheck.metrics),
+                        &standard,
+                        out.as_deref(),
+                    )?;
+                    export_dir = b.export_dir.clone();
+                    final_issues = updated;
+                    bundle_opt = Some(b);
+                }
+
+                let art_feedback = build_artist_feedback_from_issues(&norm_dir, &final_issues);
+                let verdict = if p0_count > 0 || p1_count > 0 || failed > 0 {
+                    AgentVerdict::NeedsReview
+                } else {
+                    AgentVerdict::Approve
+                };
+                let risk = if p0_count > 0 {
+                    AgentRiskLevel::High
+                } else if p1_count > 0 {
+                    AgentRiskLevel::Medium
+                } else {
+                    AgentRiskLevel::Low
+                };
+                let rec = engine.record_directory_agent_review(
+                    &proj.id,
+                    &rev_id,
+                    &norm_dir,
+                    include_subdirs,
+                    &tool_used,
+                    &model_used,
+                    verdict,
+                    risk,
+                    &summary_str,
+                    &missing_assets,
+                    &consistency_issues,
+                    &recommendations,
+                    &art_feedback,
+                    extra.trim(),
+                    candidates.len(),
+                    succeeded,
+                    candidates.len().saturating_sub(target_entries.len()),
+                    failed,
+                    wall_start.elapsed().as_millis() as u64,
+                    &raw_parts.join("\n\n"),
+                    &exec_parts.join("\n\n"),
+                    &final_issues,
+                    &export_dir,
+                )?;
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "record": rec,
+                            "bundle": bundle_opt,
+                            "p0_count": p0_count,
+                            "p1_count": p1_count
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "目录审核完成 #{} [{}]: P0={} · P1={} · 输出={}",
+                        rec.id, rec.dir_path, p0_count, p1_count, rec.export_dir
+                    );
+                }
+            }
+            DirReviewAction::Reexport {
+                review_id,
+                input,
+                out,
+            } => {
+                let engine = open_engine(cli.vault.as_ref())?;
+                let rec = engine.get_directory_agent_review(review_id)?;
+                let proj = engine.get_project(&rec.project_id)?;
+                let all_entries = engine
+                    .get_revision_entries(&proj.id, &rec.revision_id)
+                    .or_else(|_| engine.get_revision_entries(&proj.id, "latest"))?;
+                let issues: Vec<DirectoryReviewIssue> = if let Some(path) = input {
+                    serde_json::from_str(&std::fs::read_to_string(&path)?)?
+                } else {
+                    rec.issues.clone()
+                };
+                let out_buf = out.or_else(|| {
+                    if rec.export_dir.trim().is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(rec.export_dir.trim()))
+                    }
+                });
+                let (bundle, updated_issues) = export_directory_review_bundle(
+                    engine.vault_root(),
+                    &proj.id,
+                    &proj.name,
+                    &rec.revision_id,
+                    &rec.dir_path,
+                    &rec.tool,
+                    &rec.model,
+                    &rec.summary,
+                    &all_entries,
+                    &issues,
+                    None,
+                    &proj.config.review_standard,
+                    out_buf.as_deref(),
+                )?;
+                let feedback = build_artist_feedback_from_issues(&rec.dir_path, &updated_issues);
+                let updated = engine.update_directory_agent_review_export(
+                    rec.id,
+                    &updated_issues,
+                    &bundle.export_dir,
+                    &feedback,
+                )?;
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "record": updated,
+                            "bundle": bundle
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "已重新导出审核记录 #{} -> {} (P0={} / P1={})",
+                        updated.id, bundle.export_dir, bundle.p0_count, bundle.p1_count
                     );
                 }
             }

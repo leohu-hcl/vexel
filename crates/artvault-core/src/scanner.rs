@@ -15,7 +15,7 @@ use crate::db::Database;
 use crate::diff::{compute_raw_diff, content_fingerprint_for_pair, RawDiffPair};
 use crate::error::{Result, VaultError};
 use crate::handler::{extension_lower, HandlerRegistry};
-use crate::lint::{compile_globs, CompiledLintRules};
+use crate::lint::{compile_globs, CompiledLintRules, PathIgnoreMatcher};
 use crate::models::{
     AssetKind, AssetMeta, ChangeType, DetectMode, LargeFilePolicy, Project, ProjectConfig,
     Revision, RevisionEntry, RevisionStats, ScanPreviewItem, ScanPreviewResult, ScanProgressEvent,
@@ -108,7 +108,7 @@ pub fn scan_source_directory_with_hooks(
     }
 
     let cfg = &project.config;
-    let ignore_set = compile_globs(&cfg.ignore_globs);
+    let ignore_matcher = PathIgnoreMatcher::new(&cfg.ignore_globs);
     let include_set = compile_globs(&cfg.include_globs);
     let has_includes = !cfg.include_globs.iter().all(|s| s.trim().is_empty());
 
@@ -138,7 +138,8 @@ pub fn scan_source_directory_with_hooks(
     let mut walked_count = 0usize;
     let mut last_walk_emit = Instant::now() - Duration::from_secs(1);
 
-    for entry_res in WalkDir::new(&root).follow_links(false) {
+    let mut walker = WalkDir::new(&root).follow_links(false).into_iter();
+    while let Some(entry_res) = walker.next() {
         if walked_count % 32 == 0 && is_cancelled(cancel) {
             return Err(VaultError::Internal("已取消扫描操作".into()));
         }
@@ -149,6 +150,17 @@ pub fn scan_source_directory_with_hooks(
                 continue;
             }
         };
+        if entry.file_type().is_dir() {
+            if entry.depth() > 0 {
+                if let Ok(rel_dir) = to_rel_path(&root, entry.path()) {
+                    if ignore_matcher.is_dir_ignored(&rel_dir) {
+                        skipped_ignored += 1;
+                        walker.skip_current_dir();
+                    }
+                }
+            }
+            continue;
+        }
         if !entry.file_type().is_file() {
             continue;
         }
@@ -171,7 +183,7 @@ pub fn scan_source_directory_with_hooks(
             }
         }
 
-        if ignore_set.is_match(&rel_path) {
+        if ignore_matcher.is_ignored(&rel_path) {
             skipped_ignored += 1;
             continue;
         }
@@ -416,6 +428,7 @@ fn scanned_to_pseudo_entries(files: &[ScannedFile], registry: &HandlerRegistry) 
                 last_consumer_note: None,
                 agent_review: None,
                 tags: Vec::new(),
+                ignored_by_rule: false,
             }
         })
         .collect()
@@ -438,10 +451,14 @@ pub fn dry_run_scan_with_hooks(
     cancel: Option<&AtomicBool>,
     on_progress: Option<&(dyn Fn(ScanProgressEvent) + Sync)>,
 ) -> Result<ScanPreviewResult> {
-    let prev_entries = match &project.latest_revision_id {
+    let ignore_matcher = PathIgnoreMatcher::new(&project.config.ignore_globs);
+    let mut prev_entries = match &project.latest_revision_id {
         Some(rid) => db.get_revision_entries(rid)?,
         None => Vec::new(),
     };
+    if !ignore_matcher.is_empty() {
+        prev_entries.retain(|e| !ignore_matcher.is_ignored(&e.rel_path));
+    }
 
     let scan =
         scan_source_directory_with_hooks(project, &prev_entries, force_strict, cancel, on_progress)?;
@@ -548,10 +565,14 @@ pub fn ingest_snapshot_with_hooks(
     on_progress: Option<&(dyn Fn(ScanProgressEvent) + Sync)>,
 ) -> Result<Option<Revision>> {
     ensure_vault_dirs(vault_root)?;
-    let prev_entries = match &project.latest_revision_id {
+    let ignore_matcher = PathIgnoreMatcher::new(&project.config.ignore_globs);
+    let mut prev_entries = match &project.latest_revision_id {
         Some(rid) => db.get_revision_entries(rid)?,
         None => Vec::new(),
     };
+    if !ignore_matcher.is_empty() {
+        prev_entries.retain(|e| !ignore_matcher.is_ignored(&e.rel_path));
+    }
 
     let scan =
         scan_source_directory_with_hooks(project, &prev_entries, force_strict, cancel, on_progress)?;

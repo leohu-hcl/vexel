@@ -20,6 +20,10 @@ import {
 } from "lucide-react";
 import { api, formatBytes, pickDirectory } from "../api/tauri";
 import { useVaultStore, type SettingsTab } from "../store/useVaultStore";
+import {
+  getEffortCliHint,
+  getEffortOptionsForTool,
+} from "./agentEffortUtils";
 import type {
   AgentApplyMode,
   AgentModelOption,
@@ -55,11 +59,11 @@ const DEFAULT_AGENT_CONFIG: AgentReviewConfig = {
   base_prompt: FALLBACK_BASE_PROMPT,
   custom_prompt: "",
   profiles: {
-    omp: { executable_path: "", model: "", extra_args: "" },
-    codex: { executable_path: "", model: "", extra_args: "" },
-    claude: { executable_path: "", model: "", extra_args: "" },
-    pi: { executable_path: "", model: "", extra_args: "" },
-    agy: { executable_path: "", model: "", extra_args: "" },
+    omp: { executable_path: "", model: "", reasoning_effort: "", extra_args: "" },
+    codex: { executable_path: "", model: "", reasoning_effort: "", extra_args: "" },
+    claude: { executable_path: "", model: "", reasoning_effort: "", extra_args: "" },
+    pi: { executable_path: "", model: "", reasoning_effort: "", extra_args: "" },
+    agy: { executable_path: "", model: "", reasoning_effort: "", extra_args: "" },
   },
 };
 
@@ -137,8 +141,13 @@ export const SettingsModal: React.FC = () => {
   const activeProfile: AgentProfileConfig = agentCfg.profiles[activeTool] ?? {
     executable_path: "",
     model: "",
+    reasoning_effort: "",
     extra_args: "",
   };
+  const selectedModelOpt =
+    modelOptions.find((m) => m.id === activeProfile.model.trim()) ?? null;
+  const activeEffort = (activeProfile.reasoning_effort ?? "").trim().toLowerCase();
+  const effortOptions = getEffortOptionsForTool(activeTool, selectedModelOpt);
   const activeStatus = toolStatuses.find((t) => t.tool === activeTool) ?? null;
 
   useEffect(() => {
@@ -202,6 +211,7 @@ export const SettingsModal: React.FC = () => {
           ...(prev.profiles[prev.active_tool] ?? {
             executable_path: "",
             model: "",
+            reasoning_effort: "",
             extra_args: "",
           }),
           ...patch,
@@ -722,6 +732,48 @@ export const SettingsModal: React.FC = () => {
                       未从当前工具的本地配置或 CLI 读取到可用模型，可留空使用默认模型或直接手动填写模型 ID。
                     </div>
                   )}
+                </div>
+
+                {/* Reasoning Effort Selector */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-text-secondary">
+                      思考强度（Reasoning Effort / Thinking Level）
+                    </label>
+                    <span className="text-[10.5px] font-mono text-text-muted">
+                      {getEffortCliHint(activeTool, activeEffort)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {effortOptions.map((opt) => {
+                      const selected = activeEffort === opt.value;
+                      return (
+                        <button
+                          key={opt.value || "default"}
+                          type="button"
+                          onClick={() => updateActiveProfile({ reasoning_effort: opt.value })}
+                          title={opt.tip}
+                          className={`px-3 py-1.5 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
+                            selected
+                              ? "bg-violet-600/25 border-violet-500/60 text-violet-100"
+                              : "bg-bg-surface border-border-subtle text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                          }`}
+                        >
+                          {opt.label}
+                          {opt.value && (
+                            <span className="ml-1 font-mono text-[10px] opacity-70">
+                              ({opt.value})
+                            </span>
+                          )}
+                          {!opt.value && selectedModelOpt?.default_reasoning_level && (
+                            <span className="ml-1 font-mono text-[10px] opacity-70">
+                              ({selectedModelOpt.default_reasoning_level})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">

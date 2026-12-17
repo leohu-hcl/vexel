@@ -4,7 +4,7 @@ use image::imageops::FilterType;
 
 use crate::error::Result;
 use crate::handler::{compute_dominant_colors, compute_image_dhash, ImageHandler};
-use crate::lint::CompiledLintRules;
+use crate::lint::{CompiledLintRules, PathIgnoreMatcher};
 use crate::models::{
     AssetKind, DirectoryBudgetItem, DuplicateAssetItem, ExactDuplicateGroup, GovernanceReport,
     RevisionTrendPoint, SimilarAssetGroup, StorageState, VisualFeatureBackfillResult,
@@ -487,16 +487,40 @@ pub fn analyze_governance_with_options(
             .then_with(|| b.disk_bytes.cmp(&a.disk_bytes))
     });
 
-    // 4. Last 12 revisions trend (oldest -> newest)
+    // 4. Last 12 revisions trend (oldest -> newest), dynamically excluding current ignored paths
+    let ignore_matcher = PathIgnoreMatcher::new(&project.config.ignore_globs);
     let mut revision_trend: Vec<RevisionTrendPoint> = all_revs
         .into_iter()
         .take(12)
-        .map(|r| RevisionTrendPoint {
-            seq_no: r.seq_no,
-            created_at: r.created_at,
-            total_files: r.stats.total_files,
-            total_bytes: r.stats.total_bytes,
-            note: r.note,
+        .map(|r| {
+            let (total_files, total_bytes) = if r.id == rev.id {
+                (entries.len(), total_disk_bytes)
+            } else if !ignore_matcher.is_empty() {
+                engine
+                    .db
+                    .get_revision_entry_sizes(&r.id)
+                    .map(|rows| {
+                        let mut cnt = 0usize;
+                        let mut sum = 0u64;
+                        for (path, sz) in rows {
+                            if !ignore_matcher.is_ignored(&path) {
+                                cnt += 1;
+                                sum = sum.saturating_add(sz);
+                            }
+                        }
+                        (cnt, sum)
+                    })
+                    .unwrap_or((r.stats.total_files, r.stats.total_bytes))
+            } else {
+                (r.stats.total_files, r.stats.total_bytes)
+            };
+            RevisionTrendPoint {
+                seq_no: r.seq_no,
+                created_at: r.created_at,
+                total_files,
+                total_bytes,
+                note: r.note,
+            }
         })
         .collect();
     revision_trend.reverse();

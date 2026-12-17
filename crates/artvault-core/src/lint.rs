@@ -1,21 +1,189 @@
 use std::path::Path;
 
-use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 use crate::models::{AssetKind, AssetMeta, LintRulesConfig, LintSeverity, LintWarning};
+
+fn normalize_glob_pattern(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    while let Some(rest) = s.strip_prefix('/') {
+        s = rest.to_string();
+    }
+    s
+}
+
+fn normalize_rel_path(rel_path: &str) -> String {
+    let mut s = rel_path.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    s.trim_matches('/').to_string()
+}
 
 pub fn compile_globs(patterns: &[String]) -> GlobSet {
     let mut builder = GlobSetBuilder::new();
     for p in patterns {
-        let trimmed = p.trim();
-        if trimmed.is_empty() {
+        let norm = normalize_glob_pattern(p);
+        if norm.is_empty() {
             continue;
         }
-        if let Ok(g) = Glob::new(trimmed) {
+        if let Ok(g) = GlobBuilder::new(&norm).case_insensitive(true).build() {
             builder.add(g);
+        }
+        if let Some(dir_prefix) = norm.strip_suffix('/') {
+            let trimmed = dir_prefix.trim_end_matches('/');
+            if !trimmed.is_empty() {
+                let with_star = format!("{}/**", trimmed);
+                if let Ok(g) = GlobBuilder::new(&with_star).case_insensitive(true).build() {
+                    builder.add(g);
+                }
+            }
         }
     }
     builder.build().unwrap_or_else(|_| GlobSet::empty())
+}
+
+/// Compiled project path ignore matcher supporting:
+/// - Standard glob rules (`**/*.tmp`, `**/Thumbs.db`, `UI/废弃/**`, `**/废弃/**`, `UI/废弃/`)
+/// - Case-insensitive matching & Windows `\` separator normalization
+/// - Literal exact directory prefix & literal any-depth folder segment matching so directory names
+///   containing `[...]`, `{...}`, spaces, or CJK match reliably and enable `WalkDir` early pruning.
+pub struct PathIgnoreMatcher {
+    glob_set: GlobSet,
+    exact_dir_prefixes: Vec<String>,
+    any_depth_dir_names: Vec<String>,
+}
+
+impl PathIgnoreMatcher {
+    pub fn new(patterns: &[String]) -> Self {
+        let mut builder = GlobSetBuilder::new();
+        let mut exact_dir_prefixes = Vec::new();
+        let mut any_depth_dir_names = Vec::new();
+
+        for raw in patterns {
+            let norm = normalize_glob_pattern(raw);
+            if norm.is_empty() {
+                continue;
+            }
+
+            if let Some(dir_prefix) = norm.strip_suffix('/') {
+                let trimmed = dir_prefix.trim_end_matches('/');
+                if !trimmed.is_empty() {
+                    let with_star = format!("{}/**", trimmed);
+                    if let Ok(g) = GlobBuilder::new(&with_star).case_insensitive(true).build() {
+                        builder.add(g);
+                    }
+                }
+            } else if let Ok(g) = GlobBuilder::new(&norm).case_insensitive(true).build() {
+                builder.add(g);
+            }
+
+            let dir_body = norm
+                .strip_suffix("/**")
+                .or_else(|| norm.strip_suffix('/'))
+                .map(|s| s.trim_end_matches('/'));
+            if let Some(body) = dir_body {
+                if !body.is_empty() {
+                    if let Some(seg) = body.strip_prefix("**/") {
+                        if !seg.is_empty()
+                            && !seg.contains('/')
+                            && !seg.contains('*')
+                            && !seg.contains('?')
+                        {
+                            let lower = seg.to_lowercase();
+                            if !any_depth_dir_names.contains(&lower) {
+                                any_depth_dir_names.push(lower);
+                            }
+                        }
+                    } else if !body.contains('*') && !body.contains('?') {
+                        let lower = body.to_lowercase();
+                        if !exact_dir_prefixes.contains(&lower) {
+                            exact_dir_prefixes.push(lower);
+                        }
+                    }
+                }
+            }
+        }
+
+        Self {
+            glob_set: builder.build().unwrap_or_else(|_| GlobSet::empty()),
+            exact_dir_prefixes,
+            any_depth_dir_names,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.glob_set.is_empty()
+            && self.exact_dir_prefixes.is_empty()
+            && self.any_depth_dir_names.is_empty()
+    }
+
+    /// Match a file relative path against ignore rules.
+    pub fn is_ignored(&self, rel_path: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let norm = normalize_rel_path(rel_path);
+        if norm.is_empty() {
+            return false;
+        }
+        let lower = norm.to_lowercase();
+
+        for prefix in &self.exact_dir_prefixes {
+            if lower == *prefix
+                || (lower.starts_with(prefix.as_str())
+                    && lower.as_bytes().get(prefix.len()) == Some(&b'/'))
+            {
+                return true;
+            }
+        }
+
+        if !self.any_depth_dir_names.is_empty() {
+            if let Some((dir_part, _)) = lower.rsplit_once('/') {
+                for seg in dir_part.split('/') {
+                    if self.any_depth_dir_names.iter().any(|n| n == seg) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        self.glob_set.is_match(&norm)
+    }
+
+    /// Match a directory relative path for safe `WalkDir` early subtree pruning.
+    pub fn is_dir_ignored(&self, rel_dir: &str) -> bool {
+        if self.exact_dir_prefixes.is_empty() && self.any_depth_dir_names.is_empty() {
+            return false;
+        }
+        let norm = normalize_rel_path(rel_dir);
+        if norm.is_empty() {
+            return false;
+        }
+        let lower = norm.to_lowercase();
+
+        for prefix in &self.exact_dir_prefixes {
+            if lower == *prefix
+                || (lower.starts_with(prefix.as_str())
+                    && lower.as_bytes().get(prefix.len()) == Some(&b'/'))
+            {
+                return true;
+            }
+        }
+
+        if !self.any_depth_dir_names.is_empty() {
+            for seg in lower.split('/') {
+                if self.any_depth_dir_names.iter().any(|n| n == seg) {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
 }
 
 /// Compile user-authored lint exemption globs:
@@ -245,5 +413,46 @@ mod tests {
         assert!(warns.iter().any(|w| w.code == "MAX_FILE_SIZE_EXCEEDED"));
         assert!(warns.iter().any(|w| w.code == "NON_EVEN_DIMENSIONS"));
         assert!(warns.iter().any(|w| w.code == "MAX_RESOLUTION_EXCEEDED"));
+    }
+
+    #[test]
+    fn path_ignore_matcher_handles_dirs_brackets_cjk_and_pruning() {
+        let patterns = vec![
+            "UI/废弃/**".to_string(),
+            "风格测试素材/".to_string(),
+            "**/TempDraft/**".to_string(),
+            r"UI\[切图] 旧版\**".to_string(),
+            "**/*.tmp".to_string(),
+        ];
+        let matcher = PathIgnoreMatcher::new(&patterns);
+
+        // Exact directory prefix matches nested files & directory pruning
+        assert!(matcher.is_ignored("UI/废弃/段位升降/rank_01.png"));
+        assert!(matcher.is_ignored("ui/废弃/a.png"));
+        assert!(matcher.is_dir_ignored("UI/废弃"));
+        assert!(matcher.is_dir_ignored("UI/废弃/段位升降"));
+        // Prefix boundary safety: UI/废弃2 must NOT be ignored
+        assert!(!matcher.is_ignored("UI/废弃2/btn.png"));
+        assert!(!matcher.is_dir_ignored("UI/废弃2"));
+
+        // Trailing-slash directory rule
+        assert!(matcher.is_ignored("风格测试素材/concept_01.png"));
+        assert!(matcher.is_dir_ignored("风格测试素材"));
+        assert!(!matcher.is_ignored("UI/风格测试素材/concept_01.png"));
+
+        // Any-depth folder name rule (case-insensitive)
+        assert!(matcher.is_ignored("TempDraft/a.png"));
+        assert!(matcher.is_ignored("UI/和风/tempdraft/sub/b.png"));
+        assert!(matcher.is_dir_ignored("UI/和风/tempdraft"));
+        // File named TempDraft without being inside a TempDraft dir should not match dir rule
+        assert!(!matcher.is_ignored("UI/TempDraft"));
+
+        // Literal ASCII bracket folder names (must not be misparsed as glob char class)
+        assert!(matcher.is_ignored("UI/[切图] 旧版/btn_ok.png"));
+        assert!(matcher.is_dir_ignored("UI/[切图] 旧版"));
+
+        // Standard file glob still works
+        assert!(matcher.is_ignored("UI/和风/cache.tmp"));
+        assert!(!matcher.is_ignored("UI/和风/btn_ok.png"));
     }
 }

@@ -14,6 +14,7 @@ export type AgentRiskLevel = "low" | "medium" | "high";
 export interface AgentProfileConfig {
   executable_path: string;
   model: string;
+  reasoning_effort?: string;
   extra_args: string;
 }
 
@@ -43,6 +44,8 @@ export interface AgentToolStatus {
 export interface AgentModelOption {
   id: string;
   label: string;
+  reasoning_levels?: string[];
+  default_reasoning_level?: string;
 }
 
 export interface AgentReviewRecord {
@@ -73,6 +76,21 @@ export interface AgentTestResult {
   error: string | null;
 }
 
+export interface AgentStreamEvent {
+  ts_ms: number;
+  kind: "status" | "tool_start" | "tool_done" | "text_delta" | "stderr" | "usage" | "warning" | string;
+  text: string;
+  tool_name?: string | null;
+  total_tokens?: number | null;
+  chunk_index?: number | null;
+  chunk_total?: number | null;
+}
+
+export interface DirectoryReviewLog {
+  raw_output: string;
+  execution_log: string;
+}
+
 export interface AgentBatchProgressEvent {
   current: number;
   total: number;
@@ -92,6 +110,71 @@ export interface AgentBatchSummary {
   cancelled: boolean;
   batch_summaries: string[];
   errors: string[];
+}
+
+export type ReviewIssueSeverity = "p0" | "p1";
+
+export type ReviewIssueCategory =
+  | "missing_slice"
+  | "wrong_slice"
+  | "edge_clipping_0px"
+  | "naming_typo"
+  | "transparent_waste"
+  | "nine_slice"
+  | "text_spec_conflict"
+  | "other";
+
+export interface NormalizedBBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label: string;
+}
+
+export interface DirectoryReviewIssue {
+  id: string;
+  severity: ReviewIssueSeverity;
+  category: ReviewIssueCategory;
+  module_path: string;
+  target_path: string;
+  reference_path: string;
+  title: string;
+  detail: string;
+  fix_action: string;
+  source: "deterministic" | "ai" | "hybrid" | "manual" | string;
+  target_boxes: NormalizedBBox[];
+  reference_boxes: NormalizedBBox[];
+  pixel_overlay: "none" | "edge_0px" | "alpha_leak" | "transparent_waste" | string;
+  annotated_slice_rel?: string | null;
+  annotated_ref_rel?: string | null;
+  included: boolean;
+}
+
+export interface ReviewStandardConfig {
+  check_missing_slices: boolean;
+  check_wrong_or_broken_slices: boolean;
+  check_edge_clipping_0px: boolean;
+  check_naming_typos: boolean;
+  check_excessive_transparency: boolean;
+  transparent_waste_threshold_pct: number;
+  check_nine_slice_friendly: boolean;
+  check_font_spec_baked_text_conflict: boolean;
+  ignore_ui_logic_and_button_states: boolean;
+  ignore_reference_sheet_defects: boolean;
+  ignore_i18n_baked_text: boolean;
+  ignore_design_spec_copy_diffs: boolean;
+  ignore_code_solvable_effects: boolean;
+  report_output_dir: string;
+  auto_export_bundle: boolean;
+  parallel_submodule_workers: number;
+  custom_ignore_notes: string;
+}
+
+export interface ReexportDirectoryReviewRequest {
+  review_id: number;
+  issues: DirectoryReviewIssue[];
+  output_dir_override?: string | null;
 }
 
 export interface DirectoryAgentReviewRecord {
@@ -116,7 +199,12 @@ export interface DirectoryAgentReviewRecord {
   failed_count: number;
   duration_ms: number;
   created_at: number;
+  has_raw_output?: boolean;
+  issues?: DirectoryReviewIssue[];
+  export_dir?: string;
 }
+
+export type DirectoryReviewMode = "auto" | "workspace" | "chunked";
 
 export interface DirectoryReviewRequest {
   project_id: string;
@@ -128,6 +216,12 @@ export interface DirectoryReviewRequest {
   extra_instruction: string;
   override_tool?: AgentToolKind | null;
   override_model?: string | null;
+  review_mode?: DirectoryReviewMode;
+  reference_paths?: string[] | null;
+  exclude_references_from_items?: boolean;
+  include_linked_projects?: boolean;
+  linked_project_paths?: string[] | null;
+  review_standard?: ReviewStandardConfig | null;
 }
 
 export interface DirectoryReviewRunResult {
@@ -228,6 +322,16 @@ export interface SyncResult {
   previews: SyncPreviewItem[];
 }
 
+export type LinkedProjectRole = "client_code" | "engine_host" | "docs" | "other";
+
+export interface LinkedProjectConfig {
+  name: string;
+  path: string;
+  role: LinkedProjectRole | string;
+  note: string;
+  ai_readonly: boolean;
+}
+
 export interface ProjectConfig {
   scan_trigger_mode: ScanTriggerMode;
   poll_interval_minutes: number;
@@ -240,9 +344,11 @@ export interface ProjectConfig {
   large_file_extensions: string[];
   large_ext_policy: LargeFilePolicy;
   lint_rules: LintRulesConfig;
+  review_standard?: ReviewStandardConfig;
   ai_custom_prompt?: string;
   ai_shared_asset_globs?: string[];
   target_project_root?: string;
+  linked_projects?: LinkedProjectConfig[];
   sync_mappings?: SyncPathMapping[];
   default_export_options?: ExportProcessOptions;
   webhook?: WebhookConfig;
@@ -416,6 +522,7 @@ export interface RevisionEntry {
   last_consumer_note?: string | null;
   agent_review?: AgentReviewRecord | null;
   tags?: string[];
+  ignored_by_rule?: boolean;
 }
 
 export interface ProjectTagCount {

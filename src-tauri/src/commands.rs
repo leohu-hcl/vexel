@@ -1,5 +1,5 @@
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -15,13 +15,15 @@ use artvault_core::config::{
 };
 use artvault_core::models::{
     AgentModelOption, AgentProfileConfig, AgentReviewConfig, AgentReviewRecord, AgentRiskLevel,
-    AgentTestResult, AgentToolKind, AgentToolStatus, AgentVerdict, AssetAnnotation,
-    AssetHistoryPoint, AuditLogEntry, CreateAnnotationRequest, DiffResult,
-    DirectoryAgentReviewRecord, DirectoryReviewRequest, ExportProcessOptions, ExportResult,
-    GcReport, GlobalConfig, GovernanceReport, PixelDiffSummary, Project, ProjectConfig,
-    ProjectOverviewItem, ProjectProfileBundle, ProjectTagCount, ReviewStateRecord, ReviewStatus,
-    ReviewUpdateRequest, Revision, RevisionEntry, ScanPreviewResult, SourceCheckResult,
-    StorageStats, SyncResult, VaultVerifyReport, VisualFeatureBackfillResult, WebhookConfig,
+    AgentStreamEvent, AgentTestResult, AgentToolKind, AgentToolStatus, AgentVerdict,
+    AssetAnnotation, AssetHistoryPoint, AuditLogEntry, CreateAnnotationRequest, DiffResult,
+    DirectoryAgentReviewRecord, DirectoryReviewIssue, DirectoryReviewLog, DirectoryReviewMode,
+    DirectoryReviewRequest, ExportProcessOptions, ExportResult, GcReport, GlobalConfig,
+    GovernanceReport, PixelDiffSummary, Project, ProjectConfig, ProjectOverviewItem,
+    ProjectProfileBundle, ProjectTagCount, ReexportDirectoryReviewRequest, ReviewIssueCategory,
+    ReviewIssueSeverity, ReviewStateRecord, ReviewStatus, ReviewUpdateRequest, Revision,
+    RevisionEntry, ScanPreviewResult, SourceCheckResult, StorageStats, SyncResult,
+    VaultVerifyReport, VisualFeatureBackfillResult, WebhookConfig,
 };
 use artvault_core::storage::{check_source_accessible, normalize_source_path};
 use artvault_core::VaultEngine;
@@ -384,14 +386,16 @@ pub async fn get_revision_entries(
     state: State<'_, AppState>,
     project_id: String,
     revision_selector: String,
+    include_ignored: Option<bool>,
 ) -> Result<Vec<RevisionEntry>, String> {
     let root = state.current_root()?;
     let cache = state.engine_cache.clone();
     let migrated = state.migrated_roots.clone();
+    let include_ignored = include_ignored.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
         AppState::with_cached_engine(&cache, &migrated, &root, |engine| {
             engine
-                .get_revision_entries(&project_id, &revision_selector)
+                .get_revision_entries_with_options(&project_id, &revision_selector, include_ignored)
                 .map_err(|e| e.to_string())
         })
     })
@@ -1242,6 +1246,7 @@ pub async fn test_agent_connection(
 
 #[tauri::command]
 pub async fn run_agent_review_item(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     from_selector: Option<String>,
@@ -1251,11 +1256,18 @@ pub async fn run_agent_review_item(
     override_model: Option<String>,
 ) -> Result<AgentReviewRecord, String> {
     let root = state.current_root()?;
+    let cancel_flag = state.agent_batch_cancel.clone();
+    cancel_flag.store(false, Ordering::SeqCst);
     tokio::task::spawn_blocking(move || {
         let cfg = load_global_config().unwrap_or_default();
         let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let emit_stream = |mut ev: AgentStreamEvent| {
+            ev.chunk_index = Some(1);
+            ev.chunk_total = Some(1);
+            let _ = app.emit("vault:agent-stream", ev);
+        };
         engine
-            .run_agent_review_single(
+            .run_agent_review_single_with_stream(
                 &project_id,
                 from_selector.as_deref(),
                 &to_selector,
@@ -1263,6 +1275,8 @@ pub async fn run_agent_review_item(
                 &cfg.agent_review,
                 override_tool,
                 override_model.as_deref(),
+                Some(&cancel_flag),
+                Some(&emit_stream),
             )
             .map_err(|e| e.to_string())
     })
@@ -1346,7 +1360,12 @@ pub async fn run_agent_review_batch(
                 },
             );
 
-            match artvault_core::agent_review::run_agent_review_for_chunk(
+            let emit_stream = |mut ev: AgentStreamEvent| {
+                ev.chunk_index = Some(c_idx + 1);
+                ev.chunk_total = Some(chunk_total);
+                let _ = app.emit("vault:agent-stream", ev);
+            };
+            match artvault_core::agent_review::run_agent_review_for_chunk_with_stream(
                 &engine,
                 &diff.project_id,
                 &diff.project_name,
@@ -1355,6 +1374,8 @@ pub async fn run_agent_review_batch(
                 &cfg,
                 override_tool,
                 override_model.as_deref(),
+                Some(&cancel_flag),
+                Some(&emit_stream),
             ) {
                 Ok((bsum, results)) => {
                     if !bsum.is_empty() {
@@ -1402,6 +1423,10 @@ pub async fn run_agent_review_batch(
                     }
                 }
                 Err(chunk_err) => {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        cancelled = true;
+                        break;
+                    }
                     let err_str = chunk_err.to_string();
                     if errors.len() < 10 {
                         errors.push(err_str.clone());
@@ -1482,6 +1507,22 @@ pub async fn get_directory_agent_review_history(
 }
 
 #[tauri::command]
+pub async fn get_directory_agent_review_log(
+    state: State<'_, AppState>,
+    review_id: i64,
+) -> Result<DirectoryReviewLog, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        engine
+            .get_directory_agent_review_log(review_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn run_agent_review_directory(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1538,13 +1579,43 @@ pub async fn run_agent_review_directory(
             return Err("该目录下没有可审核的美术资源".to_string());
         }
 
-        let target_entries: Vec<&RevisionEntry> = dir_entries
+        let active_tool = req.override_tool.unwrap_or(cfg.active_tool);
+        let collected_refs = artvault_core::agent_review::collect_directory_references(
+            &norm_dir,
+            &dir_entries,
+            &all_entries,
+            req.reference_paths.as_deref(),
+        );
+        let ref_entries = collected_refs.refs;
+        let inherited_parent_paths = collected_refs.inherited_parent_paths;
+        let ref_path_set: HashSet<&str> =
+            ref_entries.iter().map(|e| e.rel_path.as_str()).collect();
+
+        // Separate slice review queue from reference/spec/annotation anchors.
+        // If a directory contains ONLY reference sheets (no slices), fall back to reviewing them directly.
+        let (slice_candidates, effective_exclude_refs): (Vec<&RevisionEntry>, bool) =
+            if req.exclude_references_from_items {
+                let non_refs: Vec<&RevisionEntry> = dir_entries
+                    .iter()
+                    .copied()
+                    .filter(|e| !ref_path_set.contains(e.rel_path.as_str()))
+                    .collect();
+                if non_refs.is_empty() {
+                    (dir_entries.clone(), false)
+                } else {
+                    (non_refs, true)
+                }
+            } else {
+                (dir_entries.clone(), false)
+            };
+
+        let target_entries: Vec<&RevisionEntry> = slice_candidates
             .iter()
             .copied()
             .filter(|e| !(req.skip_already_reviewed && e.agent_review.is_some()))
             .collect();
 
-        let total_in_dir = dir_entries.len();
+        let total_in_dir = slice_candidates.len();
         let skipped = total_in_dir.saturating_sub(target_entries.len());
 
         if target_entries.is_empty() {
@@ -1567,27 +1638,118 @@ pub async fn run_agent_review_directory(
             .or_else(|| project.latest_revision_id.clone())
             .unwrap_or_default();
 
-        let target_paths: Vec<String> = target_entries.iter().map(|e| e.rel_path.clone()).collect();
-        let chunks =
-            artvault_core::agent_review::group_paths_into_chunks(&target_paths, cfg.batch_chunk_size);
-        let chunk_total = chunks.len();
         let total_to_review = target_entries.len();
+        let supports_workspace =
+            artvault_core::agent_review::tool_supports_workspace_mode(active_tool);
+        let use_workspace_mode = match req.review_mode {
+            DirectoryReviewMode::Workspace => supports_workspace,
+            DirectoryReviewMode::Chunked => false,
+            DirectoryReviewMode::Auto => supports_workspace,
+        };
+
+        let active_linked_projects: Vec<artvault_core::models::LinkedProjectConfig> =
+            if !req.include_linked_projects {
+                Vec::new()
+            } else if let Some(explicit_paths) = &req.linked_project_paths {
+                let wanted: HashSet<String> = explicit_paths
+                    .iter()
+                    .map(|p| p.trim().replace('/', "\\").to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                project
+                    .config
+                    .linked_projects
+                    .iter()
+                    .filter(|lp| {
+                        let norm = lp.path.trim().replace('/', "\\").to_lowercase();
+                        !norm.is_empty() && wanted.contains(&norm)
+                    })
+                    .cloned()
+                    .map(|mut lp| {
+                        lp.ai_readonly = true;
+                        lp
+                    })
+                    .collect()
+            } else {
+                project
+                    .config
+                    .linked_projects
+                    .iter()
+                    .filter(|lp| lp.ai_readonly && !lp.path.trim().is_empty())
+                    .cloned()
+                    .collect()
+            };
+
+        let effective_standard = req
+            .review_standard
+            .clone()
+            .unwrap_or_else(|| project.config.review_standard.clone());
+
+        let run_wall_start = std::time::Instant::now();
+        let _ = app.emit(
+            "vault:agent-stream",
+            AgentStreamEvent {
+                ts_ms: chrono::Utc::now().timestamp_millis(),
+                kind: "status".into(),
+                text: format!(
+                    "正在执行确定性像素体检与宿主/关联工程预扫描（{} 张待审切图）...",
+                    target_entries.len()
+                ),
+                tool_name: None,
+                total_tokens: None,
+                chunk_index: None,
+                chunk_total: None,
+            },
+        );
+        let precheck = artvault_core::review_precheck::run_directory_precheck(
+            engine.vault_root(),
+            &norm_dir,
+            &target_entries,
+            &all_entries,
+            &effective_standard,
+            &project.config.target_project_root,
+            &active_linked_projects,
+        );
+        let pre_p0 = precheck
+            .issues
+            .iter()
+            .filter(|i| i.severity == ReviewIssueSeverity::P0)
+            .count();
+        let pre_p1 = precheck
+            .issues
+            .iter()
+            .filter(|i| i.severity == ReviewIssueSeverity::P1)
+            .count();
+        let _ = app.emit(
+            "vault:agent-stream",
+            AgentStreamEvent {
+                ts_ms: chrono::Utc::now().timestamp_millis(),
+                kind: "status".into(),
+                text: format!(
+                    "前置体检完成：程序实测命中 P0 {} 项 · P1 {} 项 · 宿主资产索引 {} 项 · 关联代码线索 {} 条",
+                    pre_p0,
+                    pre_p1,
+                    precheck.external_context.host_summary_lines.len(),
+                    precheck.external_context.linked_code_lines.len(),
+                ),
+                tool_name: None,
+                total_tokens: None,
+                chunk_index: None,
+                chunk_total: None,
+            },
+        );
 
         let mut completed = 0usize;
         let mut succeeded = 0usize;
         let mut failed = 0usize;
         let mut cancelled = false;
-        let mut total_duration_ms = 0u64;
-        let mut tool_used = req.override_tool.unwrap_or(cfg.active_tool).as_str().to_string();
-        let mut model_used = req
-            .override_model
-            .clone()
-            .unwrap_or_else(|| {
-                cfg.profiles
-                    .get(&tool_used)
-                    .map(|p| p.model.clone())
-                    .unwrap_or_default()
-            });
+        let mut tool_used = active_tool.as_str().to_string();
+        let mut model_used = req.override_model.clone().unwrap_or_else(|| {
+            cfg.profiles
+                .get(&tool_used)
+                .map(|p| p.model.clone())
+                .unwrap_or_default()
+        });
         if model_used.trim().is_empty() {
             model_used = "default".to_string();
         }
@@ -1597,6 +1759,9 @@ pub async fn run_agent_review_directory(
         let mut consistency_issues: Vec<String> = Vec::new();
         let mut recommendations: Vec<String> = Vec::new();
         let mut art_feedback_parts: Vec<String> = Vec::new();
+        let mut collected_ai_issues: Vec<DirectoryReviewIssue> = Vec::new();
+        let mut raw_output_parts: Vec<String> = Vec::new();
+        let mut execution_log_parts: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
 
         let mut saw_needs_review = false;
@@ -1612,106 +1777,98 @@ pub async fn run_agent_review_directory(
             }
         };
 
-        for (c_idx, chunk_paths) in chunks.into_iter().enumerate() {
-            if cancel_flag.load(Ordering::SeqCst) {
-                cancelled = true;
-                break;
-            }
-            let chunk_entries: Vec<&RevisionEntry> = chunk_paths
-                .iter()
-                .filter_map(|p| target_entries.iter().copied().find(|e| &e.rel_path == p))
-                .collect();
-            if chunk_entries.is_empty() {
-                continue;
-            }
+        let dir_label = if norm_dir.is_empty() {
+            "根目录"
+        } else {
+            norm_dir.as_str()
+        };
 
-            let dir_label = if norm_dir.is_empty() { "根目录" } else { norm_dir.as_str() };
-            let _ = app.emit(
-                "vault:agent-batch-progress",
-                AgentBatchProgressEvent {
-                    current: completed,
-                    total: total_to_review,
-                    chunk_index: c_idx + 1,
-                    chunk_total,
-                    rel_path: format!(
-                        "目录 [{}] 联合审核第 {}/{} 批（{} 项）",
-                        dir_label,
-                        c_idx + 1,
-                        chunk_total,
-                        chunk_entries.len()
-                    ),
-                    ok: true,
-                    record: None,
-                    error: None,
-                },
-            );
-
-            match artvault_core::agent_review::run_agent_review_for_directory_chunk(
-                &engine,
-                &project.id,
-                &project.name,
-                &norm_dir,
-                &chunk_entries,
-                &dir_entries,
-                &all_entries,
-                &req.extra_instruction,
-                &cfg,
-                req.override_tool,
-                req.override_model.as_deref(),
-            ) {
-                Ok(outcome) => {
-                    tool_used = outcome.tool_used;
-                    model_used = outcome.model_used;
-                    total_duration_ms = total_duration_ms.saturating_add(outcome.duration_ms);
-                    if !outcome.summary.trim().is_empty() {
+        // Shared outcome collector used by Workspace (single/parallel) and Module-chunked modes
+        macro_rules! record_chunk_outcome {
+            ($outcome:expr, $c_idx:expr, $chunk_total:expr, $label:expr, $emit_items:expr) => {{
+                let outcome = $outcome;
+                tool_used = outcome.tool_used;
+                model_used = outcome.model_used;
+                if !outcome.raw_output.trim().is_empty() {
+                    if $chunk_total > 1 {
+                        raw_output_parts.push(format!(
+                            "===== [{}] 第 {}/{} 模块原始输出 =====\n{}",
+                            $label,
+                            $c_idx + 1,
+                            $chunk_total,
+                            outcome.raw_output.trim()
+                        ));
+                    } else {
+                        raw_output_parts.push(outcome.raw_output.trim().to_string());
+                    }
+                }
+                if !outcome.execution_log.trim().is_empty() {
+                    if $chunk_total > 1 {
+                        execution_log_parts.push(format!(
+                            "===== [{}] 第 {}/{} 模块执行日志 =====\n{}",
+                            $label,
+                            $c_idx + 1,
+                            $chunk_total,
+                            outcome.execution_log.trim()
+                        ));
+                    } else {
+                        execution_log_parts.push(outcome.execution_log.trim().to_string());
+                    }
+                }
+                if !outcome.summary.trim().is_empty() {
+                    if $chunk_total > 1 && !$label.is_empty() {
+                        summaries.push(format!("[{}] {}", $label, outcome.summary.trim()));
+                    } else {
                         summaries.push(outcome.summary);
                     }
-                    push_unique(&mut missing_assets, outcome.missing_assets);
-                    push_unique(&mut consistency_issues, outcome.consistency_issues);
-                    push_unique(&mut recommendations, outcome.recommendations);
-                    if !outcome.art_feedback.trim().is_empty() {
-                        art_feedback_parts.push(outcome.art_feedback.trim().to_string());
+                }
+                push_unique(&mut missing_assets, outcome.missing_assets);
+                push_unique(&mut consistency_issues, outcome.consistency_issues);
+                push_unique(&mut recommendations, outcome.recommendations);
+                if !outcome.art_feedback.trim().is_empty() {
+                    art_feedback_parts.push(outcome.art_feedback.trim().to_string());
+                }
+                collected_ai_issues.extend(outcome.issues);
+                if let Some(ov) = outcome.overall_verdict {
+                    if ov == AgentVerdict::NeedsReview {
+                        saw_needs_review = true;
+                    } else if ov == AgentVerdict::Approve {
+                        saw_approve = true;
                     }
-                    if let Some(ov) = outcome.overall_verdict {
-                        if ov == AgentVerdict::NeedsReview {
-                            saw_needs_review = true;
-                        } else if ov == AgentVerdict::Approve {
-                            saw_approve = true;
-                        }
+                }
+                if let Some(orisk) = outcome.overall_risk {
+                    if orisk == AgentRiskLevel::High {
+                        max_risk = AgentRiskLevel::High;
+                    } else if orisk == AgentRiskLevel::Medium && max_risk == AgentRiskLevel::Low {
+                        max_risk = AgentRiskLevel::Medium;
                     }
-                    if let Some(orisk) = outcome.overall_risk {
-                        if orisk == AgentRiskLevel::High {
-                            max_risk = AgentRiskLevel::High;
-                        } else if orisk == AgentRiskLevel::Medium && max_risk == AgentRiskLevel::Low
-                        {
-                            max_risk = AgentRiskLevel::Medium;
-                        }
-                    }
+                }
 
-                    for (rel_path, item_res) in outcome.item_results {
-                        completed += 1;
-                        match item_res {
-                            Ok(rec) => {
-                                succeeded += 1;
-                                if rec.verdict == AgentVerdict::NeedsReview {
-                                    saw_needs_review = true;
-                                } else if rec.verdict == AgentVerdict::Approve {
-                                    saw_approve = true;
-                                }
-                                if rec.risk == AgentRiskLevel::High {
-                                    max_risk = AgentRiskLevel::High;
-                                } else if rec.risk == AgentRiskLevel::Medium
-                                    && max_risk == AgentRiskLevel::Low
-                                {
-                                    max_risk = AgentRiskLevel::Medium;
-                                }
+                for (rel_path, item_res) in outcome.item_results {
+                    completed += 1;
+                    match item_res {
+                        Ok(rec) => {
+                            succeeded += 1;
+                            if rec.verdict == AgentVerdict::NeedsReview {
+                                saw_needs_review = true;
+                            } else if rec.verdict == AgentVerdict::Approve {
+                                saw_approve = true;
+                            }
+                            if rec.risk == AgentRiskLevel::High {
+                                max_risk = AgentRiskLevel::High;
+                            } else if rec.risk == AgentRiskLevel::Medium
+                                && max_risk == AgentRiskLevel::Low
+                            {
+                                max_risk = AgentRiskLevel::Medium;
+                            }
+                            if $emit_items {
                                 let _ = app.emit(
                                     "vault:agent-batch-progress",
                                     AgentBatchProgressEvent {
                                         current: completed,
                                         total: total_to_review,
-                                        chunk_index: c_idx + 1,
-                                        chunk_total,
+                                        chunk_index: $c_idx + 1,
+                                        chunk_total: $chunk_total,
                                         rel_path,
                                         ok: true,
                                         record: Some(rec),
@@ -1719,18 +1876,20 @@ pub async fn run_agent_review_directory(
                                     },
                                 );
                             }
-                            Err(err_msg) => {
-                                failed += 1;
-                                if errors.len() < 10 {
-                                    errors.push(format!("{}: {}", rel_path, err_msg));
-                                }
+                        }
+                        Err(err_msg) => {
+                            failed += 1;
+                            if errors.len() < 10 {
+                                errors.push(format!("{}: {}", rel_path, err_msg));
+                            }
+                            if $emit_items {
                                 let _ = app.emit(
                                     "vault:agent-batch-progress",
                                     AgentBatchProgressEvent {
                                         current: completed,
                                         total: total_to_review,
-                                        chunk_index: c_idx + 1,
-                                        chunk_total,
+                                        chunk_index: $c_idx + 1,
+                                        chunk_total: $chunk_total,
                                         rel_path,
                                         ok: false,
                                         record: None,
@@ -1741,33 +1900,553 @@ pub async fn run_agent_review_directory(
                         }
                     }
                 }
-                Err(chunk_err) => {
-                    let err_str = chunk_err.to_string();
-                    if errors.len() < 10 {
-                        errors.push(err_str.clone());
+            }};
+        }
+
+        if use_workspace_mode {
+            let plans = artvault_core::agent_review::plan_workspace_submodules(
+                &norm_dir,
+                &target_entries,
+                &ref_entries,
+                &inherited_parent_paths,
+                &dir_entries,
+            );
+
+            if plans.len() <= 1 {
+                let _ = app.emit(
+                    "vault:agent-batch-progress",
+                    AgentBatchProgressEvent {
+                        current: 0,
+                        total: total_to_review,
+                        chunk_index: 1,
+                        chunk_total: 1,
+                        rel_path: format!(
+                            "工作区自主探索 [{}]（{} 张基准图 · {} 项切图）",
+                            dir_label,
+                            ref_entries.len(),
+                            total_to_review
+                        ),
+                        ok: true,
+                        record: None,
+                        error: None,
+                    },
+                );
+
+                let emit_stream = |mut ev: AgentStreamEvent| {
+                    ev.chunk_index = Some(1);
+                    ev.chunk_total = Some(1);
+                    let _ = app.emit("vault:agent-stream", ev);
+                };
+
+                match artvault_core::agent_review::run_agent_review_directory_workspace_with_stream(
+                    &engine,
+                    &project.id,
+                    &project.name,
+                    &norm_dir,
+                    &target_entries,
+                    &ref_entries,
+                    &inherited_parent_paths,
+                    &dir_entries,
+                    &all_entries,
+                    &active_linked_projects,
+                    &effective_standard,
+                    Some(&precheck),
+                    effective_exclude_refs,
+                    &req.extra_instruction,
+                    &cfg,
+                    req.override_tool,
+                    req.override_model.as_deref(),
+                    Some(&cancel_flag),
+                    Some(&emit_stream),
+                ) {
+                    Ok(outcome) => {
+                        record_chunk_outcome!(outcome, 0usize, 1usize, dir_label, true);
                     }
-                    for entry in chunk_entries {
-                        completed += 1;
-                        failed += 1;
-                        let _ = app.emit(
-                            "vault:agent-batch-progress",
-                            AgentBatchProgressEvent {
-                                current: completed,
-                                total: total_to_review,
-                                chunk_index: c_idx + 1,
-                                chunk_total,
-                                rel_path: entry.rel_path.clone(),
-                                ok: false,
-                                record: None,
-                                error: Some(err_str.clone()),
-                            },
-                        );
+                    Err(ws_err) => {
+                        if cancel_flag.load(Ordering::SeqCst) {
+                            cancelled = true;
+                        } else {
+                            let err_str = ws_err.to_string();
+                            if errors.len() < 10 {
+                                errors.push(err_str.clone());
+                            }
+                            for entry in &target_entries {
+                                completed += 1;
+                                failed += 1;
+                                let _ = app.emit(
+                                    "vault:agent-batch-progress",
+                                    AgentBatchProgressEvent {
+                                        current: completed,
+                                        total: total_to_review,
+                                        chunk_index: 1,
+                                        chunk_total: 1,
+                                        rel_path: entry.rel_path.clone(),
+                                        ok: false,
+                                        record: None,
+                                        error: Some(err_str.clone()),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Parallel submodule workspace mode: split multi-module directories into isolated
+                // concurrent read-only workspaces with incremental per-module DB persistence.
+                let plan_total = plans.len();
+                let worker_count = effective_standard
+                    .parallel_submodule_workers
+                    .clamp(1, 4)
+                    .min(plan_total);
+                let mod_names: Vec<&str> = plans.iter().map(|p| p.label.as_str()).collect();
+                let _ = app.emit(
+                    "vault:agent-stream",
+                    AgentStreamEvent {
+                        ts_ms: chrono::Utc::now().timestamp_millis(),
+                        kind: "status".into(),
+                        text: format!(
+                            "已拆分为 {} 个独立子模块工作区（{} 并发，增量落库）：{}",
+                            plan_total,
+                            worker_count,
+                            mod_names.join(" · ")
+                        ),
+                        tool_name: None,
+                        total_tokens: None,
+                        chunk_index: Some(1),
+                        chunk_total: Some(plan_total),
+                    },
+                );
+                let _ = app.emit(
+                    "vault:agent-batch-progress",
+                    AgentBatchProgressEvent {
+                        current: 0,
+                        total: total_to_review,
+                        chunk_index: 1,
+                        chunk_total: plan_total,
+                        rel_path: format!(
+                            "并发工作区验收 [{}]（{} 个子模块 · {} 并发 · {} 项切图）",
+                            dir_label, plan_total, worker_count, total_to_review
+                        ),
+                        ok: true,
+                        record: None,
+                        error: None,
+                    },
+                );
+
+                let queue: Mutex<VecDeque<usize>> = Mutex::new((0..plan_total).collect());
+                let results: Mutex<
+                    Vec<(
+                        usize,
+                        Result<artvault_core::agent_review::DirectoryChunkOutcome, String>,
+                    )>,
+                > = Mutex::new(Vec::with_capacity(plan_total));
+                let live_completed = Mutex::new(0usize);
+
+                std::thread::scope(|scope| {
+                    for _ in 0..worker_count {
+                        let queue_ref = &queue;
+                        let results_ref = &results;
+                        let live_completed_ref = &live_completed;
+                        let plans_ref = &plans;
+                        let root_ref = &root;
+                        let project_ref = &project;
+                        let all_entries_ref = &all_entries;
+                        let linked_ref = &active_linked_projects;
+                        let std_ref = &effective_standard;
+                        let precheck_ref = &precheck;
+                        let req_ref = &req;
+                        let cfg_ref = &cfg;
+                        let cancel_ref = &cancel_flag;
+                        let app_ref = &app;
+
+                        scope.spawn(move || loop {
+                            if cancel_ref.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            let next_idx = {
+                                let mut q = queue_ref.lock().unwrap_or_else(|e| e.into_inner());
+                                q.pop_front()
+                            };
+                            let Some(p_idx) = next_idx else {
+                                break;
+                            };
+                            let plan = &plans_ref[p_idx];
+                            let mod_engine = match VaultEngine::open_fast(root_ref) {
+                                Ok(e) => e,
+                                Err(e) => {
+                                    results_ref
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .push((p_idx, Err(e.to_string())));
+                                    continue;
+                                }
+                            };
+                            let mod_precheck = precheck_ref.scoped_to_targets(&plan.target_entries);
+                            let mod_label = plan.label.clone();
+
+                            let emit_stream = |mut ev: AgentStreamEvent| {
+                                ev.chunk_index = Some(p_idx + 1);
+                                ev.chunk_total = Some(plan_total);
+                                if ev.kind != "text_delta" {
+                                    ev.text = format!("[{}] {}", mod_label, ev.text);
+                                }
+                                let _ = app_ref.emit("vault:agent-stream", ev);
+                            };
+
+                            let run_res = artvault_core::agent_review::run_agent_review_directory_workspace_with_stream(
+                                &mod_engine,
+                                &project_ref.id,
+                                &project_ref.name,
+                                &plan.module_dir,
+                                &plan.target_entries,
+                                &plan.ref_entries,
+                                &plan.inherited_parent_paths,
+                                &plan.all_module_entries,
+                                all_entries_ref,
+                                linked_ref,
+                                std_ref,
+                                Some(&mod_precheck),
+                                effective_exclude_refs,
+                                &req_ref.extra_instruction,
+                                cfg_ref,
+                                req_ref.override_tool,
+                                req_ref.override_model.as_deref(),
+                                Some(cancel_ref),
+                                Some(&emit_stream),
+                            )
+                            .map_err(|e| e.to_string());
+
+                            // Emit incremental per-item progress immediately as each submodule lands in SQLite
+                            match &run_res {
+                                Ok(outcome) => {
+                                    for (rel_path, item_res) in &outcome.item_results {
+                                        let cur = {
+                                            let mut c = live_completed_ref
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner());
+                                            *c += 1;
+                                            *c
+                                        };
+                                        match item_res {
+                                            Ok(rec) => {
+                                                let _ = app_ref.emit(
+                                                    "vault:agent-batch-progress",
+                                                    AgentBatchProgressEvent {
+                                                        current: cur,
+                                                        total: total_to_review,
+                                                        chunk_index: p_idx + 1,
+                                                        chunk_total: plan_total,
+                                                        rel_path: rel_path.clone(),
+                                                        ok: true,
+                                                        record: Some(rec.clone()),
+                                                        error: None,
+                                                    },
+                                                );
+                                            }
+                                            Err(err_msg) => {
+                                                let _ = app_ref.emit(
+                                                    "vault:agent-batch-progress",
+                                                    AgentBatchProgressEvent {
+                                                        current: cur,
+                                                        total: total_to_review,
+                                                        chunk_index: p_idx + 1,
+                                                        chunk_total: plan_total,
+                                                        rel_path: rel_path.clone(),
+                                                        ok: false,
+                                                        record: None,
+                                                        error: Some(err_msg.clone()),
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                    let _ = app_ref.emit(
+                                        "vault:agent-stream",
+                                        AgentStreamEvent {
+                                            ts_ms: chrono::Utc::now().timestamp_millis(),
+                                            kind: "status".into(),
+                                            text: format!(
+                                                "[{}] 模块验收完成并已落库（{} 项切图 · {} 条结构化问题）",
+                                                plan.label,
+                                                outcome.item_results.len(),
+                                                outcome.issues.len()
+                                            ),
+                                            tool_name: None,
+                                            total_tokens: None,
+                                            chunk_index: Some(p_idx + 1),
+                                            chunk_total: Some(plan_total),
+                                        },
+                                    );
+                                }
+                                Err(err_str) => {
+                                    if !cancel_ref.load(Ordering::SeqCst) {
+                                        for entry in &plan.target_entries {
+                                            let cur = {
+                                                let mut c = live_completed_ref
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                *c += 1;
+                                                *c
+                                            };
+                                            let _ = app_ref.emit(
+                                                "vault:agent-batch-progress",
+                                                AgentBatchProgressEvent {
+                                                    current: cur,
+                                                    total: total_to_review,
+                                                    chunk_index: p_idx + 1,
+                                                    chunk_total: plan_total,
+                                                    rel_path: entry.rel_path.clone(),
+                                                    ok: false,
+                                                    record: None,
+                                                    error: Some(err_str.clone()),
+                                                },
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+
+                            results_ref
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((p_idx, run_res));
+                        });
+                    }
+                });
+
+                if cancel_flag.load(Ordering::SeqCst) {
+                    cancelled = true;
+                }
+                let mut gathered = results.into_inner().unwrap_or_default();
+                gathered.sort_by_key(|(idx, _)| *idx);
+                for (p_idx, mod_res) in gathered {
+                    let plan = &plans[p_idx];
+                    match mod_res {
+                        Ok(outcome) => {
+                            record_chunk_outcome!(outcome, p_idx, plan_total, plan.label.as_str(), false);
+                        }
+                        Err(err_str) => {
+                            if !cancel_flag.load(Ordering::SeqCst) {
+                                if errors.len() < 10 {
+                                    errors.push(format!("[{}] {}", plan.label, err_str));
+                                }
+                                completed += plan.target_entries.len();
+                                failed += plan.target_entries.len();
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if req.review_mode == DirectoryReviewMode::Workspace && !supports_workspace {
+                let _ = app.emit(
+                    "vault:agent-stream",
+                    AgentStreamEvent {
+                        ts_ms: chrono::Utc::now().timestamp_millis(),
+                        kind: "warning".into(),
+                        text: format!(
+                            "{} 不支持工作区自主探索模式，已自动切换为「按模块分批（每批带齐基准图）」",
+                            active_tool.display_name()
+                        ),
+                        tool_name: None,
+                        total_tokens: None,
+                        chunk_index: None,
+                        chunk_total: None,
+                    },
+                );
+            }
+
+            let target_paths: Vec<String> =
+                target_entries.iter().map(|e| e.rel_path.clone()).collect();
+            let chunks = artvault_core::agent_review::group_paths_by_module_chunks(
+                &target_paths,
+                cfg.batch_chunk_size,
+            );
+            let chunk_total = chunks.len();
+
+            for (c_idx, chunk_paths) in chunks.into_iter().enumerate() {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    cancelled = true;
+                    break;
+                }
+                let chunk_entries: Vec<&RevisionEntry> = chunk_paths
+                    .iter()
+                    .filter_map(|p| target_entries.iter().copied().find(|e| &e.rel_path == p))
+                    .collect();
+                if chunk_entries.is_empty() {
+                    continue;
+                }
+
+                // Match ONLY this module's own + matched ancestor reference sheets
+                let sub_dir = chunk_entries[0]
+                    .rel_path
+                    .rsplit_once('/')
+                    .map(|(d, _)| d)
+                    .unwrap_or("");
+                let mut module_refs = artvault_core::agent_review::match_references_for_subfolder(
+                    sub_dir,
+                    &ref_entries,
+                );
+                if module_refs.is_empty() && ref_entries.len() <= 8 {
+                    module_refs = ref_entries.clone();
+                }
+
+                let mut prev_ctx = String::new();
+                if !summaries.is_empty() {
+                    prev_ctx.push_str(&format!(
+                        "- 前序批次总评：{}\n",
+                        summaries
+                            .iter()
+                            .rev()
+                            .take(3)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("；")
+                    ));
+                }
+                if !missing_assets.is_empty() {
+                    prev_ctx.push_str(&format!(
+                        "- 已记录漏切：{} 项（{}）\n",
+                        missing_assets.len(),
+                        missing_assets
+                            .iter()
+                            .take(6)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    ));
+                }
+
+                let chunk_label = if sub_dir.is_empty() { dir_label } else { sub_dir };
+                let _ = app.emit(
+                    "vault:agent-batch-progress",
+                    AgentBatchProgressEvent {
+                        current: completed,
+                        total: total_to_review,
+                        chunk_index: c_idx + 1,
+                        chunk_total,
+                        rel_path: format!(
+                            "模块 [{}] 第 {}/{} 批（{} 张基准图 · {} 项切图）",
+                            chunk_label,
+                            c_idx + 1,
+                            chunk_total,
+                            module_refs.len(),
+                            chunk_entries.len()
+                        ),
+                        ok: true,
+                        record: None,
+                        error: None,
+                    },
+                );
+
+                let emit_stream = |mut ev: AgentStreamEvent| {
+                    ev.chunk_index = Some(c_idx + 1);
+                    ev.chunk_total = Some(chunk_total);
+                    let _ = app.emit("vault:agent-stream", ev);
+                };
+                let chunk_precheck = precheck.scoped_to_targets(&chunk_entries);
+                match artvault_core::agent_review::run_agent_review_for_directory_chunk_with_refs_and_stream(
+                    &engine,
+                    &project.id,
+                    &project.name,
+                    &norm_dir,
+                    &chunk_entries,
+                    &module_refs,
+                    &dir_entries,
+                    &all_entries,
+                    &active_linked_projects,
+                    &effective_standard,
+                    Some(&chunk_precheck),
+                    &prev_ctx,
+                    &req.extra_instruction,
+                    &cfg,
+                    req.override_tool,
+                    req.override_model.as_deref(),
+                    Some(&cancel_flag),
+                    Some(&emit_stream),
+                ) {
+                    Ok(outcome) => {
+                        record_chunk_outcome!(outcome, c_idx, chunk_total, chunk_label, true);
+                    }
+                    Err(chunk_err) => {
+                        if cancel_flag.load(Ordering::SeqCst) {
+                            cancelled = true;
+                            break;
+                        }
+                        let err_str = chunk_err.to_string();
+                        if errors.len() < 10 {
+                            errors.push(err_str.clone());
+                        }
+                        for entry in chunk_entries {
+                            completed += 1;
+                            failed += 1;
+                            let _ = app.emit(
+                                "vault:agent-batch-progress",
+                                AgentBatchProgressEvent {
+                                    current: completed,
+                                    total: total_to_review,
+                                    chunk_index: c_idx + 1,
+                                    chunk_total,
+                                    rel_path: entry.rel_path.clone(),
+                                    ok: false,
+                                    record: None,
+                                    error: Some(err_str.clone()),
+                                },
+                            );
+                        }
                     }
                 }
             }
         }
 
-        let overall_verdict = if saw_needs_review
+        // Synthesize fallback structured issues if AI returned legacy lists without `issues`
+        if collected_ai_issues.is_empty() {
+            for m in &missing_assets {
+                collected_ai_issues.push(DirectoryReviewIssue {
+                    severity: ReviewIssueSeverity::P0,
+                    category: ReviewIssueCategory::MissingSlice,
+                    module_path: norm_dir.clone(),
+                    title: m.chars().take(48).collect(),
+                    detail: m.clone(),
+                    fix_action: "请对照效果图/标注图补齐该切图。".into(),
+                    source: "ai".into(),
+                    included: true,
+                    ..Default::default()
+                });
+            }
+            for c in &consistency_issues {
+                collected_ai_issues.push(DirectoryReviewIssue {
+                    severity: ReviewIssueSeverity::P1,
+                    category: ReviewIssueCategory::Other,
+                    module_path: norm_dir.clone(),
+                    title: c.chars().take(48).collect(),
+                    detail: c.clone(),
+                    fix_action: "请确认并按规范调整。".into(),
+                    source: "ai".into(),
+                    included: true,
+                    ..Default::default()
+                });
+            }
+        }
+
+        let mut final_issues = artvault_core::review_precheck::merge_and_normalize_issues(
+            precheck.issues,
+            collected_ai_issues,
+            &effective_standard,
+        );
+
+        let p0_count = final_issues
+            .iter()
+            .filter(|i| i.included && i.severity == ReviewIssueSeverity::P0)
+            .count();
+        let p1_count = final_issues
+            .iter()
+            .filter(|i| i.included && i.severity == ReviewIssueSeverity::P1)
+            .count();
+
+        let overall_verdict = if p0_count > 0
+            || p1_count > 0
+            || saw_needs_review
             || !missing_assets.is_empty()
             || !consistency_issues.is_empty()
             || failed > 0
@@ -1778,7 +2457,9 @@ pub async fn run_agent_review_directory(
         } else {
             AgentVerdict::Ignore
         };
-        if (!missing_assets.is_empty() || !consistency_issues.is_empty())
+        if p0_count > 0 {
+            max_risk = AgentRiskLevel::High;
+        } else if (p1_count > 0 || !missing_assets.is_empty() || !consistency_issues.is_empty())
             && max_risk == AgentRiskLevel::Low
         {
             max_risk = AgentRiskLevel::Medium;
@@ -1788,17 +2469,87 @@ pub async fn run_agent_review_directory(
             summaries.join(" | ")
         } else if succeeded > 0 {
             format!(
-                "已完成目录 {} 审核（通过/处理 {} 项，跳过 {} 项）",
+                "已完成目录 {} 审核（通过/处理 {} 项，跳过 {} 项，P0 {} / P1 {}）",
                 if norm_dir.is_empty() { "/" } else { &norm_dir },
                 succeeded,
-                skipped
+                skipped,
+                p0_count,
+                p1_count
             )
         } else {
             "目录审核未能成功获取有效结果".to_string()
         };
 
-        let art_feedback = art_feedback_parts.join("\n");
-        let saved_record = if succeeded > 0 || !summaries.is_empty() {
+        let art_feedback = if !final_issues.is_empty() {
+            artvault_core::review_export::build_artist_feedback_from_issues(&norm_dir, &final_issues)
+        } else {
+            art_feedback_parts.join("\n")
+        };
+
+        let total_duration_ms = run_wall_start.elapsed().as_millis() as u64;
+        let combined_raw_output = raw_output_parts.join("\n\n");
+        let combined_exec_log = execution_log_parts.join("\n\n");
+
+        // Auto-export standardized review directory (`report.html`, `report.md`, `report.json`, `annotated/`)
+        let mut export_dir = String::new();
+        let has_valid_result = succeeded > 0 || !summaries.is_empty() || !final_issues.is_empty();
+        if has_valid_result && effective_standard.auto_export_bundle {
+            match artvault_core::review_export::export_directory_review_bundle(
+                engine.vault_root(),
+                &project.id,
+                &project.name,
+                &rev_id,
+                &norm_dir,
+                &tool_used,
+                &model_used,
+                &combined_summary,
+                &all_entries,
+                &final_issues,
+                Some(&precheck.metrics),
+                &effective_standard,
+                None,
+            ) {
+                Ok((bundle_res, updated_issues)) => {
+                    final_issues = updated_issues;
+                    export_dir = bundle_res.export_dir.clone();
+                    let _ = app.emit(
+                        "vault:agent-stream",
+                        AgentStreamEvent {
+                            ts_ms: chrono::Utc::now().timestamp_millis(),
+                            kind: "status".into(),
+                            text: format!(
+                                "已自动生成标准化审核目录：{}（P0 {} / P1 {} · {} 张标注切图 · {} 张基准标注图）",
+                                bundle_res.export_dir,
+                                bundle_res.p0_count,
+                                bundle_res.p1_count,
+                                bundle_res.annotated_slice_count,
+                                bundle_res.annotated_ref_count,
+                            ),
+                            tool_name: None,
+                            total_tokens: None,
+                            chunk_index: None,
+                            chunk_total: None,
+                        },
+                    );
+                }
+                Err(exp_err) => {
+                    let _ = app.emit(
+                        "vault:agent-stream",
+                        AgentStreamEvent {
+                            ts_ms: chrono::Utc::now().timestamp_millis(),
+                            kind: "warning".into(),
+                            text: format!("自动导出审核目录失败（审核记录仍已保存）：{}", exp_err),
+                            tool_name: None,
+                            total_tokens: None,
+                            chunk_index: None,
+                            chunk_total: None,
+                        },
+                    );
+                }
+            }
+        }
+
+        let saved_record = if has_valid_result {
             Some(
                 engine
                     .record_directory_agent_review(
@@ -1821,6 +2572,10 @@ pub async fn run_agent_review_directory(
                         skipped,
                         failed,
                         total_duration_ms,
+                        &combined_raw_output,
+                        &combined_exec_log,
+                        &final_issues,
+                        &export_dir,
                     )
                     .map_err(|e| e.to_string())?,
             )
@@ -1842,6 +2597,115 @@ pub async fn run_agent_review_directory(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn reexport_directory_review(
+    state: State<'_, AppState>,
+    req: ReexportDirectoryReviewRequest,
+) -> Result<DirectoryAgentReviewRecord, String> {
+    let root = state.current_root()?;
+    tokio::task::spawn_blocking(move || {
+        let engine = VaultEngine::open(&root).map_err(|e| e.to_string())?;
+        let rec = engine
+            .get_directory_agent_review(req.review_id)
+            .map_err(|e| e.to_string())?;
+        let project = engine
+            .get_project(&rec.project_id)
+            .map_err(|e| e.to_string())?;
+        let all_entries = engine
+            .get_revision_entries(&project.id, &rec.revision_id)
+            .or_else(|_| engine.get_revision_entries(&project.id, "latest"))
+            .map_err(|e| e.to_string())?;
+
+        let override_buf = req
+            .output_dir_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let prev = rec.export_dir.trim();
+                if prev.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(prev))
+                }
+            });
+
+        let (bundle_res, updated_issues) = artvault_core::review_export::export_directory_review_bundle(
+            engine.vault_root(),
+            &project.id,
+            &project.name,
+            &rec.revision_id,
+            &rec.dir_path,
+            &rec.tool,
+            &rec.model,
+            &rec.summary,
+            &all_entries,
+            &req.issues,
+            None,
+            &project.config.review_standard,
+            override_buf.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+
+        let art_feedback = artvault_core::review_export::build_artist_feedback_from_issues(
+            &rec.dir_path,
+            &updated_issues,
+        );
+
+        engine
+            .update_directory_agent_review_export(
+                rec.id,
+                &updated_issues,
+                &bundle_res.export_dir,
+                &art_feedback,
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn open_path_default(target_path: String) -> Result<(), String> {
+    let trimmed = target_path.trim();
+    if trimmed.is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    if !Path::new(trimmed).exists() {
+        return Err(format!("目标文件或目录不存在: {}", trimmed));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let clean = trimmed.replace('/', "\\");
+        let norm = normalize_source_path(&clean);
+        let display = artvault_core::storage::display_clean_path(&norm);
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/C", "start", "", &display]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 #[tauri::command]
