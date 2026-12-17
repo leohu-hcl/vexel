@@ -139,7 +139,7 @@ Write-Step "5/6" "编译 Release 版 vexel-cli.exe 与 Vexel Windows NSIS 安装
 cargo build --release -p vexel-cli
 if ($LASTEXITCODE -ne 0) { throw "vexel-cli Release 编译失败" }
 
-npx tauri build --config crates/vexel-desktop/tauri.conf.json --bundles nsis
+node scripts/run-v2-tauri.mjs build --bundles nsis
 if ($LASTEXITCODE -ne 0) { throw "Tauri 2 NSIS 安装包构建失败" }
 
 # Step 6: Archive outputs + SHA256 + README

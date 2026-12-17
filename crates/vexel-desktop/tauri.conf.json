@@ -4,9 +4,9 @@
   "version": "2.0.0",
   "identifier": "com.vexel.desktop",
   "build": {
-    "beforeDevCommand": "npm -w @vexel/desktop run dev",
+    "beforeDevCommand": "npm --prefix ../.. -w @vexel/desktop run dev",
     "devUrl": "http://localhost:1422",
-    "beforeBuildCommand": "npm -w @vexel/desktop run build",
+    "beforeBuildCommand": "npm --prefix ../.. -w @vexel/desktop run build",
     "frontendDist": "../../apps/desktop/dist"
   },
   "app": {
