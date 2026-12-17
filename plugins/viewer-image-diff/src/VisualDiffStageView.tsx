@@ -262,8 +262,16 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
       .call<PixelDiffOutput>("media", "pixelDiff", {
         workspaceIdA: compare.left.assetRef.workspaceId,
         relPathA: compare.left.assetRef.relPath,
+        sha256A:
+          compare.left.assetRef.locator.kind === "cas"
+            ? compare.left.assetRef.locator.sha256
+            : undefined,
         workspaceIdB: compare.right.assetRef.workspaceId,
         relPathB: compare.right.assetRef.relPath,
+        sha256B:
+          compare.right.assetRef.locator.kind === "cas"
+            ? compare.right.assetRef.locator.sha256
+            : undefined,
         tolerance,
       })
       .then((res) => {

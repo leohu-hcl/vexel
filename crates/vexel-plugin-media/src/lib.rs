@@ -95,6 +95,20 @@ pub fn probe_dimensions_fast(file_path: &Path, ext: &str) -> Option<(u32, u32)> 
 
 pub fn decode_visual_image(file_path: &Path, max_svg_side: u32) -> KernelResult<DynamicImage> {
     let ext = extension_lower(&file_path.to_string_lossy());
+    decode_visual_image_with_ext(file_path, &ext, max_svg_side)
+}
+
+/// Decodes a visual asset using an explicit lowercase extension hint (essential for extensionless CAS blobs).
+pub fn decode_visual_image_with_ext(
+    file_path: &Path,
+    ext_hint: &str,
+    max_svg_side: u32,
+) -> KernelResult<DynamicImage> {
+    let ext = if ext_hint.is_empty() {
+        extension_lower(&file_path.to_string_lossy())
+    } else {
+        ext_hint.trim_start_matches('.').to_ascii_lowercase()
+    };
     if ext == "svg" {
         let data = fs::read(file_path)?;
         return rasterize_svg(&data, max_svg_side);
@@ -185,12 +199,22 @@ impl MediaCache {
 
     /// Returns cached PNG thumbnail (<= 320px), generating it lazily if absent.
     pub fn get_or_create_thumb(&self, source_path: &Path) -> KernelResult<PathBuf> {
+        let ext = extension_lower(&source_path.to_string_lossy());
+        self.get_or_create_thumb_with_ext(source_path, &ext)
+    }
+
+    /// Extension-aware thumbnail lookup (supports extensionless CAS blob files).
+    pub fn get_or_create_thumb_with_ext(
+        &self,
+        source_path: &Path,
+        ext_hint: &str,
+    ) -> KernelResult<PathBuf> {
         let key = Self::cache_key(source_path)?;
         let out = self.thumb_dir.join(format!("{key}.png"));
         if out.exists() {
             return Ok(out);
         }
-        let img = decode_visual_image(source_path, 320)?;
+        let img = decode_visual_image_with_ext(source_path, ext_hint, 320)?;
         let (w, h) = img.dimensions();
         let resized = if w.max(h) > 320 {
             img.resize(320, 320, FilterType::Triangle)
@@ -208,6 +232,20 @@ impl MediaCache {
     /// Returns web-compatible PNG preview (<= 2048px) for formats Chromium cannot natively decode (PSD/TGA/TIFF/EXR/SVG).
     pub fn get_or_create_preview(&self, source_path: &Path) -> KernelResult<PathBuf> {
         let ext = extension_lower(&source_path.to_string_lossy());
+        self.get_or_create_preview_with_ext(source_path, &ext)
+    }
+
+    /// Extension-aware web preview lookup (supports extensionless CAS blob files).
+    pub fn get_or_create_preview_with_ext(
+        &self,
+        source_path: &Path,
+        ext_hint: &str,
+    ) -> KernelResult<PathBuf> {
+        let ext = if ext_hint.is_empty() {
+            extension_lower(&source_path.to_string_lossy())
+        } else {
+            ext_hint.trim_start_matches('.').to_ascii_lowercase()
+        };
         if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
             return Ok(source_path.to_path_buf());
         }
@@ -216,7 +254,7 @@ impl MediaCache {
         if out.exists() {
             return Ok(out);
         }
-        let img = decode_visual_image(source_path, 2048)?;
+        let img = decode_visual_image_with_ext(source_path, &ext, 2048)?;
         let (w, h) = img.dimensions();
         let out_img = if w.max(h) > 2048 {
             img.resize(2048, 2048, FilterType::Lanczos3)
@@ -253,8 +291,21 @@ pub fn compute_pixel_diff(
     path_b: &Path,
     tolerance: u8,
 ) -> KernelResult<PixelDiffOutput> {
-    let img_a = decode_visual_image(path_a, 1600)?.to_rgba8();
-    let img_b = decode_visual_image(path_b, 1600)?.to_rgba8();
+    let ext_a = extension_lower(&path_a.to_string_lossy());
+    let ext_b = extension_lower(&path_b.to_string_lossy());
+    compute_pixel_diff_with_ext(path_a, &ext_a, path_b, &ext_b, tolerance)
+}
+
+/// Extension-aware RGBA pixel diff supporting extensionless CAS snapshot blobs.
+pub fn compute_pixel_diff_with_ext(
+    path_a: &Path,
+    ext_a: &str,
+    path_b: &Path,
+    ext_b: &str,
+    tolerance: u8,
+) -> KernelResult<PixelDiffOutput> {
+    let img_a = decode_visual_image_with_ext(path_a, ext_a, 1600)?.to_rgba8();
+    let img_b = decode_visual_image_with_ext(path_b, ext_b, 1600)?.to_rgba8();
     let (wa, ha) = img_a.dimensions();
     let (wb, hb) = img_b.dimensions();
     let w = wa.max(wb);

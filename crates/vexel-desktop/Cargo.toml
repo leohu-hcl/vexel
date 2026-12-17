@@ -28,9 +28,12 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
+tokio.workspace = true
 uuid.workspace = true
 vexel-kernel.workspace = true
 vexel-plugin-local.workspace = true
 vexel-plugin-media.workspace = true
+vexel-plugin-nas.workspace = true
 vexel-plugin-ocr.workspace = true
+vexel-plugin-snapshot.workspace = true
 vexel-primitives.workspace = true

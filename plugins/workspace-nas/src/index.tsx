@@ -1,0 +1,33 @@
+import { Server } from "lucide-react";
+import type { VexelPlugin } from "@vexel/sdk";
+import { NasWorkspaceView } from "./NasWorkspaceView";
+
+const workspaceNasPlugin: VexelPlugin = {
+  activate(ctx) {
+    ctx.registerActivityRail({
+      id: "nas-sync",
+      title: "NAS 同步源",
+      icon: <Server className="w-4 h-4" />,
+      order: 15,
+      renderView: () => <NasWorkspaceView ctx={ctx} />,
+    });
+
+    ctx.registerCommand({
+      id: "nas.pollAll",
+      title: "NAS：立即巡检全部共享目录",
+      category: "NAS",
+      run: async () => {
+        ctx.host.focusView("nas-sync");
+        try {
+          const list = await ctx.host.call<{ hasChanges: boolean }[]>("nas", "pollAll", {});
+          const changed = list.filter((i) => i.hasChanges).length;
+          ctx.host.toast("info", `NAS 巡检完成：共 ${list.length} 个源，${changed} 个存在更新`);
+        } catch (err) {
+          ctx.host.toast("error", `NAS 巡检失败: ${String(err)}`);
+        }
+      },
+    });
+  },
+};
+
+export default workspaceNasPlugin;

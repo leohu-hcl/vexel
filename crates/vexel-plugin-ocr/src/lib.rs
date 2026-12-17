@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use vexel_kernel::{KernelError, KernelResult};
-use vexel_plugin_media::decode_visual_image;
+use vexel_plugin_media::decode_visual_image_with_ext;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -825,6 +825,16 @@ pub fn recognize_image_file(
     file_path: &Path,
     cfg: &OcrConfig,
 ) -> KernelResult<OcrImageResult> {
+    recognize_image_file_with_ext(data_dir, file_path, "", cfg)
+}
+
+/// Extension-aware OCR entry point supporting extensionless CAS snapshot blobs.
+pub fn recognize_image_file_with_ext(
+    data_dir: &Path,
+    file_path: &Path,
+    ext_hint: &str,
+    cfg: &OcrConfig,
+) -> KernelResult<OcrImageResult> {
     if !file_path.is_file() {
         return Err(KernelError::AssetNotFound(format!(
             "待识别图片文件不存在: {}",
@@ -832,7 +842,7 @@ pub fn recognize_image_file(
         )));
     }
     let sha256 = hash_file_sha256(file_path)?;
-    let img = decode_visual_image(file_path, 2560)?;
+    let img = decode_visual_image_with_ext(file_path, ext_hint, 2560)?;
     recognize_dynamic_image(data_dir, &img, &sha256, cfg)
 }
 

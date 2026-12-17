@@ -15,11 +15,18 @@ use vexel_kernel::{
     PluginRegistry, PluginTier, WorkspaceConfig, WorkspaceStore, CURRENT_PLUGIN_API_VERSION,
 };
 use vexel_plugin_local::{build_adhoc_diff, scan_local_folder};
-use vexel_plugin_media::{compute_pixel_diff, inspect_psd_details, MediaCache};
-use vexel_plugin_ocr::{
-    download_ocr_models, inspect_ocr_status, recognize_image_file, OcrConfig, OcrModelVariant,
+use vexel_plugin_media::{
+    compute_pixel_diff_with_ext, extension_lower, inspect_psd_details, MediaCache,
 };
+use vexel_plugin_nas::normalize_nas_path;
+use vexel_plugin_ocr::{
+    download_ocr_models, inspect_ocr_status, recognize_image_file_with_ext, OcrConfig,
+    OcrModelVariant,
+};
+use vexel_plugin_snapshot::SnapshotEngine;
 use vexel_primitives::{PluginKvStore, PrimitiveDispatcher};
+
+mod dispatch_m4;
 
 pub struct HostState {
     pub data_dir: PathBuf,
@@ -28,6 +35,7 @@ pub struct HostState {
     pub workspaces: Arc<WorkspaceStore>,
     pub dispatcher: Arc<PrimitiveDispatcher>,
     pub media_cache: Arc<MediaCache>,
+    pub snapshots: Arc<SnapshotEngine>,
 }
 
 impl HostState {
@@ -49,6 +57,9 @@ impl HostState {
         let media_cache = Arc::new(
             MediaCache::open(data_dir.join("media-cache")).map_err(|e| e.to_string())?,
         );
+        let snapshots = Arc::new(
+            SnapshotEngine::open(data_dir.join("snapshots")).map_err(|e| e.to_string())?,
+        );
 
         for manifest in builtin_plugin_manifests() {
             let _ = registry.register_builtin(manifest);
@@ -61,6 +72,7 @@ impl HostState {
             workspaces,
             dispatcher,
             media_cache,
+            snapshots,
         })
     }
 }
@@ -172,6 +184,44 @@ fn builtin_plugin_manifests() -> Vec<PluginManifest> {
                 Capability::StoragePluginKv,
                 Capability::ClipboardWrite,
                 Capability::HttpFetch,
+                Capability::UiToast,
+            ],
+            contributes: ContributionPoints::default(),
+        },
+        PluginManifest {
+            id: "vexel.workspace.nas".into(),
+            name: "NAS 共享目录同步源".into(),
+            version: "2.0.0".into(),
+            api_version: CURRENT_PLUGIN_API_VERSION.into(),
+            tier: PluginTier::BuiltIn,
+            author: "Vexel Core".into(),
+            description: "可选一等公民插件：支持 Windows UNC 长路径、断线与延迟探活、防半图稳定窗口、定时巡检通知与自动入库。".into(),
+            frontend: None,
+            backend: None,
+            activation_events: vec!["onStartup".into()],
+            capabilities: vec![
+                Capability::AssetsRead,
+                Capability::FsWorkspaceRead,
+                Capability::StoragePluginKv,
+                Capability::UiToast,
+            ],
+            contributes: ContributionPoints::default(),
+        },
+        PluginManifest {
+            id: "vexel.versioning".into(),
+            name: "CAS 快照与版本时间轴".into(),
+            version: "2.0.0".into(),
+            api_version: CURRENT_PLUGIN_API_VERSION.into(),
+            tier: PluginTier::BuiltIn,
+            author: "Vexel Core".into(),
+            description: "通用 SHA-256 CAS 去重快照、基线锁定 📌、From→To 跨版本累积 Diff（含重命名配对 ⇄）、大文件按需补拉与单文件演变历史。".into(),
+            frontend: None,
+            backend: None,
+            activation_events: vec!["onStartup".into()],
+            capabilities: vec![
+                Capability::AssetsRead,
+                Capability::FsWorkspaceRead,
+                Capability::StoragePluginKv,
                 Capability::UiToast,
             ],
             contributes: ContributionPoints::default(),
@@ -296,32 +346,70 @@ fn handle_vexel_protocol(app: &AppHandle, req: tauri::http::Request<Vec<u8>>) ->
             }
             let channel = parts[1]; // raw | thumb | preview
             let workspace_id = percent_decode_utf8(parts[2]);
-            let rel = parts[3..]
-                .iter()
-                .map(|s| percent_decode_utf8(s))
-                .collect::<Vec<_>>()
-                .join("/");
-            let source_path = match state.workspaces.resolve_scoped_path(&workspace_id, &rel) {
-                Ok(p) => p,
-                Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
+
+            let (source_path, ext_hint, mime_hint_path) = if workspace_id == "__cas" {
+                let sha256 = percent_decode_utf8(parts[3]);
+                let rel_hint = if parts.len() > 4 {
+                    parts[4..]
+                        .iter()
+                        .map(|s| percent_decode_utf8(s))
+                        .collect::<Vec<_>>()
+                        .join("/")
+                } else {
+                    String::new()
+                };
+                let blob = match state.snapshots.resolve_cas_blob(&sha256) {
+                    Ok(p) => p,
+                    Err(e) => return error_response(StatusCode::NOT_FOUND, &e.to_string()),
+                };
+                let ext = extension_lower(&rel_hint);
+                (blob, ext, PathBuf::from(rel_hint))
+            } else {
+                let rel = parts[3..]
+                    .iter()
+                    .map(|s| percent_decode_utf8(s))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let p = match state.workspaces.resolve_scoped_path(&workspace_id, &rel) {
+                    Ok(p) => p,
+                    Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
+                };
+                let ext = extension_lower(&rel);
+                (p.clone(), ext, p)
             };
 
             let serve_path = match channel {
-                "thumb" => match state.media_cache.get_or_create_thumb(&source_path) {
+                "thumb" => match state
+                    .media_cache
+                    .get_or_create_thumb_with_ext(&source_path, &ext_hint)
+                {
                     Ok(p) => p,
-                    Err(e) => return error_response(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()),
+                    Err(e) => {
+                        return error_response(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string())
+                    }
                 },
-                "preview" => match state.media_cache.get_or_create_preview(&source_path) {
+                "preview" => match state
+                    .media_cache
+                    .get_or_create_preview_with_ext(&source_path, &ext_hint)
+                {
                     Ok(p) => p,
-                    Err(e) => return error_response(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()),
+                    Err(e) => {
+                        return error_response(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string())
+                    }
                 },
-                _ => source_path,
+                _ => source_path.clone(),
+            };
+
+            let mime = if serve_path != source_path {
+                guess_mime_for_path(&serve_path)
+            } else {
+                guess_mime_for_path(&mime_hint_path)
             };
 
             match fs::read(&serve_path) {
                 Ok(bytes) => Response::builder()
                     .status(StatusCode::OK)
-                    .header("Content-Type", guess_mime_for_path(&serve_path))
+                    .header("Content-Type", mime)
                     .header("Cache-Control", "private, max-age=60")
                     .header("Access-Control-Allow-Origin", "*")
                     .body(bytes)
@@ -359,8 +447,10 @@ struct CreateAdhocDiffReq {
 struct PixelDiffReq {
     workspace_id_a: String,
     rel_path_a: String,
+    sha256_a: Option<String>,
     workspace_id_b: String,
     rel_path_b: String,
+    sha256_b: Option<String>,
     #[serde(default)]
     tolerance: u8,
 }
@@ -370,6 +460,7 @@ struct PixelDiffReq {
 struct InspectPsdReq {
     workspace_id: String,
     rel_path: String,
+    sha256: Option<String>,
     #[serde(default)]
     force_full_decode: bool,
 }
@@ -395,6 +486,7 @@ struct OcrDownloadReq {
 struct OcrRecognizeReq {
     workspace_id: String,
     rel_path: String,
+    sha256: Option<String>,
     #[serde(default)]
     variant: OcrModelVariant,
     min_confidence: Option<f32>,
@@ -477,8 +569,21 @@ async fn plugin_dispatch(
     let gatekeeper = state.gatekeeper.clone();
     let workspaces = state.workspaces.clone();
     let dispatcher = state.dispatcher.clone();
+    let snapshots = state.snapshots.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m4_res) = dispatch_m4::try_dispatch_m4(
+            &gatekeeper,
+            &workspaces,
+            &snapshots,
+            &plugin_id,
+            &namespace,
+            &action,
+            &payload,
+        ) {
+            return m4_res;
+        }
+
         match (namespace.as_str(), action.as_str()) {
             ("local", "openFolder") => {
                 gatekeeper
@@ -536,7 +641,8 @@ async fn plugin_dispatch(
                     .get("rootPath")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| "workspace missing rootPath".to_string())?;
-                let scan = scan_local_folder(&ws.id, root).map_err(|e| e.to_string())?;
+                let norm = normalize_nas_path(root);
+                let scan = scan_local_folder(&ws.id, &norm).map_err(|e| e.to_string())?;
                 serde_json::to_value(scan).map_err(|e| e.to_string())
             }
             ("local", "createAdhocDiff") => {
@@ -596,14 +702,27 @@ async fn plugin_dispatch(
                     .map_err(|e| e.to_string())?;
                 let req: PixelDiffReq =
                     serde_json::from_value(payload).map_err(|e| e.to_string())?;
-                let path_a = workspaces
-                    .resolve_scoped_path(&req.workspace_id_a, &req.rel_path_a)
-                    .map_err(|e| e.to_string())?;
-                let path_b = workspaces
-                    .resolve_scoped_path(&req.workspace_id_b, &req.rel_path_b)
-                    .map_err(|e| e.to_string())?;
-                let diff = compute_pixel_diff(&path_a, &path_b, req.tolerance)
-                    .map_err(|e| e.to_string())?;
+                let path_a = match &req.sha256_a {
+                    Some(h) if !h.is_empty() && !h.starts_with("meta:") => {
+                        snapshots.resolve_cas_blob(h).map_err(|e| e.to_string())?
+                    }
+                    _ => workspaces
+                        .resolve_scoped_path(&req.workspace_id_a, &req.rel_path_a)
+                        .map_err(|e| e.to_string())?,
+                };
+                let path_b = match &req.sha256_b {
+                    Some(h) if !h.is_empty() && !h.starts_with("meta:") => {
+                        snapshots.resolve_cas_blob(h).map_err(|e| e.to_string())?
+                    }
+                    _ => workspaces
+                        .resolve_scoped_path(&req.workspace_id_b, &req.rel_path_b)
+                        .map_err(|e| e.to_string())?,
+                };
+                let ext_a = extension_lower(&req.rel_path_a);
+                let ext_b = extension_lower(&req.rel_path_b);
+                let diff =
+                    compute_pixel_diff_with_ext(&path_a, &ext_a, &path_b, &ext_b, req.tolerance)
+                        .map_err(|e| e.to_string())?;
                 serde_json::to_value(diff).map_err(|e| e.to_string())
             }
             ("media", "inspectPsd") => {
@@ -612,9 +731,14 @@ async fn plugin_dispatch(
                     .map_err(|e| e.to_string())?;
                 let req: InspectPsdReq =
                     serde_json::from_value(payload).map_err(|e| e.to_string())?;
-                let path = workspaces
-                    .resolve_scoped_path(&req.workspace_id, &req.rel_path)
-                    .map_err(|e| e.to_string())?;
+                let path = match &req.sha256 {
+                    Some(h) if !h.is_empty() && !h.starts_with("meta:") => {
+                        snapshots.resolve_cas_blob(h).map_err(|e| e.to_string())?
+                    }
+                    _ => workspaces
+                        .resolve_scoped_path(&req.workspace_id, &req.rel_path)
+                        .map_err(|e| e.to_string())?,
+                };
                 let details =
                     inspect_psd_details(&path, req.force_full_decode).map_err(|e| e.to_string())?;
                 serde_json::to_value(details).map_err(|e| e.to_string())
@@ -663,9 +787,14 @@ async fn plugin_dispatch(
                     .map_err(|e| e.to_string())?;
                 let req: OcrRecognizeReq =
                     serde_json::from_value(payload).map_err(|e| e.to_string())?;
-                let path = workspaces
-                    .resolve_scoped_path(&req.workspace_id, &req.rel_path)
-                    .map_err(|e| e.to_string())?;
+                let path = match &req.sha256 {
+                    Some(h) if !h.is_empty() && !h.starts_with("meta:") => {
+                        snapshots.resolve_cas_blob(h).map_err(|e| e.to_string())?
+                    }
+                    _ => workspaces
+                        .resolve_scoped_path(&req.workspace_id, &req.rel_path)
+                        .map_err(|e| e.to_string())?,
+                };
                 let mut cfg = OcrConfig {
                     variant: req.variant,
                     ..OcrConfig::default()
@@ -673,8 +802,9 @@ async fn plugin_dispatch(
                 if let Some(mc) = req.min_confidence {
                     cfg.min_confidence = mc;
                 }
-                let result =
-                    recognize_image_file(&data_dir, &path, &cfg).map_err(|e| e.to_string())?;
+                let ext = extension_lower(&req.rel_path);
+                let result = recognize_image_file_with_ext(&data_dir, &path, &ext, &cfg)
+                    .map_err(|e| e.to_string())?;
                 serde_json::to_value(result).map_err(|e| e.to_string())
             }
             _ => dispatcher
@@ -734,6 +864,7 @@ pub fn run() {
                     })
                     .build(app);
             }
+            dispatch_m4::start_nas_background_poller(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

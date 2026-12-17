@@ -1,0 +1,1487 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use chrono::Utc;
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use rayon::prelude::*;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+use walkdir::WalkDir;
+
+use vexel_kernel::{
+    AssetEntry, AssetKind, AssetLocator, AssetRef, ChangeKind, DiffBundle, DiffEntry, KernelError,
+    KernelResult, RevisionMeta, VersionProvider,
+};
+use vexel_plugin_media::{classify_asset, extension_lower, probe_dimensions_fast};
+
+pub mod diff;
+pub use diff::{compute_revision_diff, count_diff_stats};
+
+const DEFAULT_IGNORE_GLOBS: &[&str] = &[
+    "**/.git/**",
+    "**/.svn/**",
+    "**/.DS_Store",
+    "**/Thumbs.db",
+    "**/desktop.ini",
+    "**/*.tmp",
+    "**/*.part",
+    "**/~$*",
+    "**/*.meta",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotConfig {
+    pub workspace_id: String,
+    #[serde(default = "default_large_threshold_mb")]
+    pub large_file_threshold_mb: u64,
+    #[serde(default = "default_stability_secs")]
+    pub stability_window_secs: u32,
+    #[serde(default = "default_ignore_globs")]
+    pub ignore_globs: Vec<String>,
+    pub baseline_rev_id: Option<String>,
+}
+
+fn default_large_threshold_mb() -> u64 {
+    50
+}
+
+fn default_stability_secs() -> u32 {
+    3
+}
+
+pub fn default_ignore_globs() -> Vec<String> {
+    DEFAULT_IGNORE_GLOBS.iter().map(|s| s.to_string()).collect()
+}
+
+impl SnapshotConfig {
+    pub fn default_for(workspace_id: impl Into<String>) -> Self {
+        Self {
+            workspace_id: workspace_id.into(),
+            large_file_threshold_mb: default_large_threshold_mb(),
+            stability_window_secs: default_stability_secs(),
+            ignore_globs: default_ignore_globs(),
+            baseline_rev_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionSummary {
+    pub id: String,
+    pub workspace_id: String,
+    pub seq_no: i64,
+    pub label: String,
+    pub note: String,
+    pub trigger_kind: String,
+    pub created_ms: i64,
+    pub is_baseline: bool,
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
+    pub renamed: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotScanPreview {
+    pub workspace_id: String,
+    pub has_changes: bool,
+    pub total_files: usize,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
+    pub renamed: usize,
+    pub skipped_unstable: usize,
+    pub skipped_ignored: usize,
+    pub estimated_ingest_bytes: u64,
+    pub duration_ms: u64,
+    pub items: Vec<DiffEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotCreateResult {
+    pub created: bool,
+    pub revision: Option<RevisionSummary>,
+    pub skipped_unstable: usize,
+    pub skipped_ignored: usize,
+    pub new_blobs: usize,
+    pub dedup_blobs: usize,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotDiffStats {
+    pub total: usize,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
+    pub renamed: usize,
+    pub dimension_changed: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotDiffResult {
+    pub workspace_id: String,
+    pub from_rev: Option<RevisionSummary>,
+    pub to_rev: RevisionSummary,
+    pub stats: SnapshotDiffStats,
+    pub items: Vec<DiffEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileHistoryPoint {
+    pub revision_id: String,
+    pub seq_no: i64,
+    pub label: String,
+    pub note: String,
+    pub created_ms: i64,
+    pub change: ChangeKind,
+    pub asset: AssetEntry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotStats {
+    pub workspace_id: String,
+    pub revision_count: usize,
+    pub baseline_rev_id: Option<String>,
+    pub cas_blob_count: usize,
+    pub cas_total_bytes: u64,
+}
+
+/// Generic, workspace-agnostic SQLite WAL + SHA-256 CAS snapshot engine.
+/// Can be attached to any Local Folder, NAS Share, or custom SourceProvider.
+pub struct SnapshotEngine {
+    root_dir: PathBuf,
+    objects_dir: PathBuf,
+    conn: Mutex<Connection>,
+}
+
+impl SnapshotEngine {
+    pub fn open(snapshot_root: impl AsRef<Path>) -> KernelResult<Self> {
+        let root_dir = snapshot_root.as_ref().to_path_buf();
+        let objects_dir = root_dir.join("objects");
+        fs::create_dir_all(&objects_dir)?;
+
+        let db_path = root_dir.join("snapshots.db");
+        let conn = Connection::open(&db_path)
+            .map_err(|e| KernelError::Internal(format!("open snapshots.db failed: {e}")))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA foreign_keys = ON;
+
+             CREATE TABLE IF NOT EXISTS snapshot_workspaces (
+                 workspace_id TEXT PRIMARY KEY,
+                 baseline_rev_id TEXT,
+                 large_file_threshold_mb INTEGER NOT NULL DEFAULT 50,
+                 stability_window_secs INTEGER NOT NULL DEFAULT 3,
+                 ignore_globs_json TEXT NOT NULL DEFAULT '[]',
+                 created_ms INTEGER NOT NULL,
+                 updated_ms INTEGER NOT NULL
+             );
+
+             CREATE TABLE IF NOT EXISTS revisions (
+                 id TEXT PRIMARY KEY,
+                 workspace_id TEXT NOT NULL,
+                 seq_no INTEGER NOT NULL,
+                 label TEXT NOT NULL,
+                 note TEXT NOT NULL DEFAULT '',
+                 trigger_kind TEXT NOT NULL DEFAULT 'manual',
+                 created_ms INTEGER NOT NULL,
+                 total_files INTEGER NOT NULL DEFAULT 0,
+                 total_bytes INTEGER NOT NULL DEFAULT 0,
+                 added_count INTEGER NOT NULL DEFAULT 0,
+                 modified_count INTEGER NOT NULL DEFAULT 0,
+                 deleted_count INTEGER NOT NULL DEFAULT 0,
+                 renamed_count INTEGER NOT NULL DEFAULT 0,
+                 UNIQUE(workspace_id, seq_no)
+             );
+
+             CREATE TABLE IF NOT EXISTS revision_entries (
+                 revision_id TEXT NOT NULL,
+                 workspace_id TEXT NOT NULL,
+                 rel_path TEXT NOT NULL,
+                 sha256 TEXT NOT NULL,
+                 kind TEXT NOT NULL,
+                 mime_type TEXT NOT NULL,
+                 size_bytes INTEGER NOT NULL,
+                 modified_ms INTEGER NOT NULL,
+                 width INTEGER,
+                 height INTEGER,
+                 metadata_only INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY(revision_id, rel_path)
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_rev_entries_ws_path
+                 ON revision_entries(workspace_id, rel_path);
+             CREATE INDEX IF NOT EXISTS idx_rev_entries_sha
+                 ON revision_entries(sha256);
+             CREATE INDEX IF NOT EXISTS idx_revisions_ws_seq
+                 ON revisions(workspace_id, seq_no DESC);",
+        )
+        .map_err(|e| KernelError::Internal(format!("init snapshots schema failed: {e}")))?;
+
+        Ok(Self {
+            root_dir,
+            objects_dir,
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    pub fn blob_path(&self, sha256: &str) -> KernelResult<PathBuf> {
+        if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(KernelError::InvalidArgument(format!(
+                "invalid CAS sha256 digest: '{sha256}'"
+            )));
+        }
+        let lower = sha256.to_ascii_lowercase();
+        Ok(self.objects_dir.join(&lower[0..2]).join(&lower))
+    }
+
+    pub fn resolve_cas_blob(&self, sha256: &str) -> KernelResult<PathBuf> {
+        let p = self.blob_path(sha256)?;
+        if !p.is_file() {
+            return Err(KernelError::AssetNotFound(format!("cas:{sha256}")));
+        }
+        Ok(p)
+    }
+
+    fn store_blob_if_missing(&self, src: &Path, sha256: &str) -> KernelResult<bool> {
+        let dest = self.blob_path(sha256)?;
+        if dest.is_file() {
+            return Ok(false);
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = dest.with_file_name(format!("{sha256}.{}.tmp", Uuid::new_v4().simple()));
+        if let Err(e) = fs::copy(src, &tmp) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        match fs::rename(&tmp, &dest) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                if dest.is_file() {
+                    Ok(false)
+                } else {
+                    Err(e.into())
+                }
+            }
+        }
+    }
+
+    pub fn attach_workspace(&self, cfg: SnapshotConfig) -> KernelResult<SnapshotConfig> {
+        let now = Utc::now().timestamp_millis();
+        let ignore_json = serde_json::to_string(&cfg.ignore_globs)
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        conn.execute(
+            "INSERT INTO snapshot_workspaces
+                (workspace_id, baseline_rev_id, large_file_threshold_mb, stability_window_secs, ignore_globs_json, created_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT(workspace_id) DO UPDATE SET
+                large_file_threshold_mb = excluded.large_file_threshold_mb,
+                stability_window_secs = excluded.stability_window_secs,
+                ignore_globs_json = excluded.ignore_globs_json,
+                updated_ms = excluded.updated_ms",
+            params![
+                cfg.workspace_id,
+                cfg.baseline_rev_id,
+                cfg.large_file_threshold_mb as i64,
+                cfg.stability_window_secs as i64,
+                ignore_json,
+                now
+            ],
+        )
+        .map_err(|e| KernelError::Internal(format!("attach snapshot workspace failed: {e}")))?;
+        drop(conn);
+        self.get_config(&cfg.workspace_id)
+    }
+
+    pub fn get_config(&self, workspace_id: &str) -> KernelResult<SnapshotConfig> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let row = conn
+            .query_row(
+                "SELECT baseline_rev_id, large_file_threshold_mb, stability_window_secs, ignore_globs_json
+                 FROM snapshot_workspaces WHERE workspace_id = ?1",
+                params![workspace_id],
+                |r| {
+                    let baseline: Option<String> = r.get(0)?;
+                    let threshold: i64 = r.get(1)?;
+                    let stability: i64 = r.get(2)?;
+                    let globs_raw: String = r.get(3)?;
+                    let globs: Vec<String> =
+                        serde_json::from_str(&globs_raw).unwrap_or_else(|_| default_ignore_globs());
+                    Ok(SnapshotConfig {
+                        workspace_id: workspace_id.to_string(),
+                        large_file_threshold_mb: threshold.max(0) as u64,
+                        stability_window_secs: stability.max(0) as u32,
+                        ignore_globs: globs,
+                        baseline_rev_id: baseline,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+        Ok(row.unwrap_or_else(|| SnapshotConfig::default_for(workspace_id)))
+    }
+
+    pub fn get_baseline_sync(&self, workspace_id: &str) -> KernelResult<Option<String>> {
+        Ok(self.get_config(workspace_id)?.baseline_rev_id)
+    }
+
+    pub fn set_baseline_sync(&self, workspace_id: &str, rev_id: &str) -> KernelResult<()> {
+        let now = Utc::now().timestamp_millis();
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM revisions WHERE workspace_id = ?1 AND id = ?2",
+                params![workspace_id, rev_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(|e| KernelError::Internal(e.to_string()))?
+            .unwrap_or(false);
+        if !exists {
+            return Err(KernelError::AssetNotFound(format!(
+                "revision '{rev_id}' in workspace '{workspace_id}'"
+            )));
+        }
+        conn.execute(
+            "UPDATE snapshot_workspaces SET baseline_rev_id = ?1, updated_ms = ?2 WHERE workspace_id = ?3",
+            params![rev_id, now, workspace_id],
+        )
+        .map_err(|e| KernelError::Internal(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn list_revisions_sync(&self, workspace_id: &str) -> KernelResult<Vec<RevisionSummary>> {
+        let baseline = self.get_baseline_sync(workspace_id)?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, seq_no, label, note, trigger_kind, created_ms,
+                        total_files, total_bytes, added_count, modified_count, deleted_count, renamed_count
+                 FROM revisions
+                 WHERE workspace_id = ?1
+                 ORDER BY seq_no DESC",
+            )
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![workspace_id], |r| {
+                let id: String = r.get(0)?;
+                Ok(RevisionSummary {
+                    is_baseline: baseline.as_deref() == Some(id.as_str()),
+                    id,
+                    workspace_id: workspace_id.to_string(),
+                    seq_no: r.get(1)?,
+                    label: r.get(2)?,
+                    note: r.get(3)?,
+                    trigger_kind: r.get(4)?,
+                    created_ms: r.get(5)?,
+                    total_files: r.get::<_, i64>(6)?.max(0) as usize,
+                    total_bytes: r.get::<_, i64>(7)?.max(0) as u64,
+                    added: r.get::<_, i64>(8)?.max(0) as usize,
+                    modified: r.get::<_, i64>(9)?.max(0) as usize,
+                    deleted: r.get::<_, i64>(10)?.max(0) as usize,
+                    renamed: r.get::<_, i64>(11)?.max(0) as usize,
+                })
+            })
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        let mut list = Vec::new();
+        for item in rows {
+            list.push(item.map_err(|e| KernelError::Internal(e.to_string()))?);
+        }
+        Ok(list)
+    }
+
+    pub fn list_revision_entries(
+        &self,
+        workspace_id: &str,
+        rev_id: &str,
+        source_root_hint: Option<&Path>,
+    ) -> KernelResult<Vec<AssetEntry>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT rel_path, sha256, kind, mime_type, size_bytes, modified_ms, width, height, metadata_only
+                 FROM revision_entries
+                 WHERE workspace_id = ?1 AND revision_id = ?2
+                 ORDER BY rel_path ASC",
+            )
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![workspace_id, rev_id], |r| {
+                let rel_path: String = r.get(0)?;
+                let sha256: String = r.get(1)?;
+                let kind_str: String = r.get(2)?;
+                let mime_type: String = r.get(3)?;
+                let size_bytes = r.get::<_, i64>(4)?.max(0) as u64;
+                let modified_ms: i64 = r.get(5)?;
+                let width: Option<u32> = r.get::<_, Option<i64>>(6)?.map(|v| v as u32);
+                let height: Option<u32> = r.get::<_, Option<i64>>(7)?.map(|v| v as u32);
+                let metadata_only = r.get::<_, i64>(8)? != 0;
+
+                let locator = if metadata_only || sha256.starts_with("meta:") {
+                    let abs_path = source_root_hint
+                        .map(|root| root.join(&rel_path).to_string_lossy().to_string())
+                        .unwrap_or_else(|| rel_path.clone());
+                    AssetLocator::Disk { abs_path }
+                } else {
+                    AssetLocator::Cas {
+                        vault_id: workspace_id.to_string(),
+                        sha256: sha256.clone(),
+                    }
+                };
+
+                Ok(AssetEntry {
+                    asset_ref: AssetRef {
+                        workspace_id: workspace_id.to_string(),
+                        rel_path,
+                        revision_id: Some(rev_id.to_string()),
+                        content_hash: Some(sha256),
+                        locator,
+                    },
+                    kind: parse_asset_kind(&kind_str),
+                    mime_type,
+                    size_bytes,
+                    modified_ms,
+                    width,
+                    height,
+                    metadata_only,
+                    extra: BTreeMap::new(),
+                })
+            })
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| KernelError::Internal(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    fn resolve_selector(
+        &self,
+        _workspace_id: &str,
+        selector: &str,
+        revs: &[RevisionSummary],
+    ) -> KernelResult<Option<RevisionSummary>> {
+        if revs.is_empty() {
+            return Ok(None);
+        }
+        match selector.trim().to_ascii_lowercase().as_str() {
+            "" | "none" | "empty" => Ok(None),
+            "latest" | "head" => Ok(revs.first().cloned()),
+            "prev" | "previous" => Ok(revs.get(1).cloned()),
+            "baseline" => {
+                if let Some(b) = revs.iter().find(|r| r.is_baseline) {
+                    Ok(Some(b.clone()))
+                } else {
+                    Ok(revs.last().cloned())
+                }
+            }
+            other => {
+                let hit = revs
+                    .iter()
+                    .find(|r| r.id.eq_ignore_ascii_case(other) || r.label.eq_ignore_ascii_case(other))
+                    .cloned();
+                if hit.is_none() {
+                    return Err(KernelError::AssetNotFound(format!(
+                        "revision selector '{selector}' not found"
+                    )));
+                }
+                Ok(hit)
+            }
+        }
+    }
+
+    pub fn diff_revisions_sync(
+        &self,
+        workspace_id: &str,
+        from_selector: &str,
+        to_selector: &str,
+        source_root_hint: Option<&Path>,
+    ) -> KernelResult<SnapshotDiffResult> {
+        let revs = self.list_revisions_sync(workspace_id)?;
+        let to_rev = self
+            .resolve_selector(workspace_id, to_selector, &revs)?
+            .ok_or_else(|| {
+                KernelError::AssetNotFound(format!("no revisions in workspace '{workspace_id}'"))
+            })?;
+        let from_rev = self.resolve_selector(workspace_id, from_selector, &revs)?;
+
+        let old_entries = match &from_rev {
+            Some(r) => self.list_revision_entries(workspace_id, &r.id, source_root_hint)?,
+            None => Vec::new(),
+        };
+        let new_entries = self.list_revision_entries(workspace_id, &to_rev.id, source_root_hint)?;
+
+        let items = compute_revision_diff(&old_entries, &new_entries);
+        let counts = count_diff_stats(&items);
+        let stats = SnapshotDiffStats {
+            total: counts["total"],
+            added: counts["added"],
+            modified: counts["modified"],
+            deleted: counts["deleted"],
+            renamed: counts["renamed"],
+            dimension_changed: counts["dimensionChanged"],
+        };
+
+        Ok(SnapshotDiffResult {
+            workspace_id: workspace_id.to_string(),
+            from_rev,
+            to_rev,
+            stats,
+            items,
+        })
+    }
+
+    pub fn file_history(
+        &self,
+        workspace_id: &str,
+        rel_path: &str,
+        source_root_hint: Option<&Path>,
+    ) -> KernelResult<Vec<FileHistoryPoint>> {
+        let norm = rel_path.replace('\\', "/");
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.id, r.seq_no, r.label, r.note, r.created_ms,
+                        e.sha256, e.kind, e.mime_type, e.size_bytes, e.modified_ms, e.width, e.height, e.metadata_only
+                 FROM revision_entries e
+                 JOIN revisions r ON r.id = e.revision_id
+                 WHERE e.workspace_id = ?1 AND e.rel_path = ?2
+                 ORDER BY r.seq_no ASC",
+            )
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![workspace_id, norm], |r| {
+                let rev_id: String = r.get(0)?;
+                let seq_no: i64 = r.get(1)?;
+                let label: String = r.get(2)?;
+                let note: String = r.get(3)?;
+                let created_ms: i64 = r.get(4)?;
+                let sha256: String = r.get(5)?;
+                let kind_str: String = r.get(6)?;
+                let mime_type: String = r.get(7)?;
+                let size_bytes = r.get::<_, i64>(8)?.max(0) as u64;
+                let modified_ms: i64 = r.get(9)?;
+                let width: Option<u32> = r.get::<_, Option<i64>>(10)?.map(|v| v as u32);
+                let height: Option<u32> = r.get::<_, Option<i64>>(11)?.map(|v| v as u32);
+                let metadata_only = r.get::<_, i64>(12)? != 0;
+
+                let locator = if metadata_only || sha256.starts_with("meta:") {
+                    let abs_path = source_root_hint
+                        .map(|root| root.join(&norm).to_string_lossy().to_string())
+                        .unwrap_or_else(|| norm.clone());
+                    AssetLocator::Disk { abs_path }
+                } else {
+                    AssetLocator::Cas {
+                        vault_id: workspace_id.to_string(),
+                        sha256: sha256.clone(),
+                    }
+                };
+
+                Ok((
+                    rev_id.clone(),
+                    seq_no,
+                    label,
+                    note,
+                    created_ms,
+                    sha256.clone(),
+                    AssetEntry {
+                        asset_ref: AssetRef {
+                            workspace_id: workspace_id.to_string(),
+                            rel_path: norm.clone(),
+                            revision_id: Some(rev_id),
+                            content_hash: Some(sha256),
+                            locator,
+                        },
+                        kind: parse_asset_kind(&kind_str),
+                        mime_type,
+                        size_bytes,
+                        modified_ms,
+                        width,
+                        height,
+                        metadata_only,
+                        extra: BTreeMap::new(),
+                    },
+                ))
+            })
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+        let mut points: Vec<FileHistoryPoint> = Vec::new();
+        let mut prev_sha: Option<String> = None;
+        for row in rows {
+            let (rev_id, seq_no, label, note, created_ms, sha, asset) =
+                row.map_err(|e| KernelError::Internal(e.to_string()))?;
+            if prev_sha.as_deref() == Some(sha.as_str()) {
+                continue;
+            }
+            let change = if prev_sha.is_none() {
+                ChangeKind::Added
+            } else {
+                ChangeKind::Modified
+            };
+            prev_sha = Some(sha);
+            points.push(FileHistoryPoint {
+                revision_id: rev_id,
+                seq_no,
+                label,
+                note,
+                created_ms,
+                change,
+                asset,
+            });
+        }
+        points.reverse();
+        Ok(points)
+    }
+
+    /// Scans `source_root` against the latest snapshot without writing blobs to disk.
+    pub fn scan_preview(
+        &self,
+        workspace_id: &str,
+        source_root: &Path,
+        force_strict: bool,
+    ) -> KernelResult<SnapshotScanPreview> {
+        let start = Instant::now();
+        let cfg = self.get_config(workspace_id)?;
+        let revs = self.list_revisions_sync(workspace_id)?;
+        let prev_entries = match revs.first() {
+            Some(latest) => self.list_revision_entries(workspace_id, &latest.id, Some(source_root))?,
+            None => Vec::new(),
+        };
+
+        let scanned = scan_directory_for_snapshot(workspace_id, source_root, &prev_entries, &cfg, force_strict)?;
+        let candidate_entries: Vec<AssetEntry> = scanned.files.iter().map(|f| f.to_asset_entry(workspace_id, None)).collect();
+        let items = compute_revision_diff(&prev_entries, &candidate_entries);
+        let counts = count_diff_stats(&items);
+
+        let estimated_ingest_bytes: u64 = items
+            .iter()
+            .filter_map(|it| it.new_asset.as_ref())
+            .filter(|a| !a.metadata_only)
+            .map(|a| a.size_bytes)
+            .sum();
+
+        Ok(SnapshotScanPreview {
+            workspace_id: workspace_id.to_string(),
+            has_changes: !items.is_empty() || revs.is_empty(),
+            total_files: scanned.files.len(),
+            added: counts["added"],
+            modified: counts["modified"],
+            deleted: counts["deleted"],
+            renamed: counts["renamed"],
+            skipped_unstable: scanned.skipped_unstable,
+            skipped_ignored: scanned.skipped_ignored,
+            estimated_ingest_bytes,
+            duration_ms: start.elapsed().as_millis() as u64,
+            items,
+        })
+    }
+
+    /// Captures a deduplicated CAS snapshot of `source_root` into SQLite WAL + `objects/`.
+    pub fn create_snapshot(
+        &self,
+        workspace_id: &str,
+        source_root: &Path,
+        note: &str,
+        trigger_kind: &str,
+        force_strict: bool,
+        allow_empty_diff: bool,
+    ) -> KernelResult<SnapshotCreateResult> {
+        let start = Instant::now();
+        let cfg = self.get_config(workspace_id)?;
+        // Ensure workspace row exists in snapshot_workspaces
+        let _ = self.attach_workspace(cfg.clone())?;
+
+        let revs = self.list_revisions_sync(workspace_id)?;
+        let next_seq = revs.first().map(|r| r.seq_no + 1).unwrap_or(1);
+        let prev_entries = match revs.first() {
+            Some(latest) => self.list_revision_entries(workspace_id, &latest.id, Some(source_root))?,
+            None => Vec::new(),
+        };
+
+        let scanned =
+            scan_directory_for_snapshot(workspace_id, source_root, &prev_entries, &cfg, force_strict)?;
+        let rev_id = format!("r{next_seq:03}");
+        let next_entries: Vec<AssetEntry> = scanned
+            .files
+            .iter()
+            .map(|f| f.to_asset_entry(workspace_id, Some(&rev_id)))
+            .collect();
+
+        let diff_items = compute_revision_diff(&prev_entries, &next_entries);
+        if !revs.is_empty() && diff_items.is_empty() && !allow_empty_diff {
+            return Ok(SnapshotCreateResult {
+                created: false,
+                revision: None,
+                skipped_unstable: scanned.skipped_unstable,
+                skipped_ignored: scanned.skipped_ignored,
+                new_blobs: 0,
+                dedup_blobs: 0,
+                duration_ms: start.elapsed().as_millis() as u64,
+            });
+        }
+
+        // Write non-metadata-only files into CAS atomically
+        let mut new_blobs = 0usize;
+        let mut dedup_blobs = 0usize;
+        for f in &scanned.files {
+            if f.metadata_only {
+                continue;
+            }
+            if self.store_blob_if_missing(&f.abs_path, &f.sha256)? {
+                new_blobs += 1;
+            } else {
+                dedup_blobs += 1;
+            }
+        }
+
+        let counts = count_diff_stats(&diff_items);
+        let total_files = scanned.files.len();
+        let total_bytes: u64 = scanned.files.iter().map(|f| f.size_bytes).sum();
+        let now = Utc::now().timestamp_millis();
+        let label = rev_id.clone();
+
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| KernelError::Internal(format!("begin snapshot tx failed: {e}")))?;
+
+        tx.execute(
+            "INSERT INTO revisions
+                (id, workspace_id, seq_no, label, note, trigger_kind, created_ms,
+                 total_files, total_bytes, added_count, modified_count, deleted_count, renamed_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                rev_id,
+                workspace_id,
+                next_seq,
+                label,
+                note.trim(),
+                trigger_kind,
+                now,
+                total_files as i64,
+                total_bytes as i64,
+                counts["added"] as i64,
+                counts["modified"] as i64,
+                counts["deleted"] as i64,
+                counts["renamed"] as i64,
+            ],
+        )
+        .map_err(|e| KernelError::Internal(format!("insert revision failed: {e}")))?;
+
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO revision_entries
+                        (revision_id, workspace_id, rel_path, sha256, kind, mime_type,
+                         size_bytes, modified_ms, width, height, metadata_only)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                )
+                .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+            for f in &scanned.files {
+                stmt.execute(params![
+                    rev_id,
+                    workspace_id,
+                    f.rel_path,
+                    f.sha256,
+                    asset_kind_str(f.kind),
+                    f.mime_type,
+                    f.size_bytes as i64,
+                    f.modified_ms,
+                    f.width.map(|v| v as i64),
+                    f.height.map(|v| v as i64),
+                    if f.metadata_only { 1i64 } else { 0i64 },
+                ])
+                .map_err(|e| KernelError::Internal(e.to_string()))?;
+            }
+        }
+
+        // Set initial baseline automatically on first snapshot
+        let is_baseline = if cfg.baseline_rev_id.is_none() {
+            tx.execute(
+                "UPDATE snapshot_workspaces SET baseline_rev_id = ?1, updated_ms = ?2 WHERE workspace_id = ?3",
+                params![rev_id, now, workspace_id],
+            )
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+            true
+        } else {
+            false
+        };
+
+        tx.commit()
+            .map_err(|e| KernelError::Internal(format!("commit snapshot tx failed: {e}")))?;
+
+        Ok(SnapshotCreateResult {
+            created: true,
+            revision: Some(RevisionSummary {
+                id: rev_id,
+                workspace_id: workspace_id.to_string(),
+                seq_no: next_seq,
+                label,
+                note: note.trim().to_string(),
+                trigger_kind: trigger_kind.to_string(),
+                created_ms: now,
+                is_baseline,
+                total_files,
+                total_bytes,
+                added: counts["added"],
+                modified: counts["modified"],
+                deleted: counts["deleted"],
+                renamed: counts["renamed"],
+            }),
+            skipped_unstable: scanned.skipped_unstable,
+            skipped_ignored: scanned.skipped_ignored,
+            new_blobs,
+            dedup_blobs,
+            duration_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
+    /// Hydrates a `metadata_only` large file from `source_root` into CAS on demand.
+    pub fn hydrate_entry(
+        &self,
+        workspace_id: &str,
+        rev_id: &str,
+        rel_path: &str,
+        source_root: &Path,
+    ) -> KernelResult<AssetEntry> {
+        let norm = rel_path.replace('\\', "/");
+        let full = source_root.join(&norm);
+        if !full.is_file() {
+            return Err(KernelError::AssetNotFound(format!(
+                "源文件不存在，无法补拉实体: {}",
+                full.display()
+            )));
+        }
+        let sha256 = hash_file_sha256(&full)?;
+        self.store_blob_if_missing(&full, &sha256)?;
+        let meta = fs::metadata(&full)?;
+        let size_bytes = meta.len();
+        let modified_ms = meta.modified().map(system_time_to_ms).unwrap_or(0);
+        let ext = extension_lower(&norm);
+        let dims = probe_dimensions_fast(&full, &ext);
+        let (kind, mime_type) = classify_asset(&norm);
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        conn.execute(
+            "UPDATE revision_entries
+             SET sha256 = ?1, size_bytes = ?2, modified_ms = ?3, width = ?4, height = ?5, metadata_only = 0
+             WHERE workspace_id = ?6 AND revision_id = ?7 AND rel_path = ?8",
+            params![
+                sha256,
+                size_bytes as i64,
+                modified_ms,
+                dims.map(|d| d.0 as i64),
+                dims.map(|d| d.1 as i64),
+                workspace_id,
+                rev_id,
+                norm,
+            ],
+        )
+        .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+        Ok(AssetEntry {
+            asset_ref: AssetRef {
+                workspace_id: workspace_id.to_string(),
+                rel_path: norm,
+                revision_id: Some(rev_id.to_string()),
+                content_hash: Some(sha256.clone()),
+                locator: AssetLocator::Cas {
+                    vault_id: workspace_id.to_string(),
+                    sha256,
+                },
+            },
+            kind,
+            mime_type: mime_type.to_string(),
+            size_bytes,
+            modified_ms,
+            width: dims.map(|d| d.0),
+            height: dims.map(|d| d.1),
+            metadata_only: false,
+            extra: BTreeMap::new(),
+        })
+    }
+
+    pub fn storage_stats(&self, workspace_id: &str) -> KernelResult<SnapshotStats> {
+        let revs = self.list_revisions_sync(workspace_id)?;
+        let baseline_rev_id = self.get_baseline_sync(workspace_id)?;
+        let mut cas_blob_count = 0usize;
+        let mut cas_total_bytes = 0u64;
+        if self.objects_dir.exists() {
+            for e in WalkDir::new(&self.objects_dir).into_iter().filter_map(|e| e.ok()) {
+                if e.file_type().is_file() {
+                    if let Ok(m) = e.metadata() {
+                        cas_blob_count += 1;
+                        cas_total_bytes = cas_total_bytes.saturating_add(m.len());
+                    }
+                }
+            }
+        }
+        Ok(SnapshotStats {
+            workspace_id: workspace_id.to_string(),
+            revision_count: revs.len(),
+            baseline_rev_id,
+            cas_blob_count,
+            cas_total_bytes,
+        })
+    }
+}
+
+#[async_trait]
+impl VersionProvider for SnapshotEngine {
+    fn provider_id(&self) -> &'static str {
+        "snapshot"
+    }
+
+    async fn list_revisions(&self, workspace_id: &str) -> KernelResult<Vec<RevisionMeta>> {
+        let list = self.list_revisions_sync(workspace_id)?;
+        Ok(list
+            .into_iter()
+            .map(|r| RevisionMeta {
+                id: r.id,
+                seq_no: Some(r.seq_no),
+                label: r.label,
+                created_ms: r.created_ms,
+                note: r.note,
+                is_baseline: r.is_baseline,
+            })
+            .collect())
+    }
+
+    async fn get_baseline(&self, workspace_id: &str) -> KernelResult<Option<String>> {
+        self.get_baseline_sync(workspace_id)
+    }
+
+    async fn set_baseline(&self, workspace_id: &str, rev_id: &str) -> KernelResult<()> {
+        self.set_baseline_sync(workspace_id, rev_id)
+    }
+
+    async fn diff(
+        &self,
+        workspace_id: &str,
+        from_selector: &str,
+        to_selector: &str,
+    ) -> KernelResult<DiffBundle> {
+        let res = self.diff_revisions_sync(workspace_id, from_selector, to_selector, None)?;
+        Ok(DiffBundle {
+            workspace_id: workspace_id.to_string(),
+            from_rev: res.from_rev.map(|r| r.id).unwrap_or_else(|| "empty".into()),
+            to_rev: res.to_rev.id,
+            items: res.items,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scanning, Stability Window, and Hashing Helpers
+// ---------------------------------------------------------------------------
+
+struct ScannedSnapFile {
+    rel_path: String,
+    abs_path: PathBuf,
+    sha256: String,
+    kind: AssetKind,
+    mime_type: String,
+    size_bytes: u64,
+    modified_ms: i64,
+    width: Option<u32>,
+    height: Option<u32>,
+    metadata_only: bool,
+}
+
+impl ScannedSnapFile {
+    fn to_asset_entry(&self, workspace_id: &str, rev_id: Option<&str>) -> AssetEntry {
+        let locator = if self.metadata_only || self.sha256.starts_with("meta:") {
+            AssetLocator::Disk {
+                abs_path: self.abs_path.to_string_lossy().to_string(),
+            }
+        } else {
+            AssetLocator::Cas {
+                vault_id: workspace_id.to_string(),
+                sha256: self.sha256.clone(),
+            }
+        };
+        AssetEntry {
+            asset_ref: AssetRef {
+                workspace_id: workspace_id.to_string(),
+                rel_path: self.rel_path.clone(),
+                revision_id: rev_id.map(|s| s.to_string()),
+                content_hash: Some(self.sha256.clone()),
+                locator,
+            },
+            kind: self.kind,
+            mime_type: self.mime_type.clone(),
+            size_bytes: self.size_bytes,
+            modified_ms: self.modified_ms,
+            width: self.width,
+            height: self.height,
+            metadata_only: self.metadata_only,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+struct ScanBatch {
+    files: Vec<ScannedSnapFile>,
+    skipped_unstable: usize,
+    skipped_ignored: usize,
+}
+
+fn compile_ignore_globs(globs: &[String]) -> GlobSet {
+    let mut builder = GlobSetBuilder::new();
+    for raw in globs {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if let Ok(g) = Glob::new(s) {
+            builder.add(g);
+        }
+    }
+    builder.build().unwrap_or_else(|_| GlobSet::empty())
+}
+
+fn make_metadata_fingerprint(rel_path: &str, size: u64, mtime_ms: i64) -> String {
+    let mut h = Sha256::new();
+    h.update(rel_path.as_bytes());
+    let digest = hex::encode(h.finalize());
+    format!("meta:{}:{size}:{mtime_ms}", &digest[..12])
+}
+
+fn hash_file_sha256(path: &Path) -> KernelResult<String> {
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn system_time_to_ms(st: SystemTime) -> i64 {
+    st.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn scan_directory_for_snapshot(
+    _workspace_id: &str,
+    source_root: &Path,
+    prev_entries: &[AssetEntry],
+    cfg: &SnapshotConfig,
+    force_strict: bool,
+) -> KernelResult<ScanBatch> {
+    if !source_root.is_dir() {
+        return Err(KernelError::AssetNotFound(format!(
+            "源目录不可访问或不存在: {}",
+            source_root.display()
+        )));
+    }
+
+    let ignore_set = compile_ignore_globs(&cfg.ignore_globs);
+    let prev_map: HashMap<&str, &AssetEntry> = prev_entries
+        .iter()
+        .map(|e| (e.asset_ref.rel_path.as_str(), e))
+        .collect();
+
+    let now_ms = Utc::now().timestamp_millis();
+    let stability_ms = (cfg.stability_window_secs as i64) * 1000;
+    let threshold_bytes = cfg.large_file_threshold_mb.saturating_mul(1024 * 1024);
+
+    struct Candidate {
+        rel_path: String,
+        abs_path: PathBuf,
+        size_bytes: u64,
+        modified_ms: i64,
+        metadata_only: bool,
+        cached_sha: Option<String>,
+        cached_dims: Option<(u32, u32)>,
+        needs_recheck: bool,
+    }
+
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut skipped_unstable = 0usize;
+    let mut skipped_ignored = 0usize;
+
+    let mut walker = WalkDir::new(source_root).follow_links(false).into_iter();
+    while let Some(res) = walker.next() {
+        let entry = match res {
+            Ok(e) => e,
+            Err(_) => {
+                skipped_unstable += 1;
+                continue;
+            }
+        };
+        if entry.depth() == 0 {
+            continue;
+        }
+        let abs_path = entry.path().to_path_buf();
+        let rel_path = match abs_path.strip_prefix(source_root) {
+            Ok(r) => r
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("/"),
+            Err(_) => continue,
+        };
+        if entry.file_type().is_dir() {
+            let name = entry.file_name().to_string_lossy();
+            if name.starts_with('.') || name == "node_modules" || ignore_set.is_match(&rel_path) {
+                skipped_ignored += 1;
+                walker.skip_current_dir();
+            }
+            continue;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        if ignore_set.is_match(&rel_path) {
+            skipped_ignored += 1;
+            continue;
+        }
+
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(_) => {
+                skipped_unstable += 1;
+                continue;
+            }
+        };
+        let size_bytes = meta.len();
+        let modified_ms = meta.modified().map(system_time_to_ms).unwrap_or(0);
+
+        let unchanged_prev = prev_map
+            .get(rel_path.as_str())
+            .copied()
+            .filter(|pe| pe.size_bytes == size_bytes && pe.modified_ms == modified_ms);
+
+        let needs_recheck = stability_ms > 0
+            && unchanged_prev.is_none()
+            && (modified_ms > now_ms || now_ms.saturating_sub(modified_ms) < stability_ms);
+
+        let metadata_only = threshold_bytes > 0 && size_bytes >= threshold_bytes;
+        let cached_sha = if metadata_only {
+            Some(
+                unchanged_prev
+                    .filter(|pe| pe.metadata_only)
+                    .and_then(|pe| pe.asset_ref.content_hash.clone())
+                    .unwrap_or_else(|| make_metadata_fingerprint(&rel_path, size_bytes, modified_ms)),
+            )
+        } else if !force_strict {
+            unchanged_prev
+                .filter(|pe| !pe.metadata_only)
+                .and_then(|pe| pe.asset_ref.content_hash.clone())
+        } else {
+            None
+        };
+        let cached_dims = unchanged_prev.and_then(|pe| match (pe.width, pe.height) {
+            (Some(w), Some(h)) => Some((w, h)),
+            _ => None,
+        });
+
+        candidates.push(Candidate {
+            rel_path,
+            abs_path,
+            size_bytes,
+            modified_ms,
+            metadata_only,
+            cached_sha,
+            cached_dims,
+            needs_recheck,
+        });
+    }
+
+    // Clock-skew-safe settle pass for recently modified files (guards against half-written NAS images)
+    if candidates.iter().any(|c| c.needs_recheck) {
+        let settle_ms = ((cfg.stability_window_secs as u64) * 1000).clamp(120, 400);
+        std::thread::sleep(Duration::from_millis(settle_ms));
+        let mut stable = Vec::with_capacity(candidates.len());
+        for c in candidates {
+            if !c.needs_recheck {
+                stable.push(c);
+                continue;
+            }
+            let ok = match fs::metadata(&c.abs_path) {
+                Ok(m2) => {
+                    let s2 = m2.len();
+                    let t2 = m2.modified().map(system_time_to_ms).unwrap_or(0);
+                    s2 == c.size_bytes
+                        && t2 == c.modified_ms
+                        && OpenOptions::new().read(true).open(&c.abs_path).is_ok()
+                }
+                Err(_) => false,
+            };
+            if ok {
+                stable.push(c);
+            } else {
+                skipped_unstable += 1;
+            }
+        }
+        candidates = stable;
+    }
+
+    // Parallel SHA-256 hashing bounded to 6 threads to keep SMB/NAS responsive
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(6)
+        .build()
+        .map_err(|e| KernelError::Internal(format!("thread pool error: {e}")))?;
+
+    let results: Vec<Option<ScannedSnapFile>> = pool.install(|| {
+        candidates
+            .into_par_iter()
+            .map(|c| {
+                let sha256 = match c.cached_sha {
+                    Some(s) => s,
+                    None => hash_file_sha256(&c.abs_path).ok()?,
+                };
+                let ext = extension_lower(&c.rel_path);
+                let dims = c
+                    .cached_dims
+                    .or_else(|| probe_dimensions_fast(&c.abs_path, &ext));
+                let (kind, mime_type) = classify_asset(&c.rel_path);
+                Some(ScannedSnapFile {
+                    rel_path: c.rel_path,
+                    abs_path: c.abs_path,
+                    sha256,
+                    kind,
+                    mime_type: mime_type.to_string(),
+                    size_bytes: c.size_bytes,
+                    modified_ms: c.modified_ms,
+                    width: dims.map(|d| d.0),
+                    height: dims.map(|d| d.1),
+                    metadata_only: c.metadata_only,
+                })
+            })
+            .collect()
+    });
+
+    let mut files = Vec::with_capacity(results.len());
+    for item in results {
+        match item {
+            Some(f) => files.push(f),
+            None => skipped_unstable += 1,
+        }
+    }
+    files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+
+    Ok(ScanBatch {
+        files,
+        skipped_unstable,
+        skipped_ignored,
+    })
+}
+
+fn asset_kind_str(kind: AssetKind) -> &'static str {
+    match kind {
+        AssetKind::Image => "image",
+        AssetKind::Psd => "psd",
+        AssetKind::Spine => "spine",
+        AssetKind::Font => "font",
+        AssetKind::Audio => "audio",
+        AssetKind::Video => "video",
+        AssetKind::Text => "text",
+        AssetKind::Model3d => "model3d",
+        AssetKind::Other => "other",
+    }
+}
+
+fn parse_asset_kind(s: &str) -> AssetKind {
+    match s {
+        "image" => AssetKind::Image,
+        "psd" => AssetKind::Psd,
+        "spine" => AssetKind::Spine,
+        "font" => AssetKind::Font,
+        "audio" => AssetKind::Audio,
+        "video" => AssetKind::Video,
+        "text" => AssetKind::Text,
+        "model3d" => AssetKind::Model3d,
+        _ => AssetKind::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_lifecycle_rename_pairing_baseline_history_and_hydrate() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexel_snapshot_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let src = tmp.join("art_src");
+        let snap_root = tmp.join("snapshots");
+        fs::create_dir_all(src.join("UI")).unwrap();
+
+        fs::write(src.join("UI/btn_ok.txt"), b"v1_button_pixels").unwrap();
+        fs::write(src.join("UI/icon_old.txt"), b"unique_icon_content_12345").unwrap();
+        fs::write(src.join("UI/remove_me.txt"), b"will_be_deleted").unwrap();
+
+        let engine = SnapshotEngine::open(&snap_root).unwrap();
+        let mut cfg = SnapshotConfig::default_for("local_1");
+        cfg.stability_window_secs = 0; // disable sleep in unit test
+        cfg.large_file_threshold_mb = 50;
+        engine.attach_workspace(cfg).unwrap();
+
+        // 1. Initial snapshot r001
+        let r1 = engine
+            .create_snapshot("local_1", &src, "初始交付", "manual", false, false)
+            .unwrap();
+        assert!(r1.created);
+        let rev1 = r1.revision.unwrap();
+        assert_eq!(rev1.id, "r001");
+        assert!(rev1.is_baseline);
+        assert_eq!(rev1.added, 3);
+        assert_eq!(r1.new_blobs, 3);
+
+        // 2. No-op snapshot skipped cleanly
+        let noop = engine
+            .create_snapshot("local_1", &src, "无变化", "manual", false, false)
+            .unwrap();
+        assert!(!noop.created);
+
+        // 3. Mutate directory: modify btn_ok, rename icon_old -> icon_new, delete remove_me, add banner
+        fs::write(src.join("UI/btn_ok.txt"), b"v2_button_pixels_updated").unwrap();
+        fs::rename(src.join("UI/icon_old.txt"), src.join("UI/icon_new.txt")).unwrap();
+        fs::remove_file(src.join("UI/remove_me.txt")).unwrap();
+        fs::write(src.join("UI/banner.txt"), b"new_banner_bytes").unwrap();
+
+        let preview = engine.scan_preview("local_1", &src, true).unwrap();
+        assert!(preview.has_changes);
+        assert_eq!(preview.modified, 1);
+        assert_eq!(preview.renamed, 1);
+        assert_eq!(preview.deleted, 1);
+        assert_eq!(preview.added, 1);
+
+        let r2 = engine
+            .create_snapshot("local_1", &src, "二轮迭代", "manual", true, false)
+            .unwrap();
+        assert!(r2.created);
+        let rev2 = r2.revision.unwrap();
+        assert_eq!(rev2.id, "r002");
+        assert_eq!(rev2.renamed, 1);
+
+        // 4. Diff baseline (r001) -> latest (r002)
+        let diff = engine
+            .diff_revisions_sync("local_1", "baseline", "latest", Some(&src))
+            .unwrap();
+        assert_eq!(diff.stats.total, 4);
+        assert_eq!(diff.stats.renamed, 1);
+        let renamed_item = diff
+            .items
+            .iter()
+            .find(|i| i.change == ChangeKind::Renamed)
+            .unwrap();
+        assert_eq!(renamed_item.rel_path, "UI/icon_new.txt");
+        assert_eq!(renamed_item.prev_rel_path.as_deref(), Some("UI/icon_old.txt"));
+
+        // 5. File history for UI/btn_ok.txt has 2 entries (r002 modified, r001 added)
+        let hist = engine
+            .file_history("local_1", "UI/btn_ok.txt", Some(&src))
+            .unwrap();
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].revision_id, "r002");
+        assert_eq!(hist[0].change, ChangeKind::Modified);
+        assert_eq!(hist[1].revision_id, "r001");
+        assert_eq!(hist[1].change, ChangeKind::Added);
+
+        // 6. Switch baseline to r002
+        engine.set_baseline_sync("local_1", "r002").unwrap();
+        assert_eq!(
+            engine.get_baseline_sync("local_1").unwrap().as_deref(),
+            Some("r002")
+        );
+
+        // 7. Large-file metadata_only + on-demand hydrate
+        let mut small_thresh = engine.get_config("local_1").unwrap();
+        small_thresh.large_file_threshold_mb = 1; // 1 MB threshold
+        engine.attach_workspace(small_thresh).unwrap();
+        fs::write(src.join("UI/huge.bin"), vec![7u8; 1024 * 1024 + 64]).unwrap();
+
+        let r3 = engine
+            .create_snapshot("local_1", &src, "大文件仅元数据", "manual", false, false)
+            .unwrap();
+        assert!(r3.created);
+        let entries_r3 = engine
+            .list_revision_entries("local_1", "r003", Some(&src))
+            .unwrap();
+        let huge = entries_r3
+            .iter()
+            .find(|e| e.asset_ref.rel_path == "UI/huge.bin")
+            .unwrap();
+        assert!(huge.metadata_only);
+        assert!(matches!(huge.asset_ref.locator, AssetLocator::Disk { .. }));
+
+        let hydrated = engine
+            .hydrate_entry("local_1", "r003", "UI/huge.bin", &src)
+            .unwrap();
+        assert!(!hydrated.metadata_only);
+        assert!(matches!(hydrated.asset_ref.locator, AssetLocator::Cas { .. }));
+        if let AssetLocator::Cas { sha256, .. } = hydrated.asset_ref.locator {
+            assert!(engine.resolve_cas_blob(&sha256).unwrap().is_file());
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

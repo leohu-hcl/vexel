@@ -20,6 +20,7 @@ export function PsdInspectorPanel({
       const res = await ctx.host.call<PsdInspectResult>("media", "inspectPsd", {
         workspaceId: asset.assetRef.workspaceId,
         relPath: asset.assetRef.relPath,
+        sha256: asset.assetRef.locator.kind === "cas" ? asset.assetRef.locator.sha256 : undefined,
         forceFullDecode,
       });
       setInfo(res);

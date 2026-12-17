@@ -138,7 +138,8 @@ impl WorkspaceStore {
                     "workspace '{workspace_id}' has no 'rootPath' configured"
                 ))
             })?;
-        let root_canon = fs::canonicalize(root_str)?;
+        let root_norm = normalize_root_path(root_str);
+        let root_canon = fs::canonicalize(&root_norm)?;
         let target = if normalized.trim().is_empty() || normalized == "." {
             root_canon.clone()
         } else {
@@ -161,5 +162,24 @@ impl WorkspaceStore {
             .map_err(|e| KernelError::Internal(e.to_string()))?;
         fs::write(&self.state_file, json)?;
         Ok(())
+    }
+}
+
+fn normalize_root_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim().trim_matches('"');
+    #[cfg(windows)]
+    {
+        let replaced = trimmed.replace('/', "\\");
+        if replaced.starts_with(r"\\?\") {
+            return PathBuf::from(replaced);
+        }
+        if let Some(unc_rest) = replaced.strip_prefix(r"\\") {
+            return PathBuf::from(format!(r"\\?\UNC\{unc_rest}"));
+        }
+        PathBuf::from(replaced)
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(trimmed)
     }
 }

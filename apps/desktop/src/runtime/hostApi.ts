@@ -45,6 +45,9 @@ export function buildAssetStreamUrl(
     .filter(Boolean)
     .map((s) => encodeURIComponent(s))
     .join("/");
+  if (ref.locator.kind === "cas" && ref.locator.sha256 && !ref.locator.sha256.startsWith("meta:")) {
+    return `${PROTOCOL_BASE}/asset/${kind}/__cas/${encodeURIComponent(ref.locator.sha256)}/${clean}`;
+  }
   return `${PROTOCOL_BASE}/asset/${kind}/${encodeURIComponent(ref.workspaceId)}/${clean}`;
 }
 
@@ -149,6 +152,38 @@ let mockPlugins: InstalledPluginRecord[] = [
       "http:fetch",
       "ui:toast",
     ],
+    installedMs: Date.now(),
+  },
+  {
+    manifest: {
+      id: "vexel.workspace.nas",
+      name: "NAS 共享目录同步源",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "支持 Windows UNC 长路径、断线与延迟探活、防半图稳定窗口、定时巡检通知与自动入库。",
+      activationEvents: ["onStartup"],
+      capabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
+    },
+    enabled: true,
+    approvedCapabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
+    installedMs: Date.now(),
+  },
+  {
+    manifest: {
+      id: "vexel.versioning",
+      name: "CAS 快照与版本时间轴",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "通用 SHA-256 CAS 去重快照、基线锁定 📌、From→To 跨版本累积 Diff 与单文件演变历史。",
+      activationEvents: ["onStartup"],
+      capabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
+    },
+    enabled: true,
+    approvedCapabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
     installedMs: Date.now(),
   },
   {
@@ -353,6 +388,30 @@ export const hostApi = {
         } as T;
       }
       throw new Error("本地 PP-OCRv5 推理需在 Tauri 桌面端中运行");
+    }
+    if (namespace === "snapshot") {
+      mockCheckCap(pluginId, action === "create" || action === "attach" || action === "preview" || action === "hydrate" ? "fs:workspace-read" : "assets:read");
+      if (action === "listRevisions" || action === "listEntries" || action === "fileHistory") {
+        return [] as T;
+      }
+      if (action === "getBaseline") {
+        return { baselineRevId: null } as T;
+      }
+      if (action === "stats") {
+        return {
+          workspaceId: ((payload as { workspaceId?: string })?.workspaceId) ?? "",
+          revisionCount: 0,
+          baselineRevId: null,
+          casBlobCount: 0,
+          casTotalBytes: 0,
+        } as T;
+      }
+      throw new Error("CAS 快照引擎需在 Tauri 桌面端（npm run v2:tauri:dev）中运行");
+    }
+    if (namespace === "nas") {
+      mockCheckCap(pluginId, "fs:workspace-read");
+      if (action === "pollAll") return [] as T;
+      throw new Error("NAS 共享目录探活与巡检需在 Tauri 桌面端中运行");
     }
     if (namespace === "image") {
       mockCheckCap(pluginId, "image:primitives");

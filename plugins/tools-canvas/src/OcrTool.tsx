@@ -125,6 +125,7 @@ export function OcrInspector({
       const res = await ctx.host.call<OcrImageResult>("ocr", "recognize", {
         workspaceId: asset.assetRef.workspaceId,
         relPath: asset.assetRef.relPath,
+        sha256: asset.assetRef.locator.kind === "cas" ? asset.assetRef.locator.sha256 : undefined,
         variant: snap.ocrVariant,
       });
       canvasToolsStore.setOcrResult(key, res);

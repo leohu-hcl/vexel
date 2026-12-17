@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  Bone,
+  Camera,
   ChevronRight,
   Database,
   Eye,
@@ -11,12 +13,13 @@ import {
   FolderOpen,
   GitCompareArrows,
   Grid2X2,
+  History,
   List,
   RefreshCw,
   Search,
+  Server,
   Trash2,
   Type,
-  Bone,
 } from "lucide-react";
 import { Button, Input, StatusPill } from "@vexel/ui-kit";
 import type {
@@ -67,6 +70,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const [activeWsId, setActiveWsId] = useState<string | null>(() => ctx.host.workspaces.activeId());
   const [scan, setScan] = useState<LocalScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [snapshotting, setSnapshotting] = useState(false);
 
   // Filters & view state
   const [selectedDir, setSelectedDir] = useState<string>("");
@@ -97,9 +101,12 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     [workspaces, activeWsId],
   );
 
-  // Scan local workspace whenever active local workspace changes
+  // Scan local or NAS workspace whenever active browsable workspace changes
   useEffect(() => {
-    if (!activeWorkspace || activeWorkspace.sourceKind !== "local") {
+    if (
+      !activeWorkspace ||
+      (activeWorkspace.sourceKind !== "local" && activeWorkspace.sourceKind !== "nas")
+    ) {
       setScan(null);
       return;
     }
@@ -282,6 +289,48 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     });
   };
 
+  const handleEnableLocalSnapshots = async () => {
+    if (!activeWorkspace) return;
+    setSnapshotting(true);
+    try {
+      await ctx.host.call("snapshot", "attach", {
+        workspaceId: activeWorkspace.id,
+        createInitialSnapshot: true,
+        initialNote: "启用本地 CAS 快照（初始基线）",
+      });
+      await ctx.host.workspaces.refresh();
+      ctx.host.toast("success", `已为「${activeWorkspace.name}」启用本地快照并生成初始基线 r001`);
+    } catch (err) {
+      ctx.host.toast("error", `启用本地快照失败: ${String(err)}`);
+    } finally {
+      setSnapshotting(false);
+    }
+  };
+
+  const handleQuickSnapshot = async () => {
+    if (!activeWorkspace) return;
+    setSnapshotting(true);
+    try {
+      const res = await ctx.host.call<{
+        created: boolean;
+        revision?: { id: string } | null;
+      }>("snapshot", "create", {
+        workspaceId: activeWorkspace.id,
+        note: "画廊快捷快照",
+        triggerKind: "manual",
+      });
+      if (!res.created) {
+        ctx.host.toast("info", "当前目录与最新快照一致，无新增变更");
+      } else {
+        ctx.host.toast("success", `已拍摄新快照 ${res.revision?.id ?? ""}`);
+      }
+    } catch (err) {
+      ctx.host.toast("error", `拍摄快照失败: ${String(err)}`);
+    } finally {
+      setSnapshotting(false);
+    }
+  };
+
   // Left Workspace + Folder Tree sidebar
   const renderSidebar = () => (
     <aside className="w-[232px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col overflow-hidden">
@@ -323,10 +372,17 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                   <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
                     {ws.sourceKind === "adhoc" ? (
                       <GitCompareArrows className="w-3.5 h-3.5 text-vx-accent shrink-0" />
+                    ) : ws.sourceKind === "nas" ? (
+                      <Server className="w-3.5 h-3.5 text-vx-ok shrink-0" />
                     ) : (
                       <FolderOpen className="w-3.5 h-3.5 text-vx-studio shrink-0" />
                     )}
                     <span className="truncate">{ws.name}</span>
+                    {ws.versionProvider === "snapshot" && (
+                      <span className="vx-mono text-[9px] px-1 rounded-[3px] bg-vx-accent/20 text-[#b5bdf8] shrink-0">
+                        CAS
+                      </span>
+                    )}
                   </span>
                   <button
                     type="button"
@@ -409,8 +465,11 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     </aside>
   );
 
-  // Zero-Config Launchpad when no local workspace is active
-  if (!activeWorkspace || activeWorkspace.sourceKind !== "local") {
+  // Zero-Config Launchpad when no local or NAS browsable workspace is active
+  if (
+    !activeWorkspace ||
+    (activeWorkspace.sourceKind !== "local" && activeWorkspace.sourceKind !== "nas")
+  ) {
     return (
       <div className="flex-1 h-full flex min-h-0">
         {renderSidebar()}
@@ -519,6 +578,38 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {activeWorkspace.versionProvider === "snapshot" ? (
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={snapshotting}
+                  icon={<Camera className="w-3.5 h-3.5 text-vx-studio" />}
+                  onClick={handleQuickSnapshot}
+                >
+                  打快照
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<History className="w-3.5 h-3.5" />}
+                  onClick={() => ctx.host.focusView("versioning")}
+                >
+                  时间轴
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={snapshotting}
+                icon={<History className="w-3.5 h-3.5 text-vx-accent" />}
+                onClick={handleEnableLocalSnapshots}
+              >
+                {snapshotting ? "初始化快照..." : "启用本地快照"}
+              </Button>
+            )}
+
             {checkedPaths.length === 2 && (
               <Button
                 variant="studio"

@@ -282,6 +282,127 @@ export interface OcrImageResult {
   createdAt: number;
 }
 
+export interface SnapshotConfig {
+  workspaceId: string;
+  largeFileThresholdMb: number;
+  stabilityWindowSecs: number;
+  ignoreGlobs: string[];
+  baselineRevId?: string | null;
+}
+
+export interface RevisionSummary {
+  id: string;
+  workspaceId: string;
+  seqNo: number;
+  label: string;
+  note: string;
+  triggerKind: string;
+  createdMs: number;
+  isBaseline: boolean;
+  totalFiles: number;
+  totalBytes: number;
+  added: number;
+  modified: number;
+  deleted: number;
+  renamed: number;
+}
+
+export interface SnapshotScanPreview {
+  workspaceId: string;
+  hasChanges: boolean;
+  totalFiles: number;
+  added: number;
+  modified: number;
+  deleted: number;
+  renamed: number;
+  skippedUnstable: number;
+  skippedIgnored: number;
+  estimatedIngestBytes: number;
+  durationMs: number;
+  items: DiffEntry[];
+}
+
+export interface SnapshotCreateResult {
+  created: boolean;
+  revision?: RevisionSummary | null;
+  skippedUnstable: number;
+  skippedIgnored: number;
+  newBlobs: number;
+  dedupBlobs: number;
+  durationMs: number;
+}
+
+export interface SnapshotDiffStats {
+  total: number;
+  added: number;
+  modified: number;
+  deleted: number;
+  renamed: number;
+  dimensionChanged: number;
+}
+
+export interface SnapshotDiffResult {
+  workspaceId: string;
+  fromRev?: RevisionSummary | null;
+  toRev: RevisionSummary;
+  stats: SnapshotDiffStats;
+  items: DiffEntry[];
+}
+
+export interface FileHistoryPoint {
+  revisionId: string;
+  seqNo: number;
+  label: string;
+  note: string;
+  createdMs: number;
+  change: "added" | "modified" | "deleted" | "renamed";
+  asset: AssetEntry;
+}
+
+export interface SnapshotStats {
+  workspaceId: string;
+  revisionCount: number;
+  baselineRevId?: string | null;
+  casBlobCount: number;
+  casTotalBytes: number;
+}
+
+export type NasTriggerMode = "manual" | "watch_notify" | "auto_ingest";
+
+export interface NasWorkspaceSettings {
+  rootPath: string;
+  triggerMode: NasTriggerMode;
+  pollIntervalMinutes: number;
+  stabilityWindowSecs: number;
+  largeFileThresholdMb: number;
+  ignoreGlobs?: string[];
+}
+
+export interface NasHealthResult {
+  online: boolean;
+  isDir: boolean;
+  latencyMs: number;
+  normalizedPath: string;
+  sampleEntries: number;
+  error?: string | null;
+}
+
+export interface NasPollResult {
+  workspaceId: string;
+  workspaceName: string;
+  online: boolean;
+  triggerMode: NasTriggerMode;
+  hasChanges: boolean;
+  added: number;
+  modified: number;
+  deleted: number;
+  renamed: number;
+  skippedUnstable: number;
+  autoIngestedRevision?: RevisionSummary | null;
+  checkedMs: number;
+  error?: string | null;
+}
+
 export interface RegisteredViewer {
   pluginId: string;
   viewer: ViewerRegistration;

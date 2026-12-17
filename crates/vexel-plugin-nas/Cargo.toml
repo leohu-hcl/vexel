@@ -1,0 +1,14 @@
+[package]
+name = "vexel-plugin-nas"
+description = "Vexel Tier 0 optional NAS source plugin: UNC long-path normalization, online health probing, stability-guarded polling, and auto-ingest composition with vexel-plugin-snapshot."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vexel-kernel.workspace = true
+vexel-plugin-snapshot.workspace = true

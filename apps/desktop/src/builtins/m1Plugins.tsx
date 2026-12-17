@@ -3,6 +3,8 @@ import { Bug, KeyRound, ShieldAlert, Sparkles } from "lucide-react";
 import { Button, StatusPill } from "@vexel/ui-kit";
 import type { PluginContext, VexelPlugin } from "@vexel/sdk";
 import workspaceLocalPlugin from "@vexel/plugin-workspace-local";
+import workspaceNasPlugin from "@vexel/plugin-workspace-nas";
+import versioningPlugin from "@vexel/plugin-versioning";
 import viewerImageDiffPlugin from "@vexel/plugin-viewer-image-diff";
 import viewerSpinePlugin from "@vexel/plugin-viewer-spine";
 import viewerRichFormatsPlugin from "@vexel/plugin-viewer-rich-formats";
@@ -131,6 +133,8 @@ const diagnosticsPlugin: VexelPlugin = {
 
 export const BUILTIN_PLUGINS: Record<string, VexelPlugin> = {
   "vexel.workspace.local": workspaceLocalPlugin,
+  "vexel.workspace.nas": workspaceNasPlugin,
+  "vexel.versioning": versioningPlugin,
   "vexel.viewer.image-diff": viewerImageDiffPlugin,
   "vexel.viewer.spine": viewerSpinePlugin,
   "vexel.viewer.rich-formats": viewerRichFormatsPlugin,
