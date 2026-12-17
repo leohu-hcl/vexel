@@ -615,6 +615,9 @@ export const hostApi = {
     }
     if (namespace === "review") {
       mockCheckCap(pluginId, "assets:read");
+      if (action === "get") {
+        return null as T;
+      }
       if (action === "list") {
         return {
           workspaceId: ((payload as { workspaceId?: string })?.workspaceId) ?? "",

@@ -39,6 +39,15 @@ struct ReviewListReq {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ReviewGetReq {
+    workspace_id: String,
+    rel_path: String,
+    #[serde(default)]
+    content_hash: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ReviewSetReq {
     workspace_id: String,
     rel_path: String,
@@ -364,6 +373,17 @@ pub fn try_dispatch_m5(
     payload: &Value,
 ) -> Option<Result<Value, String>> {
     match (namespace, action) {
+        ("review", "get") => Some((|| {
+            gatekeeper
+                .require(plugin_id, Capability::AssetsRead)
+                .map_err(|e| e.to_string())?;
+            let req: ReviewGetReq =
+                serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+            let rec = reviews
+                .get_review_for_asset(&req.workspace_id, &req.rel_path, &req.content_hash)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(rec).map_err(|e| e.to_string())
+        })()),
         ("review", "list") => Some((|| {
             gatekeeper
                 .require(plugin_id, Capability::AssetsRead)
@@ -780,9 +800,10 @@ pub fn try_dispatch_m5(
                 .or(req.sha256)
                 .unwrap_or_else(|| format!("live:{size_bytes}"));
             let existing_note = reviews
-                .build_review_lookup(&ws.id)
+                .get_review_for_asset(&ws.id, &req.rel_path, &content_hash)
                 .ok()
-                .and_then(|l| l.find(&req.rel_path, &content_hash).map(|r| r.human_note.clone()))
+                .flatten()
+                .map(|r| r.human_note)
                 .unwrap_or_default();
 
             let tool_override = match req.tool.as_deref() {
@@ -980,18 +1001,26 @@ pub fn try_dispatch_m5(
 /// trigger an automatic live refresh in the desktop Review Gate UI.
 pub fn start_review_wal_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut last_marker = {
+        let reviews = {
             let state = app.state::<HostState>();
-            state.reviews.db_change_marker().unwrap_or_default()
+            state.reviews.clone()
         };
+        let reviews_init = reviews.clone();
+        let mut last_marker = tokio::task::spawn_blocking(move || {
+            reviews_init.db_change_marker().unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         interval.tick().await;
         loop {
             interval.tick().await;
-            let current = {
-                let state = app.state::<HostState>();
-                state.reviews.db_change_marker().unwrap_or_default()
-            };
+            let reviews_poll = reviews.clone();
+            let current = tokio::task::spawn_blocking(move || {
+                reviews_poll.db_change_marker().unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
             if !current.is_empty() && current != last_marker {
                 last_marker = current.clone();
                 let _ = app.emit(

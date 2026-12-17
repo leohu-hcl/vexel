@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Blocks, Search } from "lucide-react";
 import { Button, IconRailButton, Kbd } from "@vexel/ui-kit";
@@ -16,6 +16,53 @@ import { PluginManagerModal } from "./shell/PluginManagerModal";
 import { ToastHost } from "./shell/ToastHost";
 import { useToastStore } from "./shell/toastStore";
 
+const InspectorSidebar = memo(function InspectorSidebar({
+  onDisablePlugin,
+}: {
+  onDisablePlugin: (pluginId: string) => void;
+}) {
+  const inspectorPanels = useContributionRegistry((s) => s.inspectorPanels);
+  const activeWorkspace = useWorkspaceStore(
+    (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null,
+  );
+  const selectedAsset = useWorkspaceStore((s) => s.selectedAsset);
+
+  const visibleInspectorPanels = useMemo(
+    () =>
+      inspectorPanels.filter((entry) =>
+        entry.item.when ? entry.item.when(selectedAsset, activeWorkspace) : true,
+      ),
+    [inspectorPanels, selectedAsset, activeWorkspace],
+  );
+
+  return (
+    <aside className="w-[260px] shrink-0 bg-vx-rail border-l border-vx-line-strong flex flex-col overflow-y-auto">
+      <div className="h-8 px-3 border-b border-vx-line flex items-center justify-between shrink-0">
+        <span className="text-[11px] font-semibold text-vx-ink">Inspector</span>
+        <span className="vx-mono text-[10px] text-vx-ink-muted">
+          {visibleInspectorPanels.length} panels
+        </span>
+      </div>
+      {visibleInspectorPanels.length === 0 ? (
+        <div className="p-4 text-[11.5px] text-vx-ink-muted">
+          暂无已激活的检视器插件面板
+        </div>
+      ) : (
+        visibleInspectorPanels.map((entry) => (
+          <PluginErrorBoundary
+            key={`${entry.pluginId}:${entry.item.id}`}
+            pluginId={entry.pluginId}
+            slotName={`inspector:${entry.item.id}`}
+            onDisablePlugin={onDisablePlugin}
+          >
+            <entry.item.Component workspace={activeWorkspace} asset={selectedAsset} />
+          </PluginErrorBoundary>
+        ))
+      )}
+    </aside>
+  );
+});
+
 export default function App() {
   const bootstrap = usePluginManager((s) => s.bootstrap);
   const togglePlugin = usePluginManager((s) => s.togglePlugin);
@@ -24,7 +71,6 @@ export default function App() {
     (s) => Object.values(s.statuses).filter((st) => st === "active").length,
   );
   const activityRail = useContributionRegistry((s) => s.activityRail);
-  const inspectorPanels = useContributionRegistry((s) => s.inspectorPanels);
   const pushToast = useToastStore((s) => s.push);
   const showContextMenu = useContextMenuStore((s) => s.show);
 
@@ -33,10 +79,15 @@ export default function App() {
   const activeWorkspace = useWorkspaceStore(
     (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null,
   );
-  const selectedAsset = useWorkspaceStore((s) => s.selectedAsset);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [droppedVpkgPath, setDroppedVpkgPath] = useState<string | null>(null);
+  const handleDisablePlugin = useCallback(
+    (pid: string) => {
+      void togglePlugin(pid, false);
+    },
+    [togglePlugin],
+  );
 
   useEffect(() => {
     void bootstrap(BUILTIN_PLUGINS, pushToast);
@@ -105,13 +156,6 @@ export default function App() {
   );
 
   const activeEntry = activityRail.find((r) => r.item.id === activeViewId) ?? activityRail[0];
-  const visibleInspectorPanels = useMemo(
-    () =>
-      inspectorPanels.filter((entry) =>
-        entry.item.when ? entry.item.when(selectedAsset, activeWorkspace) : true,
-      ),
-    [inspectorPanels, selectedAsset, activeWorkspace],
-  );
 
   return (
     <div
@@ -209,7 +253,7 @@ export default function App() {
               key={`${activeEntry.pluginId}:${activeEntry.item.id}`}
               pluginId={activeEntry.pluginId}
               slotName={`activityRail:${activeEntry.item.id}`}
-              onDisablePlugin={(pid) => void togglePlugin(pid, false)}
+              onDisablePlugin={handleDisablePlugin}
             >
               <activeEntry.item.renderView workspace={activeWorkspace} />
             </PluginErrorBoundary>
@@ -223,30 +267,7 @@ export default function App() {
           )}
         </main>
 
-        <aside className="w-[260px] shrink-0 bg-vx-rail border-l border-vx-line-strong flex flex-col overflow-y-auto">
-          <div className="h-8 px-3 border-b border-vx-line flex items-center justify-between shrink-0">
-            <span className="text-[11px] font-semibold text-vx-ink">Inspector</span>
-            <span className="vx-mono text-[10px] text-vx-ink-muted">
-              {visibleInspectorPanels.length} panels
-            </span>
-          </div>
-          {visibleInspectorPanels.length === 0 ? (
-            <div className="p-4 text-[11.5px] text-vx-ink-muted">
-              暂无已激活的检视器插件面板
-            </div>
-          ) : (
-            visibleInspectorPanels.map((entry) => (
-              <PluginErrorBoundary
-                key={`${entry.pluginId}:${entry.item.id}`}
-                pluginId={entry.pluginId}
-                slotName={`inspector:${entry.item.id}`}
-                onDisablePlugin={(pid) => void togglePlugin(pid, false)}
-              >
-                <entry.item.Component workspace={activeWorkspace} asset={selectedAsset} />
-              </PluginErrorBoundary>
-            ))
-          )}
-        </aside>
+        <InspectorSidebar onDisablePlugin={handleDisablePlugin} />
       </div>
 
       <CommandPalette

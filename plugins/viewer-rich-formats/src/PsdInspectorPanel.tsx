@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Eye, EyeOff, Layers, Loader2, RefreshCw, Search } from "lucide-react";
 import { Button, Input, InspectorSection, StatusPill } from "@vexel/ui-kit";
 import type { InspectorPanelProps, PluginContext, PsdInspectResult } from "@vexel/sdk";
@@ -11,33 +11,52 @@ export function PsdInspectorPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const reqSeqRef = useRef(0);
 
-  const loadPsd = async (forceFullDecode: boolean) => {
-    if (!asset || asset.kind !== "psd") return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await ctx.host.call<PsdInspectResult>("media", "inspectPsd", {
-        workspaceId: asset.assetRef.workspaceId,
-        relPath: asset.assetRef.relPath,
-        sha256: asset.assetRef.locator.kind === "cas" ? asset.assetRef.locator.sha256 : undefined,
-        forceFullDecode,
-      });
-      setInfo(res);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const wsId = asset?.assetRef.workspaceId ?? "";
+  const relPath = asset?.assetRef.relPath ?? "";
+  const sha256 = asset?.assetRef.locator.kind === "cas" ? asset.assetRef.locator.sha256 : undefined;
+  const isPsd = asset?.kind === "psd";
+
+  const loadPsd = useCallback(
+    async (forceFullDecode: boolean) => {
+      if (!isPsd || !wsId || !relPath) return;
+      const seq = ++reqSeqRef.current;
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await ctx.host.call<PsdInspectResult>("media", "inspectPsd", {
+          workspaceId: wsId,
+          relPath,
+          sha256,
+          forceFullDecode,
+        });
+        if (seq !== reqSeqRef.current) return;
+        setInfo(res);
+      } catch (err) {
+        if (seq !== reqSeqRef.current) return;
+        setError(String(err));
+      } finally {
+        if (seq === reqSeqRef.current) setLoading(false);
+      }
+    },
+    [ctx, isPsd, wsId, relPath, sha256],
+  );
 
   useEffect(() => {
+    reqSeqRef.current += 1;
     setInfo(null);
+    setError(null);
+    setLoading(false);
     setQuery("");
-    if (asset?.kind === "psd") {
+    if (!isPsd || !wsId || !relPath) return;
+    const timer = window.setTimeout(() => {
       void loadPsd(false);
-    }
-  }, [asset?.assetRef.workspaceId, asset?.assetRef.relPath]);
+    }, 100);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isPsd, wsId, relPath, loadPsd]);
 
   const filteredLayers = useMemo(() => {
     if (!info) return [];

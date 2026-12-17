@@ -1,9 +1,11 @@
-use std::fs;
-use std::io::Cursor;
+use std::fs::{self, File};
+use std::io::{BufWriter, Cursor};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use base64::Engine;
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Rgba, RgbaImage};
 use serde::Serialize;
@@ -12,7 +14,50 @@ use sha2::{Digest, Sha256};
 use vexel_kernel::{AssetKind, KernelError, KernelResult};
 
 pub mod psd;
-pub use psd::{decode_psd_visual, inspect_psd_details, PsdInspectResult, PsdLayerInfo};
+pub use psd::{
+    decode_psd_thumb, decode_psd_visual, inspect_psd_details, PsdInspectResult, PsdLayerInfo,
+};
+
+/// Small Chromium-native image files under this threshold are served directly for thumbnails
+/// without decoding, resizing, or PNG re-encoding.
+const DIRECT_WEB_THUMB_MAX_BYTES: u64 = 256 * 1024;
+static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn is_web_native_image_ext(ext: &str) -> bool {
+    matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
+}
+
+fn normalize_ext(file_path: &Path, ext_hint: &str) -> String {
+    if ext_hint.is_empty() {
+        extension_lower(&file_path.to_string_lossy())
+    } else {
+        ext_hint.trim_start_matches('.').to_ascii_lowercase()
+    }
+}
+
+fn write_fast_png_atomic(dir: &Path, key: &str, img: &DynamicImage) -> KernelResult<PathBuf> {
+    let out = dir.join(format!("{key}.png"));
+    let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{key}.{}.{seq}.tmp.png", std::process::id()));
+    let file = File::create(&tmp)?;
+    let writer = BufWriter::with_capacity(64 * 1024, file);
+    let encoder =
+        PngEncoder::new_with_quality(writer, CompressionType::Fast, PngFilterType::NoFilter);
+    if let Err(e) = img.write_with_encoder(encoder) {
+        let _ = fs::remove_file(&tmp);
+        return Err(KernelError::Internal(format!("encode png cache failed: {e}")));
+    }
+    if fs::rename(&tmp, &out).is_err() {
+        if out.exists() {
+            let _ = fs::remove_file(&tmp);
+        } else {
+            // Fallback copy+remove in case Windows AV briefly holds the destination lock
+            fs::copy(&tmp, &out)?;
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+    Ok(out)
+}
 
 pub fn extension_lower(path: &str) -> String {
     Path::new(path)
@@ -104,11 +149,7 @@ pub fn decode_visual_image_with_ext(
     ext_hint: &str,
     max_svg_side: u32,
 ) -> KernelResult<DynamicImage> {
-    let ext = if ext_hint.is_empty() {
-        extension_lower(&file_path.to_string_lossy())
-    } else {
-        ext_hint.trim_start_matches('.').to_ascii_lowercase()
-    };
+    let ext = normalize_ext(file_path, ext_hint);
     if ext == "svg" {
         let data = fs::read(file_path)?;
         return rasterize_svg(&data, max_svg_side);
@@ -128,6 +169,20 @@ pub fn decode_visual_image_with_ext(
     reader
         .decode()
         .map_err(|e| KernelError::InvalidArgument(format!("image decode failed: {e}")))
+}
+
+/// Fast thumbnail-oriented decoder: prefers embedded JPEG thumbnails for PSD/PSB files
+/// instead of full multi-layer composite decoding.
+pub fn decode_visual_image_for_thumb_with_ext(
+    file_path: &Path,
+    ext_hint: &str,
+    max_svg_side: u32,
+) -> KernelResult<DynamicImage> {
+    let ext = normalize_ext(file_path, ext_hint);
+    if ext == "psd" || ext == "psb" {
+        return decode_psd_thumb(file_path);
+    }
+    decode_visual_image_with_ext(file_path, &ext, max_svg_side)
 }
 
 pub fn rasterize_svg(data: &[u8], max_side: u32) -> KernelResult<DynamicImage> {
@@ -182,8 +237,7 @@ impl MediaCache {
         })
     }
 
-    fn cache_key(source_path: &Path) -> KernelResult<String> {
-        let meta = fs::metadata(source_path)?;
+    fn cache_key_from_meta(source_path: &Path, meta: &fs::Metadata) -> String {
         let mtime = meta
             .modified()
             .ok()
@@ -194,7 +248,47 @@ impl MediaCache {
         h.update(source_path.to_string_lossy().as_bytes());
         h.update(meta.len().to_le_bytes());
         h.update(mtime.to_le_bytes());
-        Ok(hex::encode(&h.finalize()[..16]))
+        hex::encode(&h.finalize()[..16])
+    }
+
+    /// Zero-decode fast-path check for thumbnails: returns immediately if the source is a small
+    /// Chromium-native image (<= 256 KB) or if the disk thumbnail cache already exists.
+    pub fn try_get_thumb_fast_with_ext(
+        &self,
+        source_path: &Path,
+        ext_hint: &str,
+    ) -> KernelResult<Option<PathBuf>> {
+        let ext = normalize_ext(source_path, ext_hint);
+        let meta = fs::metadata(source_path)?;
+        if is_web_native_image_ext(&ext) && meta.len() <= DIRECT_WEB_THUMB_MAX_BYTES {
+            return Ok(Some(source_path.to_path_buf()));
+        }
+        let key = Self::cache_key_from_meta(source_path, &meta);
+        let out = self.thumb_dir.join(format!("{key}.png"));
+        if out.exists() {
+            return Ok(Some(out));
+        }
+        Ok(None)
+    }
+
+    /// Zero-decode fast-path check for previews: returns immediately for Chromium-native images
+    /// or existing disk preview cache hits.
+    pub fn try_get_preview_fast_with_ext(
+        &self,
+        source_path: &Path,
+        ext_hint: &str,
+    ) -> KernelResult<Option<PathBuf>> {
+        let ext = normalize_ext(source_path, ext_hint);
+        if is_web_native_image_ext(&ext) {
+            return Ok(Some(source_path.to_path_buf()));
+        }
+        let meta = fs::metadata(source_path)?;
+        let key = Self::cache_key_from_meta(source_path, &meta);
+        let out = self.preview_dir.join(format!("{key}.png"));
+        if out.exists() {
+            return Ok(Some(out));
+        }
+        Ok(None)
     }
 
     /// Returns cached PNG thumbnail (<= 320px), generating it lazily if absent.
@@ -209,24 +303,19 @@ impl MediaCache {
         source_path: &Path,
         ext_hint: &str,
     ) -> KernelResult<PathBuf> {
-        let key = Self::cache_key(source_path)?;
-        let out = self.thumb_dir.join(format!("{key}.png"));
-        if out.exists() {
-            return Ok(out);
+        if let Some(hit) = self.try_get_thumb_fast_with_ext(source_path, ext_hint)? {
+            return Ok(hit);
         }
-        let img = decode_visual_image_with_ext(source_path, ext_hint, 320)?;
+        let meta = fs::metadata(source_path)?;
+        let key = Self::cache_key_from_meta(source_path, &meta);
+        let img = decode_visual_image_for_thumb_with_ext(source_path, ext_hint, 320)?;
         let (w, h) = img.dimensions();
         let resized = if w.max(h) > 320 {
             img.resize(320, 320, FilterType::Triangle)
         } else {
             img
         };
-        let tmp = self.thumb_dir.join(format!("{key}.tmp.png"));
-        resized
-            .save_with_format(&tmp, ImageFormat::Png)
-            .map_err(|e| KernelError::Internal(format!("save thumb failed: {e}")))?;
-        let _ = fs::rename(&tmp, &out);
-        Ok(out)
+        write_fast_png_atomic(&self.thumb_dir, &key, &resized)
     }
 
     /// Returns web-compatible PNG preview (<= 2048px) for formats Chromium cannot natively decode (PSD/TGA/TIFF/EXR/SVG).
@@ -241,19 +330,12 @@ impl MediaCache {
         source_path: &Path,
         ext_hint: &str,
     ) -> KernelResult<PathBuf> {
-        let ext = if ext_hint.is_empty() {
-            extension_lower(&source_path.to_string_lossy())
-        } else {
-            ext_hint.trim_start_matches('.').to_ascii_lowercase()
-        };
-        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
-            return Ok(source_path.to_path_buf());
+        if let Some(hit) = self.try_get_preview_fast_with_ext(source_path, ext_hint)? {
+            return Ok(hit);
         }
-        let key = Self::cache_key(source_path)?;
-        let out = self.preview_dir.join(format!("{key}.png"));
-        if out.exists() {
-            return Ok(out);
-        }
+        let ext = normalize_ext(source_path, ext_hint);
+        let meta = fs::metadata(source_path)?;
+        let key = Self::cache_key_from_meta(source_path, &meta);
         let img = decode_visual_image_with_ext(source_path, &ext, 2048)?;
         let (w, h) = img.dimensions();
         let out_img = if w.max(h) > 2048 {
@@ -261,12 +343,7 @@ impl MediaCache {
         } else {
             img
         };
-        let tmp = self.preview_dir.join(format!("{key}.tmp.png"));
-        out_img
-            .save_with_format(&tmp, ImageFormat::Png)
-            .map_err(|e| KernelError::Internal(format!("save preview failed: {e}")))?;
-        let _ = fs::rename(&tmp, &out);
-        Ok(out)
+        write_fast_png_atomic(&self.preview_dir, &key, &out_img)
     }
 }
 
@@ -404,6 +481,19 @@ mod tests {
         assert!(thumb1.exists());
         let thumb2 = cache.get_or_create_thumb(&p1).unwrap();
         assert_eq!(thumb1, thumb2);
+
+        // Also test disk-cached thumbnail generation for non-native TGA format
+        let p_tga = tmp.join("big.tga");
+        RgbaImage::from_pixel(512, 512, Rgba([20, 120, 220, 255]))
+            .save_with_format(&p_tga, ImageFormat::Tga)
+            .unwrap();
+        assert!(cache.try_get_thumb_fast_with_ext(&p_tga, "tga").unwrap().is_none());
+        let tga_thumb = cache.get_or_create_thumb(&p_tga).unwrap();
+        assert!(tga_thumb.exists());
+        assert_eq!(
+            cache.try_get_thumb_fast_with_ext(&p_tga, "tga").unwrap(),
+            Some(tga_thumb)
+        );
 
         let diff = compute_pixel_diff(&p1, &p2, 2).unwrap();
         assert_eq!(diff.total_pixels, 256);

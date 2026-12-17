@@ -18,6 +18,7 @@ struct PersistedWorkspaces {
 pub struct WorkspaceStore {
     state_file: PathBuf,
     workspaces: RwLock<HashMap<String, WorkspaceConfig>>,
+    root_canon_cache: RwLock<HashMap<String, PathBuf>>,
 }
 
 impl WorkspaceStore {
@@ -38,6 +39,7 @@ impl WorkspaceStore {
         Ok(Self {
             state_file,
             workspaces: RwLock::new(map),
+            root_canon_cache: RwLock::new(HashMap::new()),
         })
     }
 
@@ -74,6 +76,7 @@ impl WorkspaceStore {
                 .map_err(|_| KernelError::Internal("workspaces lock poisoned".into()))?;
             map.insert(ws.id.clone(), ws.clone());
         }
+        self.invalidate_root_cache(&ws.id);
         self.persist()?;
         Ok(ws)
     }
@@ -86,7 +89,29 @@ impl WorkspaceStore {
                 .map_err(|_| KernelError::Internal("workspaces lock poisoned".into()))?;
             map.remove(workspace_id);
         }
+        self.invalidate_root_cache(workspace_id);
         self.persist()
+    }
+
+    fn invalidate_root_cache(&self, workspace_id: &str) {
+        if let Ok(mut cache) = self.root_canon_cache.write() {
+            let prefix = format!("{workspace_id}:");
+            cache.retain(|k, _| !k.starts_with(&prefix));
+        }
+    }
+
+    fn resolve_cached_root(&self, cache_key: &str, raw_root: &str) -> KernelResult<PathBuf> {
+        if let Ok(cache) = self.root_canon_cache.read() {
+            if let Some(hit) = cache.get(cache_key) {
+                return Ok(hit.clone());
+            }
+        }
+        let root_norm = normalize_root_path(raw_root);
+        let canon = fs::canonicalize(&root_norm)?;
+        if let Ok(mut cache) = self.root_canon_cache.write() {
+            cache.insert(cache_key.to_string(), canon.clone());
+        }
+        Ok(canon)
     }
 
     /// Resolve a workspace-relative path safely, guaranteeing canonical containment inside workspace root
@@ -114,7 +139,8 @@ impl WorkspaceStore {
                         "adhoc workspace '{workspace_id}' missing '{side_key}'"
                     ))
                 })?;
-            let side_canon = fs::canonicalize(side_str)?;
+            let side_canon =
+                self.resolve_cached_root(&format!("{workspace_id}:{side_key}"), side_str)?;
             if side_canon.is_file() {
                 return Ok(side_canon);
             }
@@ -138,8 +164,7 @@ impl WorkspaceStore {
                     "workspace '{workspace_id}' has no 'rootPath' configured"
                 ))
             })?;
-        let root_norm = normalize_root_path(root_str);
-        let root_canon = fs::canonicalize(&root_norm)?;
+        let root_canon = self.resolve_cached_root(&format!("{workspace_id}:root"), root_str)?;
         let target = if normalized.trim().is_empty() || normalized == "." {
             root_canon.clone()
         } else {

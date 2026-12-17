@@ -10,6 +10,9 @@ use vexel_kernel::{KernelError, KernelResult};
 /// Maximum PSD byte size to read fully for composite + layer decoding by default.
 /// Larger PSDs or PSB v2 files fall back to streaming header + embedded JPEG thumbnail.
 const FAST_FULL_DECODE_LIMIT_BYTES: u64 = 40 * 1024 * 1024;
+/// Maximum PSD byte size to automatically parse full layer list on single-click inspection.
+/// Larger PSDs show instant header telemetry and let the user trigger full layer decode on demand.
+const INSPECT_AUTO_FULL_DECODE_LIMIT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_LAYER_ENTRIES: usize = 200;
 
 #[derive(Debug, Clone)]
@@ -188,6 +191,17 @@ pub fn read_psd_header_and_embedded_thumb(
     Ok((header, embedded_img))
 }
 
+/// Fast thumbnail decoder for PSD/PSB files: prefers Photoshop's embedded JPEG thumbnail
+/// (typically < 1 ms streaming read from the Image Resources header) and only falls back to
+/// full composite decoding when no embedded thumbnail exists.
+pub fn decode_psd_thumb(path: &Path) -> KernelResult<DynamicImage> {
+    let (_header, embedded_thumb) = read_psd_header_and_embedded_thumb(path)?;
+    if let Some(emb) = embedded_thumb {
+        return Ok(emb);
+    }
+    decode_psd_visual(path, false)
+}
+
 /// Decodes a PSD/PSB file into a visual `DynamicImage`, using full composite for PSD v1 within budget
 /// and falling back to Photoshop's embedded JPEG thumbnail for huge/CMYK/PSB files.
 pub fn decode_psd_visual(path: &Path, force_full_decode: bool) -> KernelResult<DynamicImage> {
@@ -233,8 +247,8 @@ pub fn inspect_psd_details(path: &Path, force_full_decode: bool) -> KernelResult
         "none".to_string()
     };
 
-    let should_full =
-        header.version == 1 && (force_full_decode || file_size_bytes <= FAST_FULL_DECODE_LIMIT_BYTES);
+    let should_full = header.version == 1
+        && (force_full_decode || file_size_bytes <= INSPECT_AUTO_FULL_DECODE_LIMIT_BYTES);
 
     if should_full {
         if let Ok(bytes) = fs::read(path) {
@@ -351,6 +365,10 @@ mod tests {
         let img = decode_psd_visual(&p, false).unwrap();
         assert_eq!(img.width(), 32);
         assert_eq!(img.height(), 24);
+
+        let fast_thumb = decode_psd_thumb(&p).unwrap();
+        assert_eq!(fast_thumb.width(), 32);
+        assert_eq!(fast_thumb.height(), 24);
 
         let _ = fs::remove_dir_all(&tmp);
     }

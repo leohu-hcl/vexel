@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Bot, Play } from "lucide-react";
 import { Button, InspectorSection, StatusPill, type StatusTone } from "@vexel/ui-kit";
 import type {
@@ -19,28 +19,34 @@ export function makeAgentInspectorPanel(ctx: PluginContext) {
     const [latest, setLatest] = useState<AgentItemReviewRecord | null>(null);
     const [running, setRunning] = useState(false);
 
+    const workspaceId = workspace?.id ?? "";
     const relPath = asset?.assetRef.relPath ?? "";
 
-    const refresh = useCallback(async () => {
-      if (!workspace || !asset) {
+    useEffect(() => {
+      if (!workspaceId || !relPath) {
         setLatest(null);
         return;
       }
-      try {
-        const list = await ctx.host.call<AgentItemReviewRecord[]>("agent", "listItemReviews", {
-          workspaceId: workspace.id,
-          relPath,
-          limit: 1,
-        });
-        setLatest(list[0] ?? null);
-      } catch {
-        setLatest(null);
-      }
-    }, [workspace?.id, relPath]);
-
-    useEffect(() => {
-      void refresh();
-    }, [refresh]);
+      let alive = true;
+      const timer = window.setTimeout(() => {
+        ctx.host
+          .call<AgentItemReviewRecord[]>("agent", "listItemReviews", {
+            workspaceId,
+            relPath,
+            limit: 1,
+          })
+          .then((list) => {
+            if (alive) setLatest(list[0] ?? null);
+          })
+          .catch(() => {
+            if (alive) setLatest(null);
+          });
+      }, 80);
+      return () => {
+        alive = false;
+        window.clearTimeout(timer);
+      };
+    }, [workspaceId, relPath]);
 
     if (!workspace || !asset) return null;
 

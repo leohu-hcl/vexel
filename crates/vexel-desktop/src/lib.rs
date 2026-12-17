@@ -40,6 +40,7 @@ pub struct HostState {
     pub workspaces: Arc<WorkspaceStore>,
     pub dispatcher: Arc<PrimitiveDispatcher>,
     pub media_cache: Arc<MediaCache>,
+    pub media_decode_sem: Arc<tokio::sync::Semaphore>,
     pub snapshots: Arc<SnapshotEngine>,
     pub reviews: Arc<ReviewEngine>,
     pub agents: Arc<AgentEngine>,
@@ -65,6 +66,10 @@ impl HostState {
         let media_cache = Arc::new(
             MediaCache::open(data_dir.join("media-cache")).map_err(|e| e.to_string())?,
         );
+        let decode_permits = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 6))
+            .unwrap_or(4);
+        let media_decode_sem = Arc::new(tokio::sync::Semaphore::new(decode_permits));
         let snapshots = Arc::new(
             SnapshotEngine::open(data_dir.join("snapshots")).map_err(|e| e.to_string())?,
         );
@@ -87,6 +92,7 @@ impl HostState {
             workspaces,
             dispatcher,
             media_cache,
+            media_decode_sem,
             snapshots,
             reviews,
             agents,
@@ -368,130 +374,271 @@ fn error_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
         .unwrap()
 }
 
-fn handle_vexel_protocol(app: &AppHandle, req: tauri::http::Request<Vec<u8>>) -> Response<Vec<u8>> {
-    let uri_path = req.uri().path().trim_start_matches('/');
-    let parts: Vec<&str> = uri_path.split('/').collect();
+enum AssetFastResolution {
+    Ready(Response<Vec<u8>>),
+    NeedsDecode {
+        source_path: PathBuf,
+        ext_hint: String,
+        mime_hint_path: PathBuf,
+        cache_control: &'static str,
+    },
+}
+
+fn ok_asset_response(
+    serve_path: &Path,
+    source_path: &Path,
+    mime_hint_path: &Path,
+    cache_control: &'static str,
+) -> Response<Vec<u8>> {
+    let mime = if serve_path != source_path {
+        guess_mime_for_path(serve_path)
+    } else {
+        guess_mime_for_path(mime_hint_path)
+    };
+    match fs::read(serve_path) {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", mime)
+            .header("Cache-Control", cache_control)
+            .header("Access-Control-Allow-Origin", "*")
+            .body(bytes)
+            .unwrap(),
+        Err(_) => error_response(StatusCode::NOT_FOUND, "asset not found"),
+    }
+}
+
+/// Asynchronous `vexel://` protocol handler that never blocks the WebView2 UI thread.
+/// Cache hits, raw assets, and small web-native thumbnails serve immediately without waiting;
+/// cold decodes (PSD/TGA/EXR/SVG/large images) are throttled through a bounded semaphore.
+async fn handle_vexel_protocol_async(
+    app: AppHandle,
+    req: tauri::http::Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    let uri_path = req.uri().path().trim_start_matches('/').to_string();
+    let parts: Vec<String> = uri_path.split('/').map(|s| s.to_string()).collect();
     if parts.len() < 3 {
         return error_response(StatusCode::BAD_REQUEST, "invalid vexel:// path");
     }
 
-    let state = app.state::<HostState>();
-    let kind = parts[0];
+    let (registry, workspaces, snapshots, media_cache, decode_sem) = {
+        let state = app.state::<HostState>();
+        (
+            state.registry.clone(),
+            state.workspaces.clone(),
+            state.snapshots.clone(),
+            state.media_cache.clone(),
+            state.media_decode_sem.clone(),
+        )
+    };
 
-    match kind {
+    match parts[0].as_str() {
         "plugin" => {
-            let plugin_id = percent_decode_utf8(parts[1]);
+            let plugin_id = percent_decode_utf8(&parts[1]);
             let rel = parts[2..]
                 .iter()
                 .map(|s| percent_decode_utf8(s))
                 .collect::<Vec<_>>()
                 .join("/");
-            let resolved = match state.registry.resolve_plugin_asset(&plugin_id, &rel) {
-                Ok(p) => p,
-                Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
-            };
-            match fs::read(&resolved) {
-                Ok(bytes) => Response::builder()
-                    .status(StatusCode::OK)
-                    .header("Content-Type", guess_mime_for_path(&resolved))
-                    .header("Cache-Control", "no-store")
-                    .header("Access-Control-Allow-Origin", "*")
-                    .body(bytes)
-                    .unwrap(),
-                Err(_) => error_response(StatusCode::NOT_FOUND, "plugin asset not found"),
-            }
+            tauri::async_runtime::spawn_blocking(move || {
+                let resolved = match registry.resolve_plugin_asset(&plugin_id, &rel) {
+                    Ok(p) => p,
+                    Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
+                };
+                match fs::read(&resolved) {
+                    Ok(bytes) => Response::builder()
+                        .status(StatusCode::OK)
+                        .header("Content-Type", guess_mime_for_path(&resolved))
+                        .header("Cache-Control", "no-store")
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(bytes)
+                        .unwrap(),
+                    Err(_) => error_response(StatusCode::NOT_FOUND, "plugin asset not found"),
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, "protocol worker error")
+            })
         }
         "asset" => {
             if parts.len() < 4 {
                 return error_response(StatusCode::BAD_REQUEST, "invalid vexel://asset path");
             }
-            let channel = parts[1]; // raw | thumb | preview
-            let workspace_id = percent_decode_utf8(parts[2]);
+            let channel = parts[1].clone(); // raw | thumb | preview
+            let workspace_id = percent_decode_utf8(&parts[2]);
+            let tail: Vec<String> = parts[3..].iter().map(|s| percent_decode_utf8(s)).collect();
 
-            let (source_path, ext_hint, mime_hint_path) = if workspace_id == "__cas" {
-                let sha256 = percent_decode_utf8(parts[3]);
-                let rel_hint = if parts.len() > 4 {
-                    parts[4..]
-                        .iter()
-                        .map(|s| percent_decode_utf8(s))
-                        .collect::<Vec<_>>()
-                        .join("/")
+            let mc_fast = media_cache.clone();
+            let ch_fast = channel.clone();
+            let fast = tauri::async_runtime::spawn_blocking(move || -> AssetFastResolution {
+                let is_cas = workspace_id == "__cas";
+                let cache_control = if is_cas {
+                    "public, max-age=31536000, immutable"
                 } else {
-                    String::new()
+                    "private, max-age=3600"
                 };
-                let blob = match state.snapshots.resolve_cas_blob(&sha256) {
-                    Ok(p) => p,
-                    Err(e) => return error_response(StatusCode::NOT_FOUND, &e.to_string()),
+
+                let (source_path, ext_hint, mime_hint_path) = if is_cas {
+                    let sha256 = &tail[0];
+                    let rel_hint = if tail.len() > 1 {
+                        tail[1..].join("/")
+                    } else {
+                        String::new()
+                    };
+                    let blob = match snapshots.resolve_cas_blob(sha256) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return AssetFastResolution::Ready(error_response(
+                                StatusCode::NOT_FOUND,
+                                &e.to_string(),
+                            ))
+                        }
+                    };
+                    let ext = extension_lower(&rel_hint);
+                    (blob, ext, PathBuf::from(rel_hint))
+                } else if workspace_id == "__ext" {
+                    if tail.len() < 2 {
+                        return AssetFastResolution::Ready(error_response(
+                            StatusCode::BAD_REQUEST,
+                            "invalid __ext asset path",
+                        ));
+                    }
+                    let ext_plugin_id = &tail[0];
+                    let rel_hint = tail[1..].join("/");
+                    let resolved = match registry.resolve_plugin_asset(ext_plugin_id, &rel_hint) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return AssetFastResolution::Ready(error_response(
+                                StatusCode::FORBIDDEN,
+                                &e.to_string(),
+                            ))
+                        }
+                    };
+                    let ext = extension_lower(&rel_hint);
+                    (resolved.clone(), ext, resolved)
+                } else {
+                    let rel = tail.join("/");
+                    let p = match workspaces.resolve_scoped_path(&workspace_id, &rel) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return AssetFastResolution::Ready(error_response(
+                                StatusCode::FORBIDDEN,
+                                &e.to_string(),
+                            ))
+                        }
+                    };
+                    let ext = extension_lower(&rel);
+                    (p.clone(), ext, p)
                 };
-                let ext = extension_lower(&rel_hint);
-                (blob, ext, PathBuf::from(rel_hint))
-            } else if workspace_id == "__ext" {
-                if parts.len() < 5 {
-                    return error_response(StatusCode::BAD_REQUEST, "invalid __ext asset path");
+
+                match ch_fast.as_str() {
+                    "thumb" => match mc_fast.try_get_thumb_fast_with_ext(&source_path, &ext_hint) {
+                        Ok(Some(serve_path)) => AssetFastResolution::Ready(ok_asset_response(
+                            &serve_path,
+                            &source_path,
+                            &mime_hint_path,
+                            cache_control,
+                        )),
+                        Ok(None) => AssetFastResolution::NeedsDecode {
+                            source_path,
+                            ext_hint,
+                            mime_hint_path,
+                            cache_control,
+                        },
+                        Err(e) => AssetFastResolution::Ready(error_response(
+                            StatusCode::NOT_FOUND,
+                            &e.to_string(),
+                        )),
+                    },
+                    "preview" => {
+                        match mc_fast.try_get_preview_fast_with_ext(&source_path, &ext_hint) {
+                            Ok(Some(serve_path)) => AssetFastResolution::Ready(ok_asset_response(
+                                &serve_path,
+                                &source_path,
+                                &mime_hint_path,
+                                cache_control,
+                            )),
+                            Ok(None) => AssetFastResolution::NeedsDecode {
+                                source_path,
+                                ext_hint,
+                                mime_hint_path,
+                                cache_control,
+                            },
+                            Err(e) => AssetFastResolution::Ready(error_response(
+                                StatusCode::NOT_FOUND,
+                                &e.to_string(),
+                            )),
+                        }
+                    }
+                    _ => AssetFastResolution::Ready(ok_asset_response(
+                        &source_path,
+                        &source_path,
+                        &mime_hint_path,
+                        cache_control,
+                    )),
                 }
-                let ext_plugin_id = percent_decode_utf8(parts[3]);
-                let rel_hint = parts[4..]
-                    .iter()
-                    .map(|s| percent_decode_utf8(s))
-                    .collect::<Vec<_>>()
-                    .join("/");
-                let resolved = match state.registry.resolve_plugin_asset(&ext_plugin_id, &rel_hint) {
-                    Ok(p) => p,
-                    Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
-                };
-                let ext = extension_lower(&rel_hint);
-                (resolved.clone(), ext, resolved)
-            } else {
-                let rel = parts[3..]
-                    .iter()
-                    .map(|s| percent_decode_utf8(s))
-                    .collect::<Vec<_>>()
-                    .join("/");
-                let p = match state.workspaces.resolve_scoped_path(&workspace_id, &rel) {
-                    Ok(p) => p,
-                    Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
-                };
-                let ext = extension_lower(&rel);
-                (p.clone(), ext, p)
-            };
+            })
+            .await;
 
-            let serve_path = match channel {
-                "thumb" => match state
-                    .media_cache
-                    .get_or_create_thumb_with_ext(&source_path, &ext_hint)
-                {
-                    Ok(p) => p,
-                    Err(e) => {
-                        return error_response(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string())
-                    }
-                },
-                "preview" => match state
-                    .media_cache
-                    .get_or_create_preview_with_ext(&source_path, &ext_hint)
-                {
-                    Ok(p) => p,
-                    Err(e) => {
-                        return error_response(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string())
-                    }
-                },
-                _ => source_path.clone(),
-            };
-
-            let mime = if serve_path != source_path {
-                guess_mime_for_path(&serve_path)
-            } else {
-                guess_mime_for_path(&mime_hint_path)
-            };
-
-            match fs::read(&serve_path) {
-                Ok(bytes) => Response::builder()
-                    .status(StatusCode::OK)
-                    .header("Content-Type", mime)
-                    .header("Cache-Control", "private, max-age=60")
-                    .header("Access-Control-Allow-Origin", "*")
-                    .body(bytes)
-                    .unwrap(),
-                Err(_) => error_response(StatusCode::NOT_FOUND, "asset not found"),
+            match fast {
+                Ok(AssetFastResolution::Ready(resp)) => resp,
+                Ok(AssetFastResolution::NeedsDecode {
+                    source_path,
+                    ext_hint,
+                    mime_hint_path,
+                    cache_control,
+                }) => {
+                    let _permit = match decode_sem.acquire_owned().await {
+                        Ok(p) => p,
+                        Err(_) => {
+                            return error_response(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                "media decoder shut down",
+                            )
+                        }
+                    };
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let serve_path = match channel.as_str() {
+                            "thumb" => match media_cache
+                                .get_or_create_thumb_with_ext(&source_path, &ext_hint)
+                            {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    return error_response(
+                                        StatusCode::UNPROCESSABLE_ENTITY,
+                                        &e.to_string(),
+                                    )
+                                }
+                            },
+                            "preview" => match media_cache
+                                .get_or_create_preview_with_ext(&source_path, &ext_hint)
+                            {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    return error_response(
+                                        StatusCode::UNPROCESSABLE_ENTITY,
+                                        &e.to_string(),
+                                    )
+                                }
+                            },
+                            _ => source_path.clone(),
+                        };
+                        ok_asset_response(
+                            &serve_path,
+                            &source_path,
+                            &mime_hint_path,
+                            cache_control,
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        error_response(StatusCode::INTERNAL_SERVER_ERROR, "media decode worker error")
+                    })
+                }
+                Err(_) => error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "protocol fast-path worker error",
+                ),
             }
         }
         _ => error_response(StatusCode::NOT_FOUND, "unknown vexel:// route"),
@@ -1010,8 +1157,12 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(host_state)
-        .register_uri_scheme_protocol("vexel", |ctx, req| {
-            handle_vexel_protocol(ctx.app_handle(), req)
+        .register_asynchronous_uri_scheme_protocol("vexel", |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let resp = handle_vexel_protocol_async(app, req).await;
+                responder.respond(resp);
+            });
         })
         .setup(|app| {
             let show = MenuItem::with_id(app, "show", "显示 Vexel", true, None::<&str>)?;

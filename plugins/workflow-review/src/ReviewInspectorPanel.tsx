@@ -1,13 +1,22 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CheckCheck, ClipboardCheck, X } from "lucide-react";
 import { Button, InspectorSection, StatusPill, type StatusTone } from "@vexel/ui-kit";
 import type {
   InspectorPanelProps,
   PluginContext,
-  ReviewListResult,
-  ReviewQueueItem,
   ReviewStatus,
 } from "@vexel/sdk";
+
+interface ReviewRecordView {
+  workspaceId: string;
+  relPath: string;
+  contentHash: string;
+  status: ReviewStatus;
+  humanNote: string;
+  consumerNote: string;
+  actor: string;
+  updatedMs: number;
+}
 
 const STATUS_META: Record<ReviewStatus, { label: string; tone: StatusTone }> = {
   pending: { label: "待审核", tone: "pending" },
@@ -19,42 +28,60 @@ const STATUS_META: Record<ReviewStatus, { label: string; tone: StatusTone }> = {
 
 export function makeReviewInspectorPanel(ctx: PluginContext) {
   return function ReviewInspectorPanel({ workspace, asset }: InspectorPanelProps) {
-    const [record, setRecord] = useState<ReviewQueueItem | null>(null);
+    const [record, setRecord] = useState<ReviewRecordView | null>(null);
     const [note, setNote] = useState("");
     const [saving, setSaving] = useState(false);
+    const reqSeqRef = useRef(0);
 
+    const workspaceId = workspace?.id ?? "";
     const relPath = asset?.assetRef.relPath ?? "";
     const contentHash =
       asset?.assetRef.contentHash ??
       (asset ? `live:${asset.sizeBytes}:${asset.modifiedMs}` : "");
 
-    const refresh = useCallback(async () => {
-      if (!workspace || !asset) {
+    const fetchSingle = useCallback(async () => {
+      if (!workspaceId || !relPath) {
         setRecord(null);
+        setNote("");
         return;
       }
+      const seq = ++reqSeqRef.current;
       try {
-        const res = await ctx.host.call<ReviewListResult>("review", "list", {
-          workspaceId: workspace.id,
+        const hit = await ctx.host.call<ReviewRecordView | null>("review", "get", {
+          workspaceId,
+          relPath,
+          contentHash,
         });
-        const hit = res.items.find((i) => i.relPath === relPath) ?? null;
-        setRecord(hit);
+        if (seq !== reqSeqRef.current) return;
+        setRecord(hit ?? null);
         setNote(hit?.humanNote ?? "");
       } catch {
+        if (seq !== reqSeqRef.current) return;
         setRecord(null);
       }
-    }, [workspace?.id, relPath]);
+    }, [workspaceId, relPath, contentHash]);
 
     useEffect(() => {
-      void refresh();
-    }, [refresh]);
+      if (!workspaceId || !relPath) {
+        reqSeqRef.current += 1;
+        setRecord(null);
+        setNote("");
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        void fetchSingle();
+      }, 80);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }, [workspaceId, relPath, fetchSingle]);
 
     useEffect(() => {
       const sub = ctx.host.onEvent("vexel:review-external-change", () => {
-        void refresh();
+        void fetchSingle();
       });
       return () => sub.dispose();
-    }, [refresh]);
+    }, [fetchSingle]);
 
     if (!workspace || !asset) return null;
 
@@ -64,16 +91,17 @@ export function makeReviewInspectorPanel(ctx: PluginContext) {
     const setStatus = async (next: ReviewStatus) => {
       setSaving(true);
       try {
-        await ctx.host.call("review", "set", {
+        const saved = await ctx.host.call<ReviewRecordView>("review", "set", {
           workspaceId: workspace.id,
           relPath,
-          contentHash: record?.contentHash ?? contentHash,
+          contentHash: record?.contentHash || contentHash,
           status: next,
           humanNote: note,
           actor: "human",
         });
+        setRecord(saved);
+        setNote(saved.humanNote ?? note);
         ctx.host.toast("success", `${relPath} → ${STATUS_META[next].label}`);
-        await refresh();
       } catch (err) {
         ctx.host.toast("error", `审核状态保存失败: ${String(err)}`);
       } finally {

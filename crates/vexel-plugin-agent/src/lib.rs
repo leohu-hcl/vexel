@@ -70,6 +70,8 @@ impl AgentEngine {
             );
             CREATE INDEX IF NOT EXISTS idx_agent_item_ws
                 ON agent_item_reviews(workspace_id, created_ms DESC);
+            CREATE INDEX IF NOT EXISTS idx_agent_item_ws_path
+                ON agent_item_reviews(workspace_id, rel_path, created_ms DESC);
 
             CREATE TABLE IF NOT EXISTS agent_dir_reviews (
                 id              TEXT PRIMARY KEY,

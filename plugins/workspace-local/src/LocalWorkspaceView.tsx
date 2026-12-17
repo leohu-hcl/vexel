@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Bone,
@@ -65,6 +65,95 @@ function AssetFallbackGlyph({ kind }: { kind: AssetKind }) {
   }
 }
 
+const AssetGridCard = memo(function AssetGridCard({
+  entry,
+  thumbUrl,
+  cardSize,
+  isSelected,
+  isChecked,
+  onSelect,
+  onInspect,
+  onToggleCheck,
+}: {
+  entry: AssetEntry;
+  thumbUrl: string | null;
+  cardSize: number;
+  isSelected: boolean;
+  isChecked: boolean;
+  onSelect: (entry: AssetEntry) => void;
+  onInspect: (entry: AssetEntry) => void;
+  onToggleCheck: (relPath: string) => void;
+}) {
+  const rel = entry.assetRef.relPath;
+  const name = fileNameOf(rel);
+  return (
+    <div
+      onClick={() => onSelect(entry)}
+      onDoubleClick={() => onInspect(entry)}
+      className={`group rounded-[7px] border overflow-hidden flex flex-col cursor-pointer transition-colors ${
+        isSelected
+          ? "border-vx-studio bg-vx-studio/10"
+          : "border-vx-line bg-vx-surface hover:border-white/18"
+      }`}
+    >
+      <div
+        style={{ height: `${cardSize}px` }}
+        className="relative vx-checkerboard flex items-center justify-center overflow-hidden"
+      >
+        {thumbUrl ? (
+          <img
+            src={thumbUrl}
+            alt={name}
+            loading="lazy"
+            decoding="async"
+            className="max-w-full max-h-full object-contain pointer-events-none"
+          />
+        ) : (
+          <AssetFallbackGlyph kind={entry.kind} />
+        )}
+
+        <label
+          onClick={(e) => e.stopPropagation()}
+          className={`absolute top-1.5 left-1.5 w-5 h-5 rounded-[4px] bg-vx-ground/80 border border-vx-line flex items-center justify-center cursor-pointer transition-opacity ${
+            isChecked ? "opacity-100 border-vx-studio" : "opacity-0 group-hover:opacity-100"
+          }`}
+        >
+          <input
+            type="checkbox"
+            checked={isChecked}
+            onChange={() => onToggleCheck(rel)}
+            className="accent-vx-studio cursor-pointer"
+          />
+        </label>
+
+        <button
+          type="button"
+          title="全屏检视"
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspect(entry);
+          }}
+          className="absolute top-1.5 right-1.5 w-6 h-6 rounded-[5px] bg-vx-ground/80 border border-vx-line text-vx-ink-soft hover:text-vx-ink opacity-0 group-hover:opacity-100 inline-flex items-center justify-center cursor-pointer"
+        >
+          <Eye className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <div className="px-2 py-1.5 flex flex-col gap-0.5 bg-vx-rail border-t border-vx-line">
+        <div className="text-[11.5px] text-vx-ink truncate">{name}</div>
+        <div className="flex items-center justify-between vx-mono text-[10px] text-vx-ink-muted">
+          <span>
+            {entry.width && entry.height
+              ? `${entry.width}×${entry.height}`
+              : entry.kind.toUpperCase()}
+          </span>
+          <span>{formatBytes(entry.sizeBytes)}</span>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceConfig[]>(() => ctx.host.workspaces.list());
   const [activeWsId, setActiveWsId] = useState<string | null>(() => ctx.host.workspaces.activeId());
@@ -101,11 +190,14 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     [workspaces, activeWsId],
   );
 
-  // Scan local or NAS workspace whenever active browsable workspace changes
+  const activeWorkspaceId = activeWorkspace?.id ?? null;
+  const activeWorkspaceKind = activeWorkspace?.sourceKind ?? null;
+
+  // Scan local or NAS workspace only when workspace ID or sourceKind actually changes
   useEffect(() => {
     if (
-      !activeWorkspace ||
-      (activeWorkspace.sourceKind !== "local" && activeWorkspace.sourceKind !== "nas")
+      !activeWorkspaceId ||
+      (activeWorkspaceKind !== "local" && activeWorkspaceKind !== "nas")
     ) {
       setScan(null);
       return;
@@ -115,7 +207,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     setSelectedDir("");
     setCheckedPaths([]);
     ctx.host
-      .call<LocalScanResult>("local", "scan", { workspaceId: activeWorkspace.id })
+      .call<LocalScanResult>("local", "scan", { workspaceId: activeWorkspaceId })
       .then((res) => {
         if (alive) setScan(res);
       })
@@ -128,7 +220,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     return () => {
       alive = false;
     };
-  }, [activeWorkspace, ctx]);
+  }, [activeWorkspaceId, activeWorkspaceKind, ctx]);
 
   // Measure scroll viewport width for accurate virtualized multi-column rows
   useEffect(() => {
@@ -245,19 +337,27 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
       return true;
     });
 
+    // Rust backend already returns `entries` sorted ascending by `relPath`
+    if (sortBy === "name") {
+      return list;
+    }
+
     const sorted = [...list];
     sorted.sort((a, b) => {
       if (sortBy === "size") return b.sizeBytes - a.sizeBytes;
       if (sortBy === "mtime") return b.modifiedMs - a.modifiedMs;
-      if (sortBy === "resolution") {
-        const ra = (a.width ?? 0) * (a.height ?? 0);
-        const rb = (b.width ?? 0) * (b.height ?? 0);
-        return rb - ra;
-      }
-      return a.assetRef.relPath.localeCompare(b.assetRef.relPath);
+      const ra = (a.width ?? 0) * (a.height ?? 0);
+      const rb = (b.width ?? 0) * (b.height ?? 0);
+      return rb - ra;
     });
     return sorted;
   }, [scan, selectedDir, includeSubdirs, kindFilter, query, sortBy]);
+
+  const checkedSet = useMemo(() => new Set(checkedPaths), [checkedPaths]);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [selectedDir, includeSubdirs, kindFilter, query, sortBy]);
 
   const cols = viewMode === "grid" ? Math.max(1, Math.floor((containerWidth - 24) / (cardSize + 10))) : 1;
   const rowCount = viewMode === "grid" ? Math.ceil(filteredEntries.length / cols) : filteredEntries.length;
@@ -266,14 +366,29 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     count: rowCount,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => (viewMode === "grid" ? cardSize + 50 : 34),
-    overscan: 4,
+    overscan: 2,
   });
 
-  const toggleCheck = (relPath: string) => {
+  const toggleCheck = useCallback((relPath: string) => {
     setCheckedPaths((prev) =>
       prev.includes(relPath) ? prev.filter((p) => p !== relPath) : [...prev, relPath],
     );
-  };
+  }, []);
+
+  const handleSelectEntry = useCallback(
+    (entry: AssetEntry) => {
+      setSelectedPath(entry.assetRef.relPath);
+      ctx.host.selection.setAsset(entry);
+    },
+    [ctx],
+  );
+
+  const handleInspectEntry = useCallback(
+    (entry: AssetEntry) => {
+      ctx.host.selection.openInspect(entry);
+    },
+    [ctx],
+  );
 
   const compareTwoChecked = () => {
     if (checkedPaths.length !== 2 || !scan) return;
@@ -702,7 +817,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 if (viewMode === "list") {
                   const entry = filteredEntries[vRow.index];
                   const isSel = selectedPath === entry.assetRef.relPath;
-                  const isChk = checkedPaths.includes(entry.assetRef.relPath);
+                  const isChk = checkedSet.has(entry.assetRef.relPath);
                   return (
                     <div
                       key={vRow.key}
@@ -714,11 +829,8 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         height: `${vRow.size}px`,
                         transform: `translateY(${vRow.start}px)`,
                       }}
-                      onClick={() => {
-                        setSelectedPath(entry.assetRef.relPath);
-                        ctx.host.selection.setAsset(entry);
-                      }}
-                      onDoubleClick={() => ctx.host.selection.openInspect(entry)}
+                      onClick={() => handleSelectEntry(entry)}
+                      onDoubleClick={() => handleInspectEntry(entry)}
                       className={`px-2.5 flex items-center justify-between gap-3 rounded-[5px] cursor-pointer text-[12px] ${
                         isSel ? "bg-vx-studio/18 text-vx-ink" : "text-vx-ink-soft hover:bg-white/[0.04]"
                       }`}
@@ -759,77 +871,19 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                   >
                     {rowItems.map((entry) => {
                       const rel = entry.assetRef.relPath;
-                      const isSel = selectedPath === rel;
-                      const isChk = checkedPaths.includes(rel);
                       const showThumb = entry.kind === "image" || entry.kind === "psd";
                       return (
-                        <div
+                        <AssetGridCard
                           key={rel}
-                          onClick={() => {
-                            setSelectedPath(rel);
-                            ctx.host.selection.setAsset(entry);
-                          }}
-                          onDoubleClick={() => ctx.host.selection.openInspect(entry)}
-                          className={`group rounded-[7px] border overflow-hidden flex flex-col cursor-pointer transition-colors ${
-                            isSel
-                              ? "border-vx-studio bg-vx-studio/10"
-                              : "border-vx-line bg-vx-surface hover:border-white/18"
-                          }`}
-                        >
-                          <div
-                            style={{ height: `${cardSize}px` }}
-                            className="relative vx-checkerboard flex items-center justify-center overflow-hidden"
-                          >
-                            {showThumb ? (
-                              <img
-                                src={ctx.host.assetUrl("thumb", entry.assetRef)}
-                                alt={fileNameOf(rel)}
-                                loading="lazy"
-                                className="max-w-full max-h-full object-contain pointer-events-none"
-                              />
-                            ) : (
-                              <AssetFallbackGlyph kind={entry.kind} />
-                            )}
-
-                            <label
-                              onClick={(e) => e.stopPropagation()}
-                              className={`absolute top-1.5 left-1.5 w-5 h-5 rounded-[4px] bg-vx-ground/80 border border-vx-line flex items-center justify-center cursor-pointer transition-opacity ${
-                                isChk ? "opacity-100 border-vx-studio" : "opacity-0 group-hover:opacity-100"
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isChk}
-                                onChange={() => toggleCheck(rel)}
-                                className="accent-vx-studio cursor-pointer"
-                              />
-                            </label>
-
-                            <button
-                              type="button"
-                              title="全屏检视"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                ctx.host.selection.openInspect(entry);
-                              }}
-                              className="absolute top-1.5 right-1.5 w-6 h-6 rounded-[5px] bg-vx-ground/80 border border-vx-line text-vx-ink-soft hover:text-vx-ink opacity-0 group-hover:opacity-100 inline-flex items-center justify-center cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-
-                          <div className="px-2 py-1.5 flex flex-col gap-0.5 bg-vx-rail border-t border-vx-line">
-                            <div className="text-[11.5px] text-vx-ink truncate">{fileNameOf(rel)}</div>
-                            <div className="flex items-center justify-between vx-mono text-[10px] text-vx-ink-muted">
-                              <span>
-                                {entry.width && entry.height
-                                  ? `${entry.width}×${entry.height}`
-                                  : entry.kind.toUpperCase()}
-                              </span>
-                              <span>{formatBytes(entry.sizeBytes)}</span>
-                            </div>
-                          </div>
-                        </div>
+                          entry={entry}
+                          thumbUrl={showThumb ? ctx.host.assetUrl("thumb", entry.assetRef) : null}
+                          cardSize={cardSize}
+                          isSelected={selectedPath === rel}
+                          isChecked={checkedSet.has(rel)}
+                          onSelect={handleSelectEntry}
+                          onInspect={handleInspectEntry}
+                          onToggleCheck={toggleCheck}
+                        />
                       );
                     })}
                   </div>

@@ -269,6 +269,33 @@ impl ReviewEngine {
             .map_err(|e| KernelError::Internal(e.to_string()))
     }
 
+    /// O(1) indexed single-asset review lookup matching `ReviewLookup::find` precedence:
+    /// exact `(workspace_id, rel_path, content_hash)` -> wildcard empty hash -> latest record for `(workspace_id, rel_path)`.
+    pub fn get_review_for_asset(
+        &self,
+        workspace_id: &str,
+        rel_path: &str,
+        content_hash: &str,
+    ) -> KernelResult<Option<ReviewRecordView>> {
+        let key = AssetReviewKey {
+            workspace_id: workspace_id.to_string(),
+            rel_path: rel_path.to_string(),
+            content_hash: content_hash.trim().to_string(),
+        };
+        if let Some(hit) = self.get_review_sync(&key)? {
+            return Ok(Some(hit));
+        }
+        if !key.content_hash.is_empty() {
+            let latest_key = AssetReviewKey {
+                workspace_id: workspace_id.to_string(),
+                rel_path: rel_path.to_string(),
+                content_hash: String::new(),
+            };
+            return self.get_review_sync(&latest_key);
+        }
+        Ok(None)
+    }
+
     pub fn set_review_sync(
         &self,
         workspace_id: &str,
@@ -680,6 +707,17 @@ mod tests {
             lookup.find("ui/btn_play.png", "sha256_aaa").unwrap().status,
             ReviewStatus::Approved
         );
+        // Verify O(1) indexed single-asset lookup matches exact hash and falls back to latest
+        let direct_exact = engine
+            .get_review_for_asset("ws_local_1", "ui/btn_play.png", "sha256_aaa")
+            .unwrap()
+            .unwrap();
+        assert_eq!(direct_exact.status, ReviewStatus::Approved);
+        let direct_fallback = engine
+            .get_review_for_asset("ws_local_1", "ui/btn_play.png", "sha256_other")
+            .unwrap()
+            .unwrap();
+        assert_eq!(direct_fallback.status, ReviewStatus::Approved);
 
         // External connection simulating vexel-cli writing to the same WAL DB
         let cli_engine = ReviewEngine::open(&dir).unwrap();

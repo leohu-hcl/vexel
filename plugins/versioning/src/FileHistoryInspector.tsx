@@ -32,23 +32,27 @@ export function FileHistoryInspector({
   useEffect(() => {
     if (!wsId || !relPath || workspace?.versionProvider !== "snapshot") {
       setPoints([]);
+      setLoading(false);
       return;
     }
     let alive = true;
-    setLoading(true);
-    ctx.host
-      .call<FileHistoryPoint[]>("snapshot", "fileHistory", { workspaceId: wsId, relPath })
-      .then((res) => {
-        if (alive) setPoints(Array.isArray(res) ? res : []);
-      })
-      .catch(() => {
-        if (alive) setPoints([]);
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      ctx.host
+        .call<FileHistoryPoint[]>("snapshot", "fileHistory", { workspaceId: wsId, relPath })
+        .then((res) => {
+          if (alive) setPoints(Array.isArray(res) ? res : []);
+        })
+        .catch(() => {
+          if (alive) setPoints([]);
+        })
+        .finally(() => {
+          if (alive) setLoading(false);
+        });
+    }, 80);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
     };
   }, [ctx, wsId, relPath, workspace?.versionProvider]);
 
