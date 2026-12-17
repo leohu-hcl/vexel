@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Crosshair,
@@ -26,6 +26,8 @@ import type {
   ComparePair,
   PixelDiffOutput,
   PluginContext,
+  RegisteredCanvasTool,
+  RegisteredViewer,
 } from "@vexel/sdk";
 
 type DiffMode = "side" | "wipe" | "onion" | "pixel";
@@ -44,11 +46,52 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+class SlotErrorBoundary extends Component<
+  { label: string; children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`[Vexel Stage Slot] ${this.props.label} error:`, error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="flex-1 h-full flex flex-col items-center justify-center gap-2.5 p-6 bg-vx-ground/92 text-center">
+          <AlertTriangle className="w-5 h-5 text-vx-danger" />
+          <div className="text-[12.5px] font-semibold text-vx-ink">
+            插件槽位异常：{this.props.label}
+          </div>
+          <div className="vx-mono text-[11px] text-vx-ink-soft max-w-md break-all">
+            {this.state.error.message}
+          </div>
+          <Button size="sm" variant="secondary" onClick={() => this.setState({ error: null })}>
+            重试加载
+          </Button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   const [asset, setAsset] = useState<AssetEntry | null>(() => ctx.host.selection.getAsset());
   const [compare, setCompare] = useState<ComparePair | null>(() => ctx.host.selection.getCompare());
   const [adhocDiff, setAdhocDiff] = useState<AdhocDiffSummary | null>(null);
   const [activeWsId, setActiveWsId] = useState<string | null>(() => ctx.host.workspaces.activeId());
+
+  // Pluggable viewer & canvas tool contributions from other L3 plugins
+  const [contribTick, setContribTick] = useState(0);
+  const [viewerOverrideId, setViewerOverrideId] = useState<string | null>(null);
+  const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
+  const singleImgRef = useRef<HTMLImageElement | null>(null);
 
   const [mode, setMode] = useState<DiffMode>("wipe");
   const [bg, setBg] = useState<CanvasBg>("checker");
@@ -76,11 +119,57 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     const subWs = ctx.host.workspaces.subscribe(() => {
       setActiveWsId(ctx.host.workspaces.activeId());
     });
+    const subContrib = ctx.host.contributions.subscribe(() => {
+      setContribTick((t) => t + 1);
+    });
     return () => {
       subSel.dispose();
       subWs.dispose();
+      subContrib.dispose();
     };
   }, [ctx]);
+
+  // Reset per-asset viewer override & natural dimensions when asset changes
+  useEffect(() => {
+    setViewerOverrideId(null);
+    setNaturalSize({ width: asset?.width ?? 0, height: asset?.height ?? 0 });
+  }, [asset?.assetRef.workspaceId, asset?.assetRef.relPath]);
+
+  const matchedViewers: RegisteredViewer[] = useMemo(() => {
+    void contribTick;
+    if (!asset) return [];
+    return ctx.host.contributions.matchViewers(asset);
+  }, [asset, contribTick, ctx]);
+
+  const activeToolId = useMemo(() => {
+    void contribTick;
+    return ctx.host.contributions.getActiveCanvasToolId();
+  }, [contribTick, ctx]);
+
+  const matchingCanvasTools: RegisteredCanvasTool[] = useMemo(() => {
+    void contribTick;
+    if (!asset) return [];
+    return ctx.host.contributions.listCanvasTools().filter(({ tool }) => {
+      if (tool.when) return tool.when(asset);
+      return asset.kind === "image" || asset.kind === "psd";
+    });
+  }, [asset, contribTick, ctx]);
+
+  const selectedViewer = useMemo(() => {
+    if (matchedViewers.length === 0) return null;
+    if (viewerOverrideId) {
+      const hit = matchedViewers.find((v) => v.viewer.id === viewerOverrideId);
+      if (hit) return hit;
+    }
+    return matchedViewers[0];
+  }, [matchedViewers, viewerOverrideId]);
+
+  const toggleCanvasTool = (entry: RegisteredCanvasTool) => {
+    const isCurrentlyActive = activeToolId === entry.tool.id;
+    const nextId = isCurrentlyActive ? null : entry.tool.id;
+    ctx.host.contributions.setActiveCanvasToolId(nextId);
+    entry.tool.onToggle?.(!isCurrentlyActive);
+  };
 
   // If active workspace is an ad-hoc diff folder, load its paired change queue
   useEffect(() => {
@@ -111,21 +200,43 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     };
   }, [activeWsId, ctx]);
 
-  // Keyboard shortcuts: 1-4 diff modes, 0 reset view, Space flash old in onion mode
+  const isDiffMode = Boolean(compare?.left || compare?.right);
+
+  // Keyboard shortcuts: 1-4 diff modes, 0 reset view, Space flash old in onion mode, canvas tool shortcuts
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if (e.key === "1") setMode("side");
-      else if (e.key === "2") setMode("wipe");
-      else if (e.key === "3") setMode("onion");
-      else if (e.key === "4") setMode("pixel");
-      else if (e.key === "0") {
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (isDiffMode) {
+        if (e.key === "1") setMode("side");
+        else if (e.key === "2") setMode("wipe");
+        else if (e.key === "3") setMode("onion");
+        else if (e.key === "4") setMode("pixel");
+        else if (e.code === "Space" && mode === "onion") {
+          e.preventDefault();
+          setFlashOld(true);
+        }
+      } else if (!selectedViewer && asset) {
+        const keyLower = e.key.toLowerCase();
+        const hitTool = matchingCanvasTools.find(
+          ({ tool }) => tool.shortcut && tool.shortcut.toLowerCase() === keyLower,
+        );
+        if (hitTool) {
+          e.preventDefault();
+          toggleCanvasTool(hitTool);
+          return;
+        }
+        if (e.key === "Escape" && activeToolId) {
+          ctx.host.contributions.setActiveCanvasToolId(null);
+          return;
+        }
+      }
+
+      if (e.key === "0") {
         setZoom(1);
         setPan({ x: 0, y: 0 });
-      } else if (e.code === "Space" && mode === "onion") {
-        e.preventDefault();
-        setFlashOld(true);
       }
     };
     const onUp = (e: KeyboardEvent) => {
@@ -137,7 +248,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
       window.removeEventListener("keydown", onDown);
       window.removeEventListener("keyup", onUp);
     };
-  }, [mode]);
+  }, [mode, isDiffMode, selectedViewer, asset, matchingCanvasTools, activeToolId]);
 
   // Compute Rust RGBA pixel diff when in mode 4
   useEffect(() => {
@@ -211,7 +322,9 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     setBg(order[(order.indexOf(bg) + 1) % order.length]);
   };
 
-  const isDiffMode = Boolean(compare?.left || compare?.right);
+  const isVisualAsset = asset ? asset.kind === "image" || asset.kind === "psd" : false;
+  const imageLayerTools = matchingCanvasTools.filter(({ tool }) => (tool.layer ?? "image") === "image");
+  const stageLayerTools = matchingCanvasTools.filter(({ tool }) => tool.layer === "stage");
 
   return (
     <div className="flex-1 h-full flex min-h-0 overflow-hidden">
@@ -289,19 +402,57 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
           </div>
         )}
 
+        {/* Viewer Switcher Pill when multiple specialized viewers match this file extension */}
+        {!isDiffMode && asset && matchedViewers.length > 1 && (
+          <div className="absolute top-2.5 right-3 z-30 flex items-center gap-1 rounded-[7px] border border-vx-line-strong bg-vx-hud backdrop-blur-md p-0.5 shadow-lg">
+            {matchedViewers.map(({ viewer }) => {
+              const active = selectedViewer?.viewer.id === viewer.id;
+              return (
+                <button
+                  key={viewer.id}
+                  type="button"
+                  onClick={() => setViewerOverrideId(viewer.id)}
+                  className={`h-6 px-2.5 rounded-[5px] text-[11px] cursor-pointer transition-colors ${
+                    active
+                      ? "bg-vx-studio/22 text-vx-ink font-medium"
+                      : "text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.05]"
+                  }`}
+                >
+                  {viewer.title}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Viewport Content */}
-        {!isDiffMode && !singleUrl ? (
+        {!isDiffMode && !asset ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground/92 p-8 text-center">
             <GitCompareArrows className="w-8 h-8 text-vx-studio" />
             <div className="text-[14px] font-semibold text-vx-ink">视觉检视与 4 模式 Diff 舞台</div>
             <p className="text-[12px] text-vx-ink-soft max-w-md leading-relaxed">
-              在「本地工作区」双击任意图片进入专注检视，或勾选 2 张图片点击「对比选中 2 项」立即进入并排 / 卷帘 / 洋葱皮 / RGBA 像素差对比。
+              在「本地工作区」双击任意资产进入专业预览（图片 / PSD / Spine / 字体 / 序列帧 / 音视频 / 源码），或勾选 2 张图片进入并排 / 卷帘 / 洋葱皮 / RGBA 像素差对比。
             </p>
             <Button variant="primary" size="sm" onClick={() => ctx.host.focusView("launchpad")}>
               前往本地工作区选择资产
             </Button>
           </div>
-        ) : !isDiffMode && singleUrl ? (
+        ) : !isDiffMode && asset && selectedViewer ? (
+          /* Pluggable Specialized Format Viewer (Spine / Font / Audio / Video / Text / 3rd-party) */
+          <div className="flex-1 min-h-0 flex flex-col bg-vx-ground">
+            <SlotErrorBoundary
+              key={`${selectedViewer.pluginId}:${selectedViewer.viewer.id}:${asset.assetRef.relPath}`}
+              label={selectedViewer.viewer.title}
+            >
+              <selectedViewer.viewer.Component
+                asset={asset}
+                compareAsset={null}
+                streamUrl={ctx.host.assetUrl}
+              />
+            </SlotErrorBoundary>
+          </div>
+        ) : !isDiffMode && asset && isVisualAsset && singleUrl ? (
+          /* Single Image / PSD Canvas with 1:1 pixel-aligned pluggable CanvasTool overlays */
           <div
             onWheel={onWheelZoom}
             onPointerDown={startPan}
@@ -310,13 +461,71 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
             onPointerLeave={endPan}
             className="flex-1 relative flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing"
           >
-            <img
-              src={singleUrl}
-              alt={asset?.assetRef.relPath ?? "asset"}
-              draggable={false}
-              style={imgStyle}
-              className="max-w-[82%] max-h-[80%] object-contain select-none shadow-[0_20px_50px_rgba(0,0,0,0.45)]"
-            />
+            <div
+              style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+              className="relative inline-flex items-center justify-center"
+            >
+              <img
+                ref={singleImgRef}
+                src={singleUrl}
+                alt={asset.assetRef.relPath}
+                crossOrigin="anonymous"
+                draggable={false}
+                onLoad={(e) => {
+                  setNaturalSize({
+                    width: e.currentTarget.naturalWidth,
+                    height: e.currentTarget.naturalHeight,
+                  });
+                }}
+                style={{ imageRendering: pixelated || zoom >= 3 ? "pixelated" : "auto" }}
+                className="block max-w-[78vw] max-h-[76vh] object-contain select-none shadow-[0_20px_50px_rgba(0,0,0,0.45)]"
+              />
+              {imageLayerTools.map(({ pluginId, tool }) => {
+                if (!tool.Overlay) return null;
+                const Overlay = tool.Overlay;
+                return (
+                  <SlotErrorBoundary key={`${pluginId}:${tool.id}`} label={tool.title}>
+                    <Overlay
+                      asset={asset}
+                      zoom={zoom}
+                      active={activeToolId === tool.id}
+                      naturalWidth={naturalSize.width || asset.width || 0}
+                      naturalHeight={naturalSize.height || asset.height || 0}
+                      imageEl={singleImgRef.current}
+                      streamUrl={ctx.host.assetUrl}
+                      onClose={() => ctx.host.contributions.setActiveCanvasToolId(null)}
+                    />
+                  </SlotErrorBoundary>
+                );
+              })}
+            </div>
+
+            {/* Stage-layer CanvasTool Overlays (e.g., Sequence Frame Player, unwarped by zoom/pan) */}
+            {stageLayerTools.map(({ pluginId, tool }) => {
+              if (!tool.Overlay || activeToolId !== tool.id) return null;
+              const Overlay = tool.Overlay;
+              return (
+                <SlotErrorBoundary key={`${pluginId}:${tool.id}`} label={tool.title}>
+                  <Overlay
+                    asset={asset}
+                    zoom={zoom}
+                    active
+                    naturalWidth={naturalSize.width || asset.width || 0}
+                    naturalHeight={naturalSize.height || asset.height || 0}
+                    imageEl={singleImgRef.current}
+                    streamUrl={ctx.host.assetUrl}
+                    onClose={() => ctx.host.contributions.setActiveCanvasToolId(null)}
+                  />
+                </SlotErrorBoundary>
+              );
+            })}
+          </div>
+        ) : !isDiffMode && asset ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-2 bg-vx-ground/92 p-8 text-center">
+            <div className="text-[13px] font-medium text-vx-ink">{asset.assetRef.relPath}</div>
+            <div className="text-[11.5px] text-vx-ink-muted">
+              当前格式（{asset.kind.toUpperCase()}）暂无已启用的查看器插件。可在「插件管理器」中启用对应格式查看器。
+            </div>
           </div>
         ) : mode === "side" ? (
           /* Mode 1: Side-by-Side with synchronized pan/zoom + synchronized crosshair */
@@ -512,39 +721,77 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
           </div>
         )}
 
-        {/* Bottom Figma Floating Studio HUD */}
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20">
-          <FloatingHud>
-            <HudButton active={pixelated} onClick={() => setPixelated((v) => !v)}>
-              <Grid3X3 className="w-3.5 h-3.5" />
-              <span>像素锐利</span>
-            </HudButton>
-            <HudButton onClick={cycleBg}>
-              <Palette className="w-3.5 h-3.5" />
-              <span>底色:{bg}</span>
-            </HudButton>
-            <HudDivider />
-            <HudButton onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>1:1</span>
-            </HudButton>
-            <span className="vx-mono text-[11px] text-vx-ink-soft px-1.5">
-              {Math.round(zoom * 100)}%
-            </span>
-            <HudButton onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>
-              <RotateCcw className="w-3.5 h-3.5" />
-            </HudButton>
-            {isDiffMode && (
-              <>
-                <HudDivider />
-                <HudButton onClick={() => ctx.host.selection.setCompare(null)}>
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>退出对比</span>
-                </HudButton>
-              </>
-            )}
-          </FloatingHud>
-        </div>
+        {/* Bottom Figma Floating Studio HUD (shown on Image/PSD canvas & Diff modes) */}
+        {(isDiffMode || (!selectedViewer && isVisualAsset)) && (
+          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20">
+            <FloatingHud>
+              <HudButton active={pixelated} onClick={() => setPixelated((v) => !v)}>
+                <Grid3X3 className="w-3.5 h-3.5" />
+                <span>像素锐利</span>
+              </HudButton>
+              <HudButton onClick={cycleBg}>
+                <Palette className="w-3.5 h-3.5" />
+                <span>底色:{bg}</span>
+              </HudButton>
+              <HudDivider />
+              <HudButton
+                onClick={() => {
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>1:1</span>
+              </HudButton>
+              <span className="vx-mono text-[11px] text-vx-ink-soft px-1.5">
+                {Math.round(zoom * 100)}%
+              </span>
+              <HudButton
+                onClick={() => {
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </HudButton>
+
+              {/* Dynamically injected pluggable Canvas Tools from L3 plugins */}
+              {!isDiffMode && matchingCanvasTools.length > 0 && (
+                <>
+                  <HudDivider />
+                  {matchingCanvasTools.map((entry) => {
+                    const active = activeToolId === entry.tool.id;
+                    return (
+                      <HudButton
+                        key={`${entry.pluginId}:${entry.tool.id}`}
+                        active={active}
+                        title={
+                          entry.tool.shortcut
+                            ? `${entry.tool.title} (${entry.tool.shortcut})`
+                            : entry.tool.title
+                        }
+                        onClick={() => toggleCanvasTool(entry)}
+                      >
+                        {entry.tool.icon}
+                        <span>{entry.tool.title}</span>
+                      </HudButton>
+                    );
+                  })}
+                </>
+              )}
+
+              {isDiffMode && (
+                <>
+                  <HudDivider />
+                  <HudButton onClick={() => ctx.host.selection.setCompare(null)}>
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>退出对比</span>
+                  </HudButton>
+                </>
+              )}
+            </FloatingHud>
+          </div>
+        )}
       </div>
     </div>
   );

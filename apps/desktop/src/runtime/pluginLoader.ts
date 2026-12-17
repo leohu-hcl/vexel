@@ -40,6 +40,12 @@ const activeInstances = new Map<string, ActiveInstance>();
 let builtinModules: Record<string, VexelPlugin> = {};
 let toastSink: (kind: "info" | "success" | "error", text: string) => void = () => {};
 
+function extensionOf(relPath: string): string {
+  const base = relPath.split("/").pop() ?? relPath;
+  const idx = base.lastIndexOf(".");
+  return idx >= 0 ? base.slice(idx + 1).toLowerCase() : "";
+}
+
 function createContext(manifest: PluginManifest, subscriptions: Disposable[]): PluginContext {
   const reg = useContributionRegistry.getState();
   const track = (d: Disposable): Disposable => {
@@ -78,6 +84,35 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
         openCompare: (p) => useWorkspaceStore.getState().openCompare(p),
         subscribe: (listener) => {
           const unsub = useWorkspaceStore.subscribe(listener);
+          return { dispose: unsub };
+        },
+      },
+      contributions: {
+        listViewers: () =>
+          useContributionRegistry
+            .getState()
+            .viewers.map((r) => ({ pluginId: r.pluginId, viewer: r.item })),
+        matchViewers: (asset) => {
+          const ext = extensionOf(asset.assetRef.relPath);
+          return useContributionRegistry
+            .getState()
+            .viewers.filter((r) =>
+              r.item.extensions.some((pattern) => {
+                const norm = pattern.replace(/^\./, "").toLowerCase();
+                return norm === "*" || (ext !== "" && norm === ext);
+              }),
+            )
+            .map((r) => ({ pluginId: r.pluginId, viewer: r.item }));
+        },
+        listCanvasTools: () =>
+          useContributionRegistry
+            .getState()
+            .canvasTools.map((r) => ({ pluginId: r.pluginId, tool: r.item })),
+        getActiveCanvasToolId: () => useContributionRegistry.getState().activeCanvasToolId,
+        setActiveCanvasToolId: (toolId) =>
+          useContributionRegistry.getState().setActiveCanvasToolId(toolId),
+        subscribe: (listener) => {
+          const unsub = useContributionRegistry.subscribe(listener);
           return { dispose: unsub };
         },
       },

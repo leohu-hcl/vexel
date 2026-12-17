@@ -109,12 +109,26 @@ export interface InspectorPanelProps {
   asset: AssetEntry | null;
 }
 
+export interface CanvasToolOverlayProps {
+  asset: AssetEntry;
+  zoom: number;
+  active: boolean;
+  naturalWidth: number;
+  naturalHeight: number;
+  imageEl: HTMLImageElement | null;
+  streamUrl: (kind: "thumb" | "preview" | "raw", ref: AssetRef) => string;
+  onClose?: () => void;
+}
+
 export interface CanvasToolRegistration {
   id: string;
   title: string;
   shortcut?: string;
   icon?: ReactNode;
-  Overlay?: ComponentType<{ asset: AssetEntry; zoom: number }>;
+  order?: number;
+  layer?: "image" | "stage";
+  when?: (asset: AssetEntry) => boolean;
+  Overlay?: ComponentType<CanvasToolOverlayProps>;
   onToggle?: (active: boolean) => void;
 }
 
@@ -197,6 +211,96 @@ export interface PixelDiffOutput {
   diffDataUrl: string;
 }
 
+export interface ScopedDirEntry {
+  name: string;
+  relPath: string;
+  isDir: boolean;
+  sizeBytes: number;
+  modifiedMs: number;
+}
+
+export interface PsdLayerInfo {
+  name: string;
+  width: number;
+  height: number;
+  visible: boolean;
+  opacity: number;
+}
+
+export interface PsdInspectResult {
+  width: number;
+  height: number;
+  version: number;
+  channels: number;
+  depth: number;
+  colorMode: string;
+  hasAlpha: boolean;
+  fileSizeBytes: number;
+  layerCount: number;
+  layers: PsdLayerInfo[];
+  previewSource: "composite" | "embedded_thumb" | "none" | string;
+}
+
+export type OcrModelVariant = "mobile" | "server";
+
+export interface OcrModelFileStatus {
+  name: string;
+  role: string;
+  path: string;
+  exists: boolean;
+  sizeBytes: number;
+  expectedBytes: number;
+}
+
+export interface OcrStatus {
+  variant: OcrModelVariant;
+  engineKey: string;
+  modelsDir: string;
+  ready: boolean;
+  files: OcrModelFileStatus[];
+  missingFiles: string[];
+}
+
+export interface OcrTextLine {
+  text: string;
+  confidence: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  pxBox: [number, number, number, number];
+}
+
+export interface OcrImageResult {
+  sha256: string;
+  engineKey: string;
+  imageWidth: number;
+  imageHeight: number;
+  tiled: boolean;
+  lines: OcrTextLine[];
+  durationMs: number;
+  createdAt: number;
+}
+
+export interface RegisteredViewer {
+  pluginId: string;
+  viewer: ViewerRegistration;
+}
+
+export interface RegisteredCanvasTool {
+  pluginId: string;
+  tool: CanvasToolRegistration;
+}
+
+export interface ContributionServices {
+  listViewers(): RegisteredViewer[];
+  matchViewers(asset: AssetEntry): RegisteredViewer[];
+  listCanvasTools(): RegisteredCanvasTool[];
+  getActiveCanvasToolId(): string | null;
+  setActiveCanvasToolId(toolId: string | null): void;
+  subscribe(listener: () => void): Disposable;
+}
+
 export interface WorkspaceServices {
   list(): WorkspaceConfig[];
   activeId(): string | null;
@@ -226,6 +330,7 @@ export interface HostServices {
   focusView(viewId: string): void;
   readonly workspaces: WorkspaceServices;
   readonly selection: SelectionServices;
+  readonly contributions: ContributionServices;
 }
 
 export interface PluginContext {

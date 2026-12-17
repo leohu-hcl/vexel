@@ -1,0 +1,18 @@
+[package]
+name = "vexel-plugin-ocr"
+description = "Vexel Tier 0 local offline PP-OCRv5 (ONNX) plugin with sliding-window tiling and NMS deduplication."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+hex.workspace = true
+image.workspace = true
+oar-ocr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+vexel-kernel.workspace = true
+vexel-plugin-media.workspace = true

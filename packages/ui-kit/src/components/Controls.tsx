@@ -64,20 +64,62 @@ export function NumericField({
   prefix,
   value,
   onChange,
+  min,
+  max,
+  step = 1,
+  title,
   readOnly,
   className = "",
 }: {
   prefix: string;
   value: string | number;
   onChange?: (val: string) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  title?: string;
   readOnly?: boolean;
   className?: string;
 }) {
+  const canScrub = !readOnly && Boolean(onChange) && typeof value === "number";
+
+  const handleScrubStart = (e: React.PointerEvent) => {
+    if (!canScrub || typeof value !== "number" || !onChange) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startVal = value;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = "ew-resize";
+
+    const onMove = (ev: PointerEvent) => {
+      const mult = ev.shiftKey ? step * 5 : step;
+      let next = startVal + Math.round((ev.clientX - startX) / 2) * mult;
+      if (typeof min === "number") next = Math.max(min, next);
+      if (typeof max === "number") next = Math.min(max, next);
+      onChange(String(next));
+    };
+    const onUp = () => {
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
   return (
     <label
+      title={title}
       className={`h-[26px] px-2 rounded-[5px] border border-vx-line bg-vx-ground inline-flex items-center justify-between gap-2 focus-within:outline-2 focus-within:outline-vx-studio ${className}`}
     >
-      <span className="vx-mono text-[10px] text-vx-ink-muted select-none">{prefix}</span>
+      <span
+        onPointerDown={handleScrubStart}
+        className={`vx-mono text-[10px] text-vx-ink-muted select-none ${
+          canScrub ? "cursor-ew-resize hover:text-vx-ink" : ""
+        }`}
+      >
+        {prefix}
+      </span>
       <input
         type="text"
         value={value}

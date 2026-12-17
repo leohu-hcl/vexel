@@ -19,12 +19,14 @@ interface ContributionState {
   canvasTools: RegisteredItem<CanvasToolRegistration>[];
   inspectorPanels: RegisteredItem<InspectorPanelRegistration>[];
   commands: RegisteredItem<CommandRegistration>[];
+  activeCanvasToolId: string | null;
 
   addActivityRail: (pluginId: string, item: ActivityRailRegistration) => Disposable;
   addViewer: (pluginId: string, item: ViewerRegistration) => Disposable;
   addCanvasTool: (pluginId: string, item: CanvasToolRegistration) => Disposable;
   addInspectorPanel: (pluginId: string, item: InspectorPanelRegistration) => Disposable;
   addCommand: (pluginId: string, item: CommandRegistration) => Disposable;
+  setActiveCanvasToolId: (toolId: string | null) => void;
   disposeByPlugin: (pluginId: string) => void;
 }
 
@@ -34,6 +36,7 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
   canvasTools: [],
   inspectorPanels: [],
   commands: [],
+  activeCanvasToolId: null,
 
   addActivityRail: (pluginId, item) => {
     set((s) => ({
@@ -72,15 +75,20 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
       canvasTools: [
         ...s.canvasTools.filter((r) => !(r.pluginId === pluginId && r.item.id === item.id)),
         { pluginId, item },
-      ],
+      ].sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100)),
     }));
     return {
       dispose: () =>
-        set((s) => ({
-          canvasTools: s.canvasTools.filter(
+        set((s) => {
+          const nextTools = s.canvasTools.filter(
             (r) => !(r.pluginId === pluginId && r.item.id === item.id),
-          ),
-        })),
+          );
+          const stillActive =
+            s.activeCanvasToolId && nextTools.some((t) => t.item.id === s.activeCanvasToolId)
+              ? s.activeCanvasToolId
+              : null;
+          return { canvasTools: nextTools, activeCanvasToolId: stillActive };
+        }),
     };
   },
 
@@ -116,13 +124,23 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
     };
   },
 
+  setActiveCanvasToolId: (toolId) => set({ activeCanvasToolId: toolId }),
+
   disposeByPlugin: (pluginId) => {
-    set((s) => ({
-      activityRail: s.activityRail.filter((r) => r.pluginId !== pluginId),
-      viewers: s.viewers.filter((r) => r.pluginId !== pluginId),
-      canvasTools: s.canvasTools.filter((r) => r.pluginId !== pluginId),
-      inspectorPanels: s.inspectorPanels.filter((r) => r.pluginId !== pluginId),
-      commands: s.commands.filter((r) => r.pluginId !== pluginId),
-    }));
+    set((s) => {
+      const nextTools = s.canvasTools.filter((r) => r.pluginId !== pluginId);
+      const stillActive =
+        s.activeCanvasToolId && nextTools.some((t) => t.item.id === s.activeCanvasToolId)
+          ? s.activeCanvasToolId
+          : null;
+      return {
+        activityRail: s.activityRail.filter((r) => r.pluginId !== pluginId),
+        viewers: s.viewers.filter((r) => r.pluginId !== pluginId),
+        canvasTools: nextTools,
+        inspectorPanels: s.inspectorPanels.filter((r) => r.pluginId !== pluginId),
+        commands: s.commands.filter((r) => r.pluginId !== pluginId),
+        activeCanvasToolId: stillActive,
+      };
+    });
   },
 }));

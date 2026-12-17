@@ -4,6 +4,9 @@ import { Button, StatusPill } from "@vexel/ui-kit";
 import type { PluginContext, VexelPlugin } from "@vexel/sdk";
 import workspaceLocalPlugin from "@vexel/plugin-workspace-local";
 import viewerImageDiffPlugin from "@vexel/plugin-viewer-image-diff";
+import viewerSpinePlugin from "@vexel/plugin-viewer-spine";
+import viewerRichFormatsPlugin from "@vexel/plugin-viewer-rich-formats";
+import toolsCanvasPlugin from "@vexel/plugin-tools-canvas";
 
 function makeDiagnosticsView(ctx: PluginContext) {
   return function DiagnosticsView() {
@@ -129,5 +132,8 @@ const diagnosticsPlugin: VexelPlugin = {
 export const BUILTIN_PLUGINS: Record<string, VexelPlugin> = {
   "vexel.workspace.local": workspaceLocalPlugin,
   "vexel.viewer.image-diff": viewerImageDiffPlugin,
+  "vexel.viewer.spine": viewerSpinePlugin,
+  "vexel.viewer.rich-formats": viewerRichFormatsPlugin,
+  "vexel.tools.canvas": toolsCanvasPlugin,
   "vexel.tools.diagnostics": diagnosticsPlugin,
 };

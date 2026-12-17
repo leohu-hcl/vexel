@@ -8,6 +8,7 @@ members = [
     "crates/vexel-primitives",
     "crates/vexel-plugin-media",
     "crates/vexel-plugin-local",
+    "crates/vexel-plugin-ocr",
     "crates/vexel-desktop",
 ]
 
@@ -45,3 +46,4 @@ vexel-kernel = { path = "crates/vexel-kernel" }
 vexel-primitives = { path = "crates/vexel-primitives" }
 vexel-plugin-media = { path = "crates/vexel-plugin-media" }
 vexel-plugin-local = { path = "crates/vexel-plugin-local" }
+vexel-plugin-ocr = { path = "crates/vexel-plugin-ocr" }

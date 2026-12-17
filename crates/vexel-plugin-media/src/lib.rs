@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 
 use vexel_kernel::{AssetKind, KernelError, KernelResult};
 
+pub mod psd;
+pub use psd::{decode_psd_visual, inspect_psd_details, PsdInspectResult, PsdLayerInfo};
+
 pub fn extension_lower(path: &str) -> String {
     Path::new(path)
         .extension()
@@ -96,14 +99,8 @@ pub fn decode_visual_image(file_path: &Path, max_svg_side: u32) -> KernelResult<
         let data = fs::read(file_path)?;
         return rasterize_svg(&data, max_svg_side);
     }
-    if ext == "psd" {
-        let data = fs::read(file_path)?;
-        let parsed = psd::Psd::from_bytes(&data)
-            .map_err(|e| KernelError::InvalidArgument(format!("PSD decode failed: {e}")))?;
-        let rgba_raw = parsed.rgba();
-        let img = RgbaImage::from_raw(parsed.width(), parsed.height(), rgba_raw)
-            .ok_or_else(|| KernelError::Internal("invalid PSD RGBA buffer".into()))?;
-        return Ok(DynamicImage::ImageRgba8(img));
+    if ext == "psd" || ext == "psb" {
+        return decode_psd_visual(file_path, false);
     }
 
     let mut reader = ImageReader::open(file_path)?

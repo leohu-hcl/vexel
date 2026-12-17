@@ -50,11 +50,13 @@ export function FloatingHud({
 export function HudButton({
   active = false,
   tone = "default",
+  title,
   onClick,
   children,
 }: {
   active?: boolean;
   tone?: "default" | "guide" | "ok";
+  title?: string;
   onClick?: () => void;
   children: ReactNode;
 }) {
@@ -68,6 +70,7 @@ export function HudButton({
   return (
     <button
       type="button"
+      title={title}
       onClick={onClick}
       className={`h-[26px] px-2.5 rounded-[6px] text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-120 focus-visible:outline-2 focus-visible:outline-vx-studio ${
         active

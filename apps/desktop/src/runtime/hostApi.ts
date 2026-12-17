@@ -91,6 +91,68 @@ let mockPlugins: InstalledPluginRecord[] = [
   },
   {
     manifest: {
+      id: "vexel.viewer.spine",
+      name: "Spine 3.8–4.3 WebGL 骨骼动画播放器",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "自动识别骨骼版本并加载对应 WebGL 运行时，支持动作/皮肤/倍速/PMA/骨骼线框与抓帧。",
+      activationEvents: ["onStartup"],
+      capabilities: ["assets:read", "fs:workspace-read", "clipboard:write", "ui:toast"],
+    },
+    enabled: true,
+    approvedCapabilities: ["assets:read", "fs:workspace-read", "clipboard:write", "ui:toast"],
+    installedMs: Date.now(),
+  },
+  {
+    manifest: {
+      id: "vexel.viewer.rich-formats",
+      name: "多格式专业预览（PSD / 字体 / 序列帧 / 音视频 / 源码）",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "提供 PSD/PSB 图层检视面板、实时字体试排、序列帧与雪碧图播放器及音视频/文本预览。",
+      activationEvents: ["onStartup"],
+      capabilities: ["assets:read", "fs:workspace-read", "image:primitives", "ui:toast"],
+    },
+    enabled: true,
+    approvedCapabilities: ["assets:read", "fs:workspace-read", "image:primitives", "ui:toast"],
+    installedMs: Date.now(),
+  },
+  {
+    manifest: {
+      id: "vexel.tools.canvas",
+      name: "画布专业工具套件（九宫格 / 返修标注 / 本地 OCR）",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "交互式洋红九宫格切线与拉伸预览、红框/图钉/箭头返修标注导出与离线 PP-OCRv5 识字。",
+      activationEvents: ["onStartup"],
+      capabilities: [
+        "assets:read",
+        "image:primitives",
+        "storage:plugin-kv",
+        "clipboard:write",
+        "http:fetch",
+        "ui:toast",
+      ],
+    },
+    enabled: true,
+    approvedCapabilities: [
+      "assets:read",
+      "image:primitives",
+      "storage:plugin-kv",
+      "clipboard:write",
+      "http:fetch",
+      "ui:toast",
+    ],
+    installedMs: Date.now(),
+  },
+  {
+    manifest: {
       id: "vexel.tools.diagnostics",
       name: "L3 插件沙箱自检面板",
       version: "2.0.0",
@@ -272,7 +334,25 @@ export const hostApi = {
     }
     if (namespace === "media") {
       mockCheckCap(pluginId, "image:primitives");
-      throw new Error("Rust 图像像素差引擎需在 Tauri 桌面端中运行");
+      throw new Error("Rust 媒体引擎需在 Tauri 桌面端（npm run v2:tauri:dev）中运行");
+    }
+    if (namespace === "ocr") {
+      if (action === "downloadModels") {
+        mockCheckCap(pluginId, "http:fetch");
+        throw new Error("OCR 离线模型下载需在 Tauri 桌面端中运行");
+      }
+      mockCheckCap(pluginId, "image:primitives");
+      if (action === "status") {
+        return {
+          variant: "mobile",
+          engineKey: "pp-ocrv5-mobile",
+          modelsDir: "(Tauri Desktop Only)",
+          ready: false,
+          files: [],
+          missingFiles: ["pp-ocrv5_mobile_det.onnx", "pp-ocrv5_mobile_rec.onnx", "ppocrv5_dict.txt"],
+        } as T;
+      }
+      throw new Error("本地 PP-OCRv5 推理需在 Tauri 桌面端中运行");
     }
     if (namespace === "image") {
       mockCheckCap(pluginId, "image:primitives");

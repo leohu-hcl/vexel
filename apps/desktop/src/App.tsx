@@ -78,6 +78,13 @@ export default function App() {
   );
 
   const activeEntry = activityRail.find((r) => r.item.id === activeViewId) ?? activityRail[0];
+  const visibleInspectorPanels = useMemo(
+    () =>
+      inspectorPanels.filter((entry) =>
+        entry.item.when ? entry.item.when(selectedAsset, activeWorkspace) : true,
+      ),
+    [inspectorPanels, selectedAsset, activeWorkspace],
+  );
 
   return (
     <div
@@ -193,15 +200,15 @@ export default function App() {
           <div className="h-8 px-3 border-b border-vx-line flex items-center justify-between shrink-0">
             <span className="text-[11px] font-semibold text-vx-ink">Inspector</span>
             <span className="vx-mono text-[10px] text-vx-ink-muted">
-              {inspectorPanels.length} panels
+              {visibleInspectorPanels.length} panels
             </span>
           </div>
-          {inspectorPanels.length === 0 ? (
+          {visibleInspectorPanels.length === 0 ? (
             <div className="p-4 text-[11.5px] text-vx-ink-muted">
               暂无已激活的检视器插件面板
             </div>
           ) : (
-            inspectorPanels.map((entry) => (
+            visibleInspectorPanels.map((entry) => (
               <PluginErrorBoundary
                 key={`${entry.pluginId}:${entry.item.id}`}
                 pluginId={entry.pluginId}
