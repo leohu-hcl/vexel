@@ -1,0 +1,73 @@
+import { useEffect } from "react";
+import { useContextMenuStore } from "./contextMenuStore";
+
+export function ContextMenuHost() {
+  const { open, x, y, entries, close } = useContextMenuStore();
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = () => close();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, close]);
+
+  if (!open || entries.length === 0) return null;
+
+  const left = Math.min(x, window.innerWidth - 220);
+  const top = Math.min(y, window.innerHeight - 240);
+
+  return (
+    <div
+      style={{ left, top }}
+      onPointerDown={(e) => e.stopPropagation()}
+      className="fixed z-[95] min-w-[200px] py-1 rounded-[8px] border border-vx-line-strong bg-vx-hud shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
+    >
+      {entries.map((entry, idx) => {
+        if (entry.type === "separator") {
+          return <div key={idx} className="my-1 h-px bg-vx-line" />;
+        }
+        if (entry.type === "header") {
+          return (
+            <div
+              key={idx}
+              className="px-3 py-1 text-[10px] font-semibold tracking-[0.05em] uppercase text-vx-ink-muted"
+            >
+              {entry.label}
+            </div>
+          );
+        }
+        return (
+          <button
+            key={idx}
+            type="button"
+            disabled={entry.disabled}
+            onClick={() => {
+              close();
+              entry.onClick();
+            }}
+            className={`w-full px-3 h-7 flex items-center justify-between gap-4 text-[12px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              entry.danger
+                ? "text-[#fca5a5] hover:bg-vx-danger/15"
+                : "text-vx-ink hover:bg-white/[0.06]"
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              {entry.icon}
+              <span>{entry.label}</span>
+            </span>
+            {entry.shortcut && (
+              <span className="vx-mono text-[10px] text-vx-ink-muted">{entry.shortcut}</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

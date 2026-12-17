@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Vexel",
+  "version": "2.0.0",
+  "identifier": "com.vexel.desktop",
+  "build": {
+    "beforeDevCommand": "npm -w @vexel/desktop run dev",
+    "devUrl": "http://localhost:1422",
+    "beforeBuildCommand": "npm -w @vexel/desktop run build",
+    "frontendDist": "../../apps/desktop/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Vexel — 通用数字美术工作台",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1080,
+        "minHeight": 680,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' http://vexel.localhost vexel:; img-src 'self' http://vexel.localhost vexel: data: blob:; media-src 'self' http://vexel.localhost vexel: blob:; font-src 'self' http://vexel.localhost vexel: data:; style-src 'self' 'unsafe-inline' http://vexel.localhost vexel:; script-src 'self' 'unsafe-inline' http://vexel.localhost vexel:; connect-src 'self' ipc: http://ipc.localhost http://vexel.localhost vexel: data: blob:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Vexel",
+    "copyright": "Copyright © 2026 Vexel",
+    "shortDescription": "Vexel — 通用数字美术工作台与 L3 插件引擎",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
+  }
+}

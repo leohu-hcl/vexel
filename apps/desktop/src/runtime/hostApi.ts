@@ -1,0 +1,244 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import type {
+  AssetRef,
+  Capability,
+  PluginManifest,
+  WorkspaceConfig,
+} from "@vexel/sdk";
+import { VEXEL_PLUGIN_API_VERSION } from "@vexel/sdk";
+
+export interface InstalledPluginRecord {
+  manifest: PluginManifest;
+  enabled: boolean;
+  approvedCapabilities: Capability[];
+  installDir?: string | null;
+  installedMs: number;
+}
+
+export function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+const PROTOCOL_BASE =
+  typeof navigator !== "undefined" && navigator.userAgent.includes("Windows")
+    ? "http://vexel.localhost"
+    : "vexel://localhost";
+
+export function buildPluginAssetUrl(pluginId: string, relPath: string): string {
+  const clean = relPath
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter(Boolean)
+    .map((s) => encodeURIComponent(s))
+    .join("/");
+  return `${PROTOCOL_BASE}/plugin/${encodeURIComponent(pluginId)}/${clean}`;
+}
+
+export function buildAssetStreamUrl(
+  kind: "thumb" | "preview" | "raw",
+  ref: AssetRef,
+): string {
+  const clean = ref.relPath
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter(Boolean)
+    .map((s) => encodeURIComponent(s))
+    .join("/");
+  return `${PROTOCOL_BASE}/asset/${kind}/${encodeURIComponent(ref.workspaceId)}/${clean}`;
+}
+
+// Browser-only fallback state so `npm run v2:dev` works interactively outside Tauri too.
+const mockKv = new Map<string, Map<string, unknown>>();
+let mockWorkspaces: WorkspaceConfig[] = [];
+let mockPlugins: InstalledPluginRecord[] = [
+  {
+    manifest: {
+      id: "vexel.workspace.local",
+      name: "本地目录与零配置启动台",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "免建库直连本地美术目录与临时拖入对比会话。",
+      activationEvents: ["onStartup"],
+      capabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
+    },
+    enabled: true,
+    approvedCapabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
+    installedMs: Date.now(),
+  },
+  {
+    manifest: {
+      id: "vexel.viewer.image-diff",
+      name: "图像画廊与 4 模式视觉 Diff",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "虚拟化资产网格、交互看图台与并排/卷帘/洋葱皮/像素差对比。",
+      activationEvents: ["onStartup"],
+      capabilities: ["assets:read", "image:primitives", "clipboard:write", "storage:plugin-kv"],
+    },
+    enabled: true,
+    approvedCapabilities: [
+      "assets:read",
+      "image:primitives",
+      "clipboard:write",
+      "storage:plugin-kv",
+    ],
+    installedMs: Date.now(),
+  },
+  {
+    manifest: {
+      id: "vexel.tools.diagnostics",
+      name: "L3 插件沙箱自检面板",
+      version: "2.0.0",
+      apiVersion: VEXEL_PLUGIN_API_VERSION,
+      tier: "built_in",
+      author: "Vexel Core",
+      description: "用于验证 ErrorBoundary 局部容错降级与 Rust 权限网关拦截行为。",
+      activationEvents: ["onStartup"],
+      capabilities: ["storage:plugin-kv", "ui:toast"],
+    },
+    enabled: true,
+    approvedCapabilities: ["storage:plugin-kv", "ui:toast"],
+    installedMs: Date.now(),
+  },
+];
+
+function mockCheckCap(pluginId: string, cap: Capability): void {
+  const rec = mockPlugins.find((p) => p.manifest.id === pluginId);
+  if (!rec || !rec.enabled) {
+    throw new Error(`plugin not registered or disabled: '${pluginId}'`);
+  }
+  if (!rec.approvedCapabilities.includes(cap)) {
+    throw new Error(`permission denied: plugin '${pluginId}' lacks capability '${cap}'`);
+  }
+}
+
+export const hostApi = {
+  async listPlugins(): Promise<InstalledPluginRecord[]> {
+    if (isTauriEnv()) {
+      return invoke<InstalledPluginRecord[]>("host_list_plugins");
+    }
+    return structuredClone(mockPlugins);
+  },
+
+  async setPluginEnabled(pluginId: string, enabled: boolean): Promise<InstalledPluginRecord> {
+    if (isTauriEnv()) {
+      return invoke<InstalledPluginRecord>("host_set_plugin_enabled", { pluginId, enabled });
+    }
+    const target = mockPlugins.find((p) => p.manifest.id === pluginId);
+    if (!target) throw new Error(`plugin not found: ${pluginId}`);
+    target.enabled = enabled;
+    return structuredClone(target);
+  },
+
+  async pickVpkgFile(): Promise<string | null> {
+    if (!isTauriEnv()) return null;
+    const res = await open({
+      title: "选择要安装的 Vexel 插件包 (.vpkg)",
+      multiple: false,
+      filters: [{ name: "Vexel Plugin Package", extensions: ["vpkg", "zip"] }],
+    });
+    return typeof res === "string" ? res : null;
+  },
+
+  async inspectVpkg(vpkgPath: string): Promise<PluginManifest> {
+    if (isTauriEnv()) {
+      return invoke<PluginManifest>("host_inspect_vpkg", { vpkgPath });
+    }
+    throw new Error("浏览器预览模式不支持读取本地 .vpkg，请在 Tauri 桌面端中安装");
+  },
+
+  async installVpkg(
+    vpkgPath: string,
+    approvedCapabilities: Capability[],
+  ): Promise<InstalledPluginRecord> {
+    if (isTauriEnv()) {
+      return invoke<InstalledPluginRecord>("host_install_vpkg", {
+        vpkgPath,
+        approvedCapabilities,
+      });
+    }
+    throw new Error("浏览器预览模式不支持安装 .vpkg");
+  },
+
+  async uninstallPlugin(pluginId: string): Promise<void> {
+    if (isTauriEnv()) {
+      await invoke("host_uninstall_plugin", { pluginId });
+      return;
+    }
+    mockPlugins = mockPlugins.filter((p) => p.manifest.id !== pluginId);
+  },
+
+  async listWorkspaces(): Promise<WorkspaceConfig[]> {
+    if (isTauriEnv()) {
+      return invoke<WorkspaceConfig[]>("host_list_workspaces");
+    }
+    return structuredClone(mockWorkspaces);
+  },
+
+  async registerWorkspace(workspace: WorkspaceConfig): Promise<WorkspaceConfig> {
+    if (isTauriEnv()) {
+      return invoke<WorkspaceConfig>("host_register_workspace", { workspace });
+    }
+    mockWorkspaces = [...mockWorkspaces.filter((w) => w.id !== workspace.id), workspace];
+    return workspace;
+  },
+
+  async removeWorkspace(workspaceId: string): Promise<void> {
+    if (isTauriEnv()) {
+      await invoke("host_remove_workspace", { workspaceId });
+      return;
+    }
+    mockWorkspaces = mockWorkspaces.filter((w) => w.id !== workspaceId);
+  },
+
+  async dispatch<T = unknown>(
+    pluginId: string,
+    namespace: string,
+    action: string,
+    payload?: unknown,
+  ): Promise<T> {
+    if (isTauriEnv()) {
+      return invoke<T>("plugin_dispatch", {
+        pluginId,
+        namespace,
+        action,
+        payload: payload ?? null,
+      });
+    }
+
+    // Browser-mode capability gate simulation matching Rust CapabilityGatekeeper behavior
+    if (namespace === "kv") {
+      mockCheckCap(pluginId, "storage:plugin-kv");
+      const bag = mockKv.get(pluginId) ?? new Map<string, unknown>();
+      mockKv.set(pluginId, bag);
+      const req = (payload ?? {}) as { key?: string; value?: unknown };
+      if (action === "set" && req.key) {
+        bag.set(req.key, req.value);
+        return { ok: true } as T;
+      }
+      if (action === "get" && req.key) {
+        return (bag.get(req.key) ?? null) as T;
+      }
+      if (action === "delete" && req.key) {
+        return { deleted: bag.delete(req.key) } as T;
+      }
+      if (action === "listKeys") {
+        return { keys: [...bag.keys()] } as T;
+      }
+    }
+    if (namespace === "fs") {
+      mockCheckCap(pluginId, "fs:workspace-read");
+      return { entries: [], note: "mock browser fs" } as T;
+    }
+    if (namespace === "image") {
+      mockCheckCap(pluginId, "image:primitives");
+      return { width: 0, height: 0 } as T;
+    }
+    throw new Error(`unknown primitive '${namespace}.${action}'`);
+  },
+};

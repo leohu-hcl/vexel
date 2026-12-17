@@ -17,6 +17,7 @@ taste/*/source.*
 # Tauri build outputs
 src-tauri/target/
 src-tauri/gen/
+crates/vexel-desktop/gen/
 
 # Shareable installer release artifacts
 /release/

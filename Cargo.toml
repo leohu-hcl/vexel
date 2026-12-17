@@ -5,6 +5,8 @@ members = [
     "crates/artvault-cli",
     "src-tauri",
     "crates/vexel-kernel",
+    "crates/vexel-primitives",
+    "crates/vexel-desktop",
 ]
 
 [workspace.package]
@@ -35,4 +37,7 @@ directories = "5"
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 oar-ocr = "0.11.2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 artvault-core = { path = "crates/artvault-core" }
+vexel-kernel = { path = "crates/vexel-kernel" }
+vexel-primitives = { path = "crates/vexel-primitives" }

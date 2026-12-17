@@ -1,0 +1,226 @@
+import { create } from "zustand";
+import type { Capability, Disposable, PluginContext, PluginManifest, VexelPlugin } from "@vexel/sdk";
+import { useContributionRegistry } from "./contributionRegistry";
+import {
+  buildAssetStreamUrl,
+  buildPluginAssetUrl,
+  hostApi,
+  type InstalledPluginRecord,
+} from "./hostApi";
+import { initSharedPluginRuntime } from "./sharedModules";
+
+export type RuntimeStatus = "inactive" | "lazy" | "active" | "error";
+
+interface ActiveInstance {
+  plugin: VexelPlugin;
+  subscriptions: Disposable[];
+  styleEl?: HTMLLinkElement;
+}
+
+interface PluginManagerState {
+  records: InstalledPluginRecord[];
+  statuses: Record<string, RuntimeStatus>;
+  errors: Record<string, string>;
+  loading: boolean;
+
+  bootstrap: (
+    builtins: Record<string, VexelPlugin>,
+    onToast: (kind: "info" | "success" | "error", text: string) => void,
+  ) => Promise<void>;
+  activateByEvent: (event: string) => Promise<void>;
+  activatePlugin: (pluginId: string) => Promise<void>;
+  deactivatePlugin: (pluginId: string) => Promise<void>;
+  togglePlugin: (pluginId: string, enabled: boolean) => Promise<void>;
+  installVpkg: (vpkgPath: string, approved: Capability[]) => Promise<InstalledPluginRecord>;
+  uninstallPlugin: (pluginId: string) => Promise<void>;
+}
+
+const activeInstances = new Map<string, ActiveInstance>();
+let builtinModules: Record<string, VexelPlugin> = {};
+let toastSink: (kind: "info" | "success" | "error", text: string) => void = () => {};
+
+function createContext(manifest: PluginManifest, subscriptions: Disposable[]): PluginContext {
+  const reg = useContributionRegistry.getState();
+  const track = (d: Disposable): Disposable => {
+    subscriptions.push(d);
+    return d;
+  };
+  return {
+    pluginId: manifest.id,
+    manifest,
+    subscriptions,
+    host: {
+      call: (namespace, action, payload) =>
+        hostApi.dispatch(manifest.id, namespace, action, payload),
+      toast: (kind, message) => toastSink(kind, message),
+      assetUrl: (kind, ref) => buildAssetStreamUrl(kind, ref),
+    },
+    registerActivityRail: (item) => track(reg.addActivityRail(manifest.id, item)),
+    registerViewer: (viewer) => track(reg.addViewer(manifest.id, viewer)),
+    registerCanvasTool: (tool) => track(reg.addCanvasTool(manifest.id, tool)),
+    registerInspectorPanel: (panel) => track(reg.addInspectorPanel(manifest.id, panel)),
+    registerCommand: (cmd) => track(reg.addCommand(manifest.id, cmd)),
+  };
+}
+
+function shouldActivateOnStartup(manifest: PluginManifest): boolean {
+  const evs = manifest.activationEvents ?? [];
+  return evs.length === 0 || evs.includes("onStartup") || evs.includes("*");
+}
+
+export const usePluginManager = create<PluginManagerState>((set, get) => ({
+  records: [],
+  statuses: {},
+  errors: {},
+  loading: false,
+
+  bootstrap: async (builtins, onToast) => {
+    initSharedPluginRuntime();
+    builtinModules = builtins;
+    toastSink = onToast;
+    set({ loading: true });
+
+    try {
+      const records = await hostApi.listPlugins();
+      const statuses: Record<string, RuntimeStatus> = {};
+      for (const rec of records) {
+        statuses[rec.manifest.id] = rec.enabled
+          ? shouldActivateOnStartup(rec.manifest)
+            ? "inactive"
+            : "lazy"
+          : "inactive";
+      }
+      set({ records, statuses, loading: false });
+
+      for (const rec of records) {
+        if (rec.enabled && shouldActivateOnStartup(rec.manifest)) {
+          await get().activatePlugin(rec.manifest.id);
+        }
+      }
+    } catch (err) {
+      set({ loading: false });
+      toastSink("error", `插件系统初始化失败: ${String(err)}`);
+    }
+  },
+
+  activateByEvent: async (event) => {
+    const { records, statuses, activatePlugin } = get();
+    for (const rec of records) {
+      if (!rec.enabled) continue;
+      if (statuses[rec.manifest.id] === "active") continue;
+      const evs = rec.manifest.activationEvents ?? [];
+      if (evs.includes(event) || evs.includes("*")) {
+        await activatePlugin(rec.manifest.id);
+      }
+    }
+  },
+
+  activatePlugin: async (pluginId) => {
+    if (activeInstances.has(pluginId)) return;
+    const rec = get().records.find((r) => r.manifest.id === pluginId);
+    if (!rec || !rec.enabled) return;
+
+    const subscriptions: Disposable[] = [];
+    let styleEl: HTMLLinkElement | undefined;
+
+    try {
+      let pluginMod: VexelPlugin | undefined;
+      if (rec.manifest.tier === "built_in") {
+        pluginMod = builtinModules[pluginId];
+      } else if (rec.manifest.frontend?.entry) {
+        if (rec.manifest.frontend.style) {
+          styleEl = document.createElement("link");
+          styleEl.rel = "stylesheet";
+          styleEl.dataset.vexelPlugin = pluginId;
+          styleEl.href = `${buildPluginAssetUrl(pluginId, rec.manifest.frontend.style)}?t=${Date.now()}`;
+          document.head.appendChild(styleEl);
+        }
+        const entryUrl = `${buildPluginAssetUrl(pluginId, rec.manifest.frontend.entry)}?t=${Date.now()}`;
+        const imported = await import(/* @vite-ignore */ entryUrl);
+        pluginMod = (imported.default ?? imported) as VexelPlugin;
+      }
+
+      if (!pluginMod || typeof pluginMod.activate !== "function") {
+        throw new Error(`插件 '${pluginId}' 缺少默认导出的 activate(ctx) 函数`);
+      }
+
+      const ctx = createContext(rec.manifest, subscriptions);
+      await pluginMod.activate(ctx);
+      activeInstances.set(pluginId, { plugin: pluginMod, subscriptions, styleEl });
+
+      set((s) => ({
+        statuses: { ...s.statuses, [pluginId]: "active" },
+        errors: Object.fromEntries(Object.entries(s.errors).filter(([k]) => k !== pluginId)),
+      }));
+    } catch (err) {
+      subscriptions.forEach((d) => d.dispose());
+      useContributionRegistry.getState().disposeByPlugin(pluginId);
+      styleEl?.remove();
+      const msg = err instanceof Error ? err.message : String(err);
+      set((s) => ({
+        statuses: { ...s.statuses, [pluginId]: "error" },
+        errors: { ...s.errors, [pluginId]: msg },
+      }));
+      toastSink("error", `插件 ${rec.manifest.name} 激活失败: ${msg}`);
+    }
+  },
+
+  deactivatePlugin: async (pluginId) => {
+    const inst = activeInstances.get(pluginId);
+    if (inst) {
+      try {
+        await inst.plugin.deactivate?.();
+      } catch (err) {
+        console.warn(`[Vexel] deactivate error for ${pluginId}:`, err);
+      }
+      for (const d of inst.subscriptions) {
+        try {
+          d.dispose();
+        } catch {
+          // ignore
+        }
+      }
+      inst.styleEl?.remove();
+      activeInstances.delete(pluginId);
+    }
+    useContributionRegistry.getState().disposeByPlugin(pluginId);
+    set((s) => ({
+      statuses: { ...s.statuses, [pluginId]: "inactive" },
+    }));
+  },
+
+  togglePlugin: async (pluginId, enabled) => {
+    const updated = await hostApi.setPluginEnabled(pluginId, enabled);
+    set((s) => ({
+      records: s.records.map((r) => (r.manifest.id === pluginId ? updated : r)),
+    }));
+    if (enabled) {
+      await get().activatePlugin(pluginId);
+      toastSink("success", `已启用插件：${updated.manifest.name}`);
+    } else {
+      await get().deactivatePlugin(pluginId);
+      toastSink("info", `已停用插件并清理其贡献槽位：${updated.manifest.name}`);
+    }
+  },
+
+  installVpkg: async (vpkgPath, approved) => {
+    const rec = await hostApi.installVpkg(vpkgPath, approved);
+    set((s) => ({
+      records: [...s.records.filter((r) => r.manifest.id !== rec.manifest.id), rec],
+      statuses: { ...s.statuses, [rec.manifest.id]: "inactive" },
+    }));
+    await get().activatePlugin(rec.manifest.id);
+    toastSink("success", `已热安装并启用外部插件：${rec.manifest.name}`);
+    return rec;
+  },
+
+  uninstallPlugin: async (pluginId) => {
+    await get().deactivatePlugin(pluginId);
+    await hostApi.uninstallPlugin(pluginId);
+    set((s) => ({
+      records: s.records.filter((r) => r.manifest.id !== pluginId),
+      statuses: Object.fromEntries(Object.entries(s.statuses).filter(([k]) => k !== pluginId)),
+    }));
+    toastSink("info", `已卸载插件：${pluginId}`);
+  },
+}));

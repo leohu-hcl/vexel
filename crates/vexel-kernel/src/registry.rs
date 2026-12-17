@@ -1,0 +1,548 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use zip::ZipArchive;
+
+use crate::error::{KernelError, KernelResult};
+use crate::gatekeeper::CapabilityGatekeeper;
+use crate::plugin::{Capability, PluginManifest, PluginTier, CURRENT_PLUGIN_API_VERSION};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPluginRecord {
+    pub manifest: PluginManifest,
+    pub enabled: bool,
+    pub approved_capabilities: Vec<Capability>,
+    pub install_dir: Option<String>,
+    pub installed_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedPluginState {
+    enabled: bool,
+    approved_capabilities: Vec<Capability>,
+    installed_ms: i64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PersistedRegistryFile {
+    plugins: HashMap<String, PersistedPluginState>,
+}
+
+pub fn validate_plugin_id(id: &str) -> KernelResult<()> {
+    let valid = !id.is_empty()
+        && id.len() <= 96
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'))
+        && !id.starts_with('.')
+        && !id.ends_with('.')
+        && !id.contains("..");
+    if !valid {
+        return Err(KernelError::InvalidArgument(format!(
+            "invalid plugin id '{id}'"
+        )));
+    }
+    Ok(())
+}
+
+pub fn sanitize_rel_subpath(rel: &str) -> KernelResult<PathBuf> {
+    let normalized = rel.replace('\\', "/");
+    let p = Path::new(&normalized);
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(seg) => out.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(KernelError::InvalidArgument(format!(
+                    "unsafe relative path '{rel}'"
+                )));
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err(KernelError::InvalidArgument("empty relative path".into()));
+    }
+    Ok(out)
+}
+
+pub struct PluginRegistry {
+    data_dir: PathBuf,
+    plugins_dir: PathBuf,
+    state_file: PathBuf,
+    gatekeeper: Arc<CapabilityGatekeeper>,
+    records: RwLock<HashMap<String, InstalledPluginRecord>>,
+    persisted: RwLock<PersistedRegistryFile>,
+}
+
+impl PluginRegistry {
+    pub fn open(
+        data_dir: impl AsRef<Path>,
+        gatekeeper: Arc<CapabilityGatekeeper>,
+    ) -> KernelResult<Self> {
+        let data_dir = data_dir.as_ref().to_path_buf();
+        let plugins_dir = data_dir.join("plugins");
+        let state_file = data_dir.join("plugins-state.json");
+        fs::create_dir_all(&plugins_dir)?;
+
+        let persisted: PersistedRegistryFile = if state_file.exists() {
+            let raw = fs::read_to_string(&state_file)?;
+            serde_json::from_str(&raw).unwrap_or_default()
+        } else {
+            PersistedRegistryFile::default()
+        };
+
+        let reg = Self {
+            data_dir,
+            plugins_dir,
+            state_file,
+            gatekeeper,
+            records: RwLock::new(HashMap::new()),
+            persisted: RwLock::new(persisted),
+        };
+        reg.scan_external_plugins()?;
+        Ok(reg)
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn plugins_dir(&self) -> &Path {
+        &self.plugins_dir
+    }
+
+    pub fn gatekeeper(&self) -> &Arc<CapabilityGatekeeper> {
+        &self.gatekeeper
+    }
+
+    pub fn register_builtin(&self, mut manifest: PluginManifest) -> KernelResult<InstalledPluginRecord> {
+        validate_plugin_id(&manifest.id)?;
+        manifest.tier = PluginTier::BuiltIn;
+
+        let saved = self
+            .persisted
+            .read()
+            .map_err(|_| KernelError::Internal("persisted lock poisoned".into()))?
+            .plugins
+            .get(&manifest.id)
+            .cloned();
+
+        let enabled = saved.as_ref().map(|s| s.enabled).unwrap_or(true);
+        let approved = manifest.capabilities.clone();
+        let installed_ms = saved
+            .as_ref()
+            .map(|s| s.installed_ms)
+            .unwrap_or_else(|| Utc::now().timestamp_millis());
+
+        self.gatekeeper
+            .register_plugin(&manifest, enabled, &approved)?;
+
+        let record = InstalledPluginRecord {
+            manifest: manifest.clone(),
+            enabled,
+            approved_capabilities: approved,
+            install_dir: None,
+            installed_ms,
+        };
+
+        self.records
+            .write()
+            .map_err(|_| KernelError::Internal("records lock poisoned".into()))?
+            .insert(manifest.id, record.clone());
+        Ok(record)
+    }
+
+    fn scan_external_plugins(&self) -> KernelResult<()> {
+        if !self.plugins_dir.exists() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(&self.plugins_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let manifest_path = path.join("manifest.json");
+            if !manifest_path.exists() {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&manifest_path) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_str::<PluginManifest>(&raw) else {
+                continue;
+            };
+            if validate_plugin_id(&manifest.id).is_err()
+                || manifest.api_version != CURRENT_PLUGIN_API_VERSION
+            {
+                continue;
+            }
+
+            let saved = self
+                .persisted
+                .read()
+                .map_err(|_| KernelError::Internal("persisted lock poisoned".into()))?
+                .plugins
+                .get(&manifest.id)
+                .cloned();
+
+            let enabled = saved.as_ref().map(|s| s.enabled).unwrap_or(false);
+            let approved = saved
+                .as_ref()
+                .map(|s| s.approved_capabilities.clone())
+                .unwrap_or_default();
+            let installed_ms = saved
+                .as_ref()
+                .map(|s| s.installed_ms)
+                .unwrap_or_else(|| Utc::now().timestamp_millis());
+
+            let _ = self
+                .gatekeeper
+                .register_plugin(&manifest, enabled, &approved);
+
+            let record = InstalledPluginRecord {
+                manifest: manifest.clone(),
+                enabled,
+                approved_capabilities: approved,
+                install_dir: Some(path.to_string_lossy().to_string()),
+                installed_ms,
+            };
+            self.records
+                .write()
+                .map_err(|_| KernelError::Internal("records lock poisoned".into()))?
+                .insert(manifest.id, record);
+        }
+        Ok(())
+    }
+
+    pub fn list_plugins(&self) -> KernelResult<Vec<InstalledPluginRecord>> {
+        let map = self
+            .records
+            .read()
+            .map_err(|_| KernelError::Internal("records lock poisoned".into()))?;
+        let mut list: Vec<InstalledPluginRecord> = map.values().cloned().collect();
+        list.sort_by(|a, b| {
+            let ta = matches!(a.manifest.tier, PluginTier::BuiltIn);
+            let tb = matches!(b.manifest.tier, PluginTier::BuiltIn);
+            tb.cmp(&ta).then_with(|| a.manifest.id.cmp(&b.manifest.id))
+        });
+        Ok(list)
+    }
+
+    pub fn set_enabled(&self, plugin_id: &str, enabled: bool) -> KernelResult<InstalledPluginRecord> {
+        self.gatekeeper.set_enabled(plugin_id, enabled)?;
+
+        let updated = {
+            let mut records = self
+                .records
+                .write()
+                .map_err(|_| KernelError::Internal("records lock poisoned".into()))?;
+            let rec = records
+                .get_mut(plugin_id)
+                .ok_or_else(|| KernelError::PluginInactive(plugin_id.to_string()))?;
+            rec.enabled = enabled;
+            rec.clone()
+        };
+
+        self.save_plugin_state(&updated)?;
+        Ok(updated)
+    }
+
+    /// Inspect a `.vpkg` ZIP archive without extracting or executing any code.
+    pub fn inspect_vpkg(vpkg_path: impl AsRef<Path>) -> KernelResult<PluginManifest> {
+        let file = fs::File::open(vpkg_path.as_ref())?;
+        let mut archive = ZipArchive::new(file)
+            .map_err(|e| KernelError::InvalidArgument(format!("invalid .vpkg archive: {e}")))?;
+
+        let mut manifest_raw = String::new();
+        {
+            let mut entry = archive.by_name("manifest.json").map_err(|_| {
+                KernelError::InvalidArgument("missing manifest.json at .vpkg root".into())
+            })?;
+            entry.read_to_string(&mut manifest_raw)?;
+        }
+
+        let manifest: PluginManifest = serde_json::from_str(&manifest_raw)
+            .map_err(|e| KernelError::InvalidArgument(format!("invalid manifest.json: {e}")))?;
+
+        validate_plugin_id(&manifest.id)?;
+        if manifest.api_version != CURRENT_PLUGIN_API_VERSION {
+            return Err(KernelError::IncompatibleApiVersion {
+                found: manifest.api_version,
+                expected: CURRENT_PLUGIN_API_VERSION.to_string(),
+            });
+        }
+        if let Some(fe) = &manifest.frontend {
+            sanitize_rel_subpath(&fe.entry)?;
+            if let Some(style) = &fe.style {
+                sanitize_rel_subpath(style)?;
+            }
+        }
+        Ok(manifest)
+    }
+
+    /// Safely extract a `.vpkg` archive (with zip-slip rejection) and register approved capabilities.
+    pub fn install_vpkg(
+        &self,
+        vpkg_path: impl AsRef<Path>,
+        approved_capabilities: Vec<Capability>,
+    ) -> KernelResult<InstalledPluginRecord> {
+        let manifest = Self::inspect_vpkg(vpkg_path.as_ref())?;
+        if manifest.tier == PluginTier::BuiltIn {
+            return Err(KernelError::InvalidArgument(
+                "external .vpkg cannot declare tier='built_in'".into(),
+            ));
+        }
+
+        let file = fs::File::open(vpkg_path.as_ref())?;
+        let mut archive = ZipArchive::new(file)
+            .map_err(|e| KernelError::InvalidArgument(format!("invalid .vpkg archive: {e}")))?;
+
+        // First pass: validate EVERY entry path before writing anything (anti zip-slip).
+        for i in 0..archive.len() {
+            let entry = archive
+                .by_index(i)
+                .map_err(|e| KernelError::InvalidArgument(format!("corrupt zip entry: {e}")))?;
+            let raw_name = entry.name().trim_end_matches('/');
+            if !raw_name.is_empty() {
+                sanitize_rel_subpath(raw_name)?;
+            }
+        }
+
+        let target_dir = self.plugins_dir.join(&manifest.id);
+        if target_dir.exists() {
+            fs::remove_dir_all(&target_dir)?;
+        }
+        fs::create_dir_all(&target_dir)?;
+
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| KernelError::InvalidArgument(format!("corrupt zip entry: {e}")))?;
+            let raw_name = entry.name();
+            if raw_name.ends_with('/') {
+                let rel = sanitize_rel_subpath(raw_name.trim_end_matches('/'))?;
+                fs::create_dir_all(target_dir.join(rel))?;
+                continue;
+            }
+            let rel = sanitize_rel_subpath(raw_name)?;
+            let out_path = target_dir.join(rel);
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut out_file = fs::File::create(&out_path)?;
+            io::copy(&mut entry, &mut out_file)?;
+        }
+
+        self.gatekeeper
+            .register_plugin(&manifest, true, &approved_capabilities)?;
+
+        let record = InstalledPluginRecord {
+            manifest: manifest.clone(),
+            enabled: true,
+            approved_capabilities,
+            install_dir: Some(target_dir.to_string_lossy().to_string()),
+            installed_ms: Utc::now().timestamp_millis(),
+        };
+
+        self.records
+            .write()
+            .map_err(|_| KernelError::Internal("records lock poisoned".into()))?
+            .insert(manifest.id, record.clone());
+        self.save_plugin_state(&record)?;
+        Ok(record)
+    }
+
+    pub fn uninstall_plugin(&self, plugin_id: &str) -> KernelResult<()> {
+        let rec = {
+            let records = self
+                .records
+                .read()
+                .map_err(|_| KernelError::Internal("records lock poisoned".into()))?;
+            records
+                .get(plugin_id)
+                .cloned()
+                .ok_or_else(|| KernelError::PluginInactive(plugin_id.to_string()))?
+        };
+
+        if rec.manifest.tier == PluginTier::BuiltIn {
+            return Err(KernelError::InvalidArgument(
+                "built-in plugins can be disabled but not uninstalled".into(),
+            ));
+        }
+
+        self.gatekeeper.unregister_plugin(plugin_id)?;
+        if let Some(dir) = rec.install_dir {
+            let p = PathBuf::from(dir);
+            if p.exists() {
+                fs::remove_dir_all(p)?;
+            }
+        }
+
+        self.records
+            .write()
+            .map_err(|_| KernelError::Internal("records lock poisoned".into()))?
+            .remove(plugin_id);
+
+        {
+            let mut persisted = self
+                .persisted
+                .write()
+                .map_err(|_| KernelError::Internal("persisted lock poisoned".into()))?;
+            persisted.plugins.remove(plugin_id);
+            let json = serde_json::to_string_pretty(&*persisted)
+                .map_err(|e| KernelError::Internal(e.to_string()))?;
+            fs::write(&self.state_file, json)?;
+        }
+        Ok(())
+    }
+
+    /// Resolve a frontend asset file inside an installed external plugin directory safely.
+    pub fn resolve_plugin_asset(&self, plugin_id: &str, rel_path: &str) -> KernelResult<PathBuf> {
+        validate_plugin_id(plugin_id)?;
+        let safe_rel = sanitize_rel_subpath(rel_path)?;
+        let records = self
+            .records
+            .read()
+            .map_err(|_| KernelError::Internal("records lock poisoned".into()))?;
+        let rec = records
+            .get(plugin_id)
+            .ok_or_else(|| KernelError::PluginInactive(plugin_id.to_string()))?;
+        let Some(root_str) = &rec.install_dir else {
+            return Err(KernelError::AssetNotFound(format!(
+                "built-in plugin '{plugin_id}' has no external asset directory"
+            )));
+        };
+        let root_canon = fs::canonicalize(root_str)?;
+        let full = root_canon.join(safe_rel);
+        let full_canon = fs::canonicalize(&full)
+            .map_err(|_| KernelError::AssetNotFound(format!("{plugin_id}/{rel_path}")))?;
+        if !full_canon.starts_with(&root_canon) {
+            return Err(KernelError::InvalidArgument("path escapes plugin root".into()));
+        }
+        Ok(full_canon)
+    }
+
+    fn save_plugin_state(&self, rec: &InstalledPluginRecord) -> KernelResult<()> {
+        let mut persisted = self
+            .persisted
+            .write()
+            .map_err(|_| KernelError::Internal("persisted lock poisoned".into()))?;
+        persisted.plugins.insert(
+            rec.manifest.id.clone(),
+            PersistedPluginState {
+                enabled: rec.enabled,
+                approved_capabilities: rec.approved_capabilities.clone(),
+                installed_ms: rec.installed_ms,
+            },
+        );
+        let json = serde_json::to_string_pretty(&*persisted)
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        fs::write(&self.state_file, json)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    fn make_vpkg(path: &Path, entries: &[(&str, &str)]) {
+        let f = fs::File::create(path).unwrap();
+        let mut zip = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        for (name, body) in entries {
+            zip.start_file(*name, opts).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn install_and_uninstall_vpkg_with_asset_resolution() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexel_reg_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let vpkg = tmp.join("demo.vpkg");
+        let manifest = r#"{
+            "id": "com.demo.hello",
+            "name": "Hello Plugin",
+            "version": "1.0.0",
+            "apiVersion": "1.0",
+            "tier": "external_esm",
+            "frontend": { "entry": "frontend/index.mjs" },
+            "capabilities": ["assets:read", "storage:plugin-kv"]
+        }"#;
+        make_vpkg(
+            &vpkg,
+            &[
+                ("manifest.json", manifest),
+                ("frontend/index.mjs", "export default { activate() {} };"),
+            ],
+        );
+
+        let gate = Arc::new(CapabilityGatekeeper::new());
+        let reg = PluginRegistry::open(tmp.join("data"), gate.clone()).unwrap();
+
+        let rec = reg
+            .install_vpkg(&vpkg, vec![Capability::AssetsRead])
+            .unwrap();
+        assert_eq!(rec.manifest.id, "com.demo.hello");
+        assert!(rec.enabled);
+        assert!(gate.require("com.demo.hello", Capability::AssetsRead).is_ok());
+        assert!(gate
+            .require("com.demo.hello", Capability::StoragePluginKv)
+            .is_err());
+
+        let resolved = reg
+            .resolve_plugin_asset("com.demo.hello", "frontend/index.mjs")
+            .unwrap();
+        assert!(resolved.exists());
+        assert!(reg
+            .resolve_plugin_asset("com.demo.hello", "../escape.txt")
+            .is_err());
+
+        reg.uninstall_plugin("com.demo.hello").unwrap();
+        assert!(gate.require("com.demo.hello", Capability::AssetsRead).is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rejects_zip_slip_vpkg() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexel_slip_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(2)
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let vpkg = tmp.join("evil.vpkg");
+        let manifest = r#"{
+            "id": "com.evil.slip",
+            "name": "Evil",
+            "version": "1.0.0",
+            "apiVersion": "1.0",
+            "tier": "external_esm",
+            "capabilities": []
+        }"#;
+        make_vpkg(&vpkg, &[("manifest.json", manifest), ("../pwned.txt", "bad")]);
+
+        let gate = Arc::new(CapabilityGatekeeper::new());
+        let reg = PluginRegistry::open(tmp.join("data"), gate).unwrap();
+        assert!(reg.install_vpkg(&vpkg, vec![]).is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
