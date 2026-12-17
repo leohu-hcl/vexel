@@ -135,6 +135,27 @@ export const hostApi = {
     return structuredClone(target);
   },
 
+  async pickFolder(title = "选择目录"): Promise<string | null> {
+    if (!isTauriEnv()) return null;
+    const res = await open({
+      title,
+      directory: true,
+      multiple: false,
+    });
+    return typeof res === "string" ? res : null;
+  },
+
+  async pickFiles(title = "选择文件", multiple = false): Promise<string[]> {
+    if (!isTauriEnv()) return [];
+    const res = await open({
+      title,
+      directory: false,
+      multiple,
+    });
+    if (Array.isArray(res)) return res;
+    return typeof res === "string" ? [res] : [];
+  },
+
   async pickVpkgFile(): Promise<string | null> {
     if (!isTauriEnv()) return null;
     const res = await open({
@@ -234,6 +255,24 @@ export const hostApi = {
     if (namespace === "fs") {
       mockCheckCap(pluginId, "fs:workspace-read");
       return { entries: [], note: "mock browser fs" } as T;
+    }
+    if (namespace === "local") {
+      mockCheckCap(pluginId, "fs:workspace-read");
+      if (action === "scan") {
+        return {
+          workspaceId: ((payload as { workspaceId?: string })?.workspaceId) ?? "mock",
+          rootPath: "",
+          totalFiles: 0,
+          totalBytes: 0,
+          directories: [],
+          entries: [],
+        } as T;
+      }
+      throw new Error("本地目录读写需在 Tauri 桌面端（npm run v2:tauri:dev）中运行");
+    }
+    if (namespace === "media") {
+      mockCheckCap(pluginId, "image:primitives");
+      throw new Error("Rust 图像像素差引擎需在 Tauri 桌面端中运行");
     }
     if (namespace === "image") {
       mockCheckCap(pluginId, "image:primitives");

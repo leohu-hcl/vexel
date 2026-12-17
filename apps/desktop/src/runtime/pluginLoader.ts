@@ -8,6 +8,7 @@ import {
   type InstalledPluginRecord,
 } from "./hostApi";
 import { initSharedPluginRuntime } from "./sharedModules";
+import { useWorkspaceStore } from "./workspaceStore";
 
 export type RuntimeStatus = "inactive" | "lazy" | "active" | "error";
 
@@ -54,6 +55,32 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
         hostApi.dispatch(manifest.id, namespace, action, payload),
       toast: (kind, message) => toastSink(kind, message),
       assetUrl: (kind, ref) => buildAssetStreamUrl(kind, ref),
+      pickFolder: (title) => hostApi.pickFolder(title),
+      pickFiles: (title, multiple) => hostApi.pickFiles(title, multiple),
+      focusView: (viewId) => useWorkspaceStore.getState().focusView(viewId),
+      workspaces: {
+        list: () => useWorkspaceStore.getState().workspaces,
+        activeId: () => useWorkspaceStore.getState().activeWorkspaceId,
+        setActive: (id) => useWorkspaceStore.getState().setActiveWorkspace(id),
+        refresh: () => useWorkspaceStore.getState().refreshWorkspaces(),
+        remove: (id) => useWorkspaceStore.getState().removeWorkspace(id),
+        subscribe: (listener) => {
+          const unsub = useWorkspaceStore.subscribe(listener);
+          return { dispose: unsub };
+        },
+      },
+      selection: {
+        getAsset: () => useWorkspaceStore.getState().selectedAsset,
+        setAsset: (a) => useWorkspaceStore.getState().setSelectedAsset(a),
+        getCompare: () => useWorkspaceStore.getState().comparePair,
+        setCompare: (p) => useWorkspaceStore.getState().setComparePair(p),
+        openInspect: (a) => useWorkspaceStore.getState().openInspect(a),
+        openCompare: (p) => useWorkspaceStore.getState().openCompare(p),
+        subscribe: (listener) => {
+          const unsub = useWorkspaceStore.subscribe(listener);
+          return { dispose: unsub };
+        },
+      },
     },
     registerActivityRail: (item) => track(reg.addActivityRail(manifest.id, item)),
     registerViewer: (viewer) => track(reg.addViewer(manifest.id, viewer)),

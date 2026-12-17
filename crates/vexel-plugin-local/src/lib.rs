@@ -1,0 +1,301 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use walkdir::WalkDir;
+
+use vexel_kernel::{
+    AssetEntry, AssetLocator, AssetRef, ChangeKind, DiffEntry, KernelError, KernelResult,
+};
+use vexel_plugin_media::{classify_asset, extension_lower, probe_dimensions_fast};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalScanResult {
+    pub workspace_id: String,
+    pub root_path: String,
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub directories: Vec<String>,
+    pub entries: Vec<AssetEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdhocDiffSummary {
+    pub workspace_id: String,
+    pub mode: String, // "files" | "folders"
+    pub left_label: String,
+    pub right_label: String,
+    pub items: Vec<DiffEntry>,
+}
+
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    ".svn",
+    ".hg",
+    ".idea",
+    ".vscode",
+    "__pycache__",
+];
+
+fn normalize_rel(root: &Path, full: &Path) -> Option<String> {
+    let rel = full.strip_prefix(root).ok()?;
+    let s = rel.to_string_lossy().replace('\\', "/");
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn inspect_single_file(workspace_id: &str, rel_path: String, abs_path: &Path) -> Option<AssetEntry> {
+    let meta = fs::metadata(abs_path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let (kind, mime) = classify_asset(&rel_path);
+    let ext = extension_lower(&rel_path);
+    let dims = probe_dimensions_fast(abs_path, &ext);
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+
+    Some(AssetEntry {
+        asset_ref: AssetRef {
+            workspace_id: workspace_id.to_string(),
+            rel_path,
+            revision_id: None,
+            content_hash: None,
+            locator: AssetLocator::Disk {
+                abs_path: abs_path.to_string_lossy().to_string(),
+            },
+        },
+        kind,
+        mime_type: mime.to_string(),
+        size_bytes: meta.len(),
+        modified_ms,
+        width: dims.map(|d| d.0),
+        height: dims.map(|d| d.1),
+        metadata_only: false,
+        extra: BTreeMap::new(),
+    })
+}
+
+/// High-speed zero-copy local directory scan powered by walkdir + rayon header-only probing.
+pub fn scan_local_folder(
+    workspace_id: &str,
+    root_path: impl AsRef<Path>,
+) -> KernelResult<LocalScanResult> {
+    let root = fs::canonicalize(root_path.as_ref()).map_err(|e| {
+        KernelError::InvalidArgument(format!(
+            "directory not accessible '{}': {e}",
+            root_path.as_ref().display()
+        ))
+    })?;
+    if !root.is_dir() {
+        return Err(KernelError::InvalidArgument(
+            "root_path must be a directory".into(),
+        ));
+    }
+
+    let mut raw_files: Vec<(String, PathBuf)> = Vec::new();
+    let mut dirs_set: BTreeSet<String> = BTreeSet::new();
+
+    for entry in WalkDir::new(&root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if e.file_type().is_dir() {
+                let name = e.file_name().to_string_lossy();
+                return !SKIP_DIRS.iter().any(|skip| skip.eq_ignore_ascii_case(&name));
+            }
+            true
+        })
+    {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if entry.depth() == 0 {
+            continue;
+        }
+        if entry.file_type().is_dir() {
+            if let Some(rel) = normalize_rel(&root, path) {
+                dirs_set.insert(rel);
+            }
+        } else if entry.file_type().is_file() {
+            if let Some(rel) = normalize_rel(&root, path) {
+                raw_files.push((rel, path.to_path_buf()));
+            }
+        }
+    }
+
+    let mut entries: Vec<AssetEntry> = raw_files
+        .into_par_iter()
+        .filter_map(|(rel, abs)| inspect_single_file(workspace_id, rel, &abs))
+        .collect();
+    entries.sort_by(|a, b| a.asset_ref.rel_path.cmp(&b.asset_ref.rel_path));
+
+    let total_bytes: u64 = entries.iter().map(|e| e.size_bytes).sum();
+    Ok(LocalScanResult {
+        workspace_id: workspace_id.to_string(),
+        root_path: root.to_string_lossy().to_string(),
+        total_files: entries.len(),
+        total_bytes,
+        directories: dirs_set.into_iter().collect(),
+        entries,
+    })
+}
+
+/// Computes an ad-hoc diff pairing either 2 arbitrary files OR 2 arbitrary folders without creating a vault.
+pub fn build_adhoc_diff(
+    workspace_id: &str,
+    left_path: impl AsRef<Path>,
+    right_path: impl AsRef<Path>,
+) -> KernelResult<AdhocDiffSummary> {
+    let left = fs::canonicalize(left_path.as_ref())?;
+    let right = fs::canonicalize(right_path.as_ref())?;
+
+    if left.is_file() && right.is_file() {
+        let left_name = left
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "left".into());
+        let right_name = right
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "right".into());
+
+        let old_e = inspect_single_file(workspace_id, format!("__left/{left_name}"), &left);
+        let new_e = inspect_single_file(workspace_id, format!("__right/{right_name}"), &right);
+
+        return Ok(AdhocDiffSummary {
+            workspace_id: workspace_id.to_string(),
+            mode: "files".into(),
+            left_label: left_name.clone(),
+            right_label: right_name.clone(),
+            items: vec![DiffEntry {
+                rel_path: format!("{left_name}  ⇄  {right_name}"),
+                prev_rel_path: Some(left_name),
+                change: ChangeKind::Modified,
+                old_asset: old_e,
+                new_asset: new_e,
+            }],
+        });
+    }
+
+    if left.is_dir() && right.is_dir() {
+        let scan_l = scan_local_folder(workspace_id, &left)?;
+        let scan_r = scan_local_folder(workspace_id, &right)?;
+
+        let mut map_l: BTreeMap<String, AssetEntry> = BTreeMap::new();
+        for mut e in scan_l.entries {
+            let key = e.asset_ref.rel_path.clone();
+            e.asset_ref.rel_path = format!("__left/{key}");
+            map_l.insert(key, e);
+        }
+        let mut map_r: BTreeMap<String, AssetEntry> = BTreeMap::new();
+        for mut e in scan_r.entries {
+            let key = e.asset_ref.rel_path.clone();
+            e.asset_ref.rel_path = format!("__right/{key}");
+            map_r.insert(key, e);
+        }
+
+        let all_keys: BTreeSet<String> = map_l.keys().chain(map_r.keys()).cloned().collect();
+        let mut items = Vec::new();
+        for key in all_keys {
+            match (map_l.remove(&key), map_r.remove(&key)) {
+                (Some(old_e), Some(new_e)) => {
+                    // Only surface files that differ in size, dimensions, or mtime (or identical if user wants full? surface changed first)
+                    let changed = old_e.size_bytes != new_e.size_bytes
+                        || old_e.width != new_e.width
+                        || old_e.height != new_e.height
+                        || old_e.modified_ms != new_e.modified_ms;
+                    if changed {
+                        items.push(DiffEntry {
+                            rel_path: key,
+                            prev_rel_path: None,
+                            change: ChangeKind::Modified,
+                            old_asset: Some(old_e),
+                            new_asset: Some(new_e),
+                        });
+                    }
+                }
+                (None, Some(new_e)) => items.push(DiffEntry {
+                    rel_path: key,
+                    prev_rel_path: None,
+                    change: ChangeKind::Added,
+                    old_asset: None,
+                    new_asset: Some(new_e),
+                }),
+                (Some(old_e), None) => items.push(DiffEntry {
+                    rel_path: key,
+                    prev_rel_path: None,
+                    change: ChangeKind::Deleted,
+                    old_asset: Some(old_e),
+                    new_asset: None,
+                }),
+                (None, None) => {}
+            }
+        }
+
+        let left_label = left
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "旧目录".into());
+        let right_label = right
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "新目录".into());
+
+        return Ok(AdhocDiffSummary {
+            workspace_id: workspace_id.to_string(),
+            mode: "folders".into(),
+            left_label,
+            right_label,
+            items,
+        });
+    }
+
+    Err(KernelError::InvalidArgument(
+        "临时对比需要两侧同为文件或同为文件夹".into(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_local_directory_and_pairs_adhoc_folders() {
+        let tmp = std::env::temp_dir().join("vexel_local_unit_test");
+        let _ = fs::remove_dir_all(&tmp);
+        let dir_a = tmp.join("v1");
+        let dir_b = tmp.join("v2");
+        fs::create_dir_all(dir_a.join("UI")).unwrap();
+        fs::create_dir_all(dir_b.join("UI")).unwrap();
+        fs::write(dir_a.join("UI/icon.txt"), "old").unwrap();
+        fs::write(dir_a.join("UI/removed.txt"), "bye").unwrap();
+        fs::write(dir_b.join("UI/icon.txt"), "new-longer-content").unwrap();
+        fs::write(dir_b.join("UI/added.txt"), "hi").unwrap();
+
+        let scan = scan_local_folder("ws1", &dir_a).unwrap();
+        assert_eq!(scan.total_files, 2);
+        assert_eq!(scan.directories, vec!["UI".to_string()]);
+
+        let diff = build_adhoc_diff("adhoc1", &dir_a, &dir_b).unwrap();
+        assert_eq!(diff.mode, "folders");
+        assert_eq!(diff.items.len(), 3);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

@@ -151,11 +151,81 @@ export interface CommandRegistration {
   run: () => void | Promise<void>;
 }
 
+export interface ComparePair {
+  left: AssetEntry | null;
+  right: AssetEntry | null;
+  leftLabel?: string;
+  rightLabel?: string;
+  title?: string;
+}
+
+export interface DiffEntry {
+  relPath: string;
+  prevRelPath?: string | null;
+  change: "added" | "modified" | "deleted" | "renamed";
+  oldAsset?: AssetEntry | null;
+  newAsset?: AssetEntry | null;
+}
+
+export interface LocalScanResult {
+  workspaceId: string;
+  rootPath: string;
+  totalFiles: number;
+  totalBytes: number;
+  directories: string[];
+  entries: AssetEntry[];
+}
+
+export interface AdhocDiffSummary {
+  workspaceId: string;
+  mode: "files" | "folders";
+  leftLabel: string;
+  rightLabel: string;
+  items: DiffEntry[];
+}
+
+export interface PixelDiffOutput {
+  widthA: number;
+  heightA: number;
+  widthB: number;
+  heightB: number;
+  dimensionChanged: boolean;
+  totalPixels: number;
+  changedPixels: number;
+  changedPct: number;
+  maxChannelDelta: number;
+  diffDataUrl: string;
+}
+
+export interface WorkspaceServices {
+  list(): WorkspaceConfig[];
+  activeId(): string | null;
+  setActive(id: string | null): void;
+  refresh(): Promise<WorkspaceConfig[]>;
+  remove(id: string): Promise<void>;
+  subscribe(listener: () => void): Disposable;
+}
+
+export interface SelectionServices {
+  getAsset(): AssetEntry | null;
+  setAsset(asset: AssetEntry | null): void;
+  getCompare(): ComparePair | null;
+  setCompare(pair: ComparePair | null): void;
+  openInspect(asset: AssetEntry): void;
+  openCompare(pair: ComparePair): void;
+  subscribe(listener: () => void): Disposable;
+}
+
 export interface HostServices {
   /** Dispatches a capability-checked backend call via Rust CapabilityGatekeeper. */
   call<T = unknown>(namespace: string, action: string, payload?: unknown): Promise<T>;
   toast(kind: "info" | "success" | "error", message: string): void;
   assetUrl(kind: "thumb" | "preview" | "raw", ref: AssetRef): string;
+  pickFolder(title?: string): Promise<string | null>;
+  pickFiles(title?: string, multiple?: boolean): Promise<string[]>;
+  focusView(viewId: string): void;
+  readonly workspaces: WorkspaceServices;
+  readonly selection: SelectionServices;
 }
 
 export interface PluginContext {

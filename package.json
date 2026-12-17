@@ -4,13 +4,14 @@
   "private": true,
   "workspaces": [
     "packages/*",
+    "plugins/*",
     "apps/*"
   ],
   "scripts": {
     "v2:dev": "npm -w @vexel/desktop run dev",
     "v2:build": "npm -w @vexel/desktop run build",
-    "v2:typecheck": "npm -w @vexel/sdk run typecheck && npm -w @vexel/ui-kit run typecheck && npm -w @vexel/desktop run typecheck",
-    "v2:test:rust": "cargo test -p vexel-kernel -p vexel-primitives",
+    "v2:typecheck": "npm -w @vexel/sdk run typecheck && npm -w @vexel/ui-kit run typecheck && npm -w @vexel/plugin-workspace-local run typecheck && npm -w @vexel/plugin-viewer-image-diff run typecheck && npm -w @vexel/desktop run typecheck",
+    "v2:test:rust": "cargo test -p vexel-kernel -p vexel-primitives -p vexel-plugin-media -p vexel-plugin-local",
     "v2:tauri:dev": "tauri dev --config crates/vexel-desktop/tauri.conf.json",
     "dev:frontend": "npm --prefix frontend run dev",
     "build:frontend": "npm --prefix frontend run build",

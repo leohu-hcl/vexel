@@ -89,9 +89,46 @@ impl WorkspaceStore {
         self.persist()
     }
 
-    /// Resolve a workspace-relative path safely, guaranteeing canonical containment inside workspace root.
+    /// Resolve a workspace-relative path safely, guaranteeing canonical containment inside workspace root
+    /// (supports standard `rootPath` workspaces as well as `__left/` and `__right/` ad-hoc diff roots).
     pub fn resolve_scoped_path(&self, workspace_id: &str, rel_path: &str) -> KernelResult<PathBuf> {
         let ws = self.get(workspace_id)?;
+        let normalized = rel_path.replace('\\', "/");
+
+        if ws.source_kind == "adhoc" {
+            let (side_key, sub) = if let Some(rest) = normalized.strip_prefix("__left/") {
+                ("leftPath", rest)
+            } else if let Some(rest) = normalized.strip_prefix("__right/") {
+                ("rightPath", rest)
+            } else {
+                return Err(KernelError::InvalidArgument(format!(
+                    "adhoc workspace path must start with '__left/' or '__right/': '{rel_path}'"
+                )));
+            };
+            let side_str = ws
+                .settings
+                .get(side_key)
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::InvalidArgument(format!(
+                        "adhoc workspace '{workspace_id}' missing '{side_key}'"
+                    ))
+                })?;
+            let side_canon = fs::canonicalize(side_str)?;
+            if side_canon.is_file() {
+                return Ok(side_canon);
+            }
+            let safe_sub = sanitize_rel_subpath(sub)?;
+            let target = fs::canonicalize(side_canon.join(safe_sub))
+                .map_err(|_| KernelError::AssetNotFound(rel_path.to_string()))?;
+            if !target.starts_with(&side_canon) {
+                return Err(KernelError::InvalidArgument(
+                    "path escapes adhoc workspace root".into(),
+                ));
+            }
+            return Ok(target);
+        }
+
         let root_str = ws
             .settings
             .get("rootPath")
@@ -102,10 +139,10 @@ impl WorkspaceStore {
                 ))
             })?;
         let root_canon = fs::canonicalize(root_str)?;
-        let target = if rel_path.trim().is_empty() || rel_path == "." {
+        let target = if normalized.trim().is_empty() || normalized == "." {
             root_canon.clone()
         } else {
-            let safe_rel = sanitize_rel_subpath(rel_path)?;
+            let safe_rel = sanitize_rel_subpath(&normalized)?;
             fs::canonicalize(root_canon.join(safe_rel))
                 .map_err(|_| KernelError::AssetNotFound(rel_path.to_string()))?
         };

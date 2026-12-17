@@ -6,6 +6,7 @@ import { BUILTIN_PLUGINS } from "./builtins/m1Plugins";
 import { PluginErrorBoundary } from "./runtime/PluginErrorBoundary";
 import { useContributionRegistry } from "./runtime/contributionRegistry";
 import { usePluginManager } from "./runtime/pluginLoader";
+import { useWorkspaceStore } from "./runtime/workspaceStore";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ContextMenuHost } from "./shell/ContextMenuHost";
 import { useContextMenuStore } from "./shell/contextMenuStore";
@@ -25,7 +26,12 @@ export default function App() {
   const pushToast = useToastStore((s) => s.push);
   const showContextMenu = useContextMenuStore((s) => s.show);
 
-  const [activeViewId, setActiveViewId] = useState<string>("launchpad");
+  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const setActiveViewId = useWorkspaceStore((s) => s.focusView);
+  const activeWorkspace = useWorkspaceStore(
+    (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null,
+  );
+  const selectedAsset = useWorkspaceStore((s) => s.selectedAsset);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
 
@@ -171,7 +177,7 @@ export default function App() {
               slotName={`activityRail:${activeEntry.item.id}`}
               onDisablePlugin={(pid) => void togglePlugin(pid, false)}
             >
-              <activeEntry.item.renderView workspace={null} />
+              <activeEntry.item.renderView workspace={activeWorkspace} />
             </PluginErrorBoundary>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground/94 text-vx-ink-soft text-[12.5px]">
@@ -202,7 +208,7 @@ export default function App() {
                 slotName={`inspector:${entry.item.id}`}
                 onDisablePlugin={(pid) => void togglePlugin(pid, false)}
               >
-                <entry.item.Component workspace={null} asset={null} />
+                <entry.item.Component workspace={activeWorkspace} asset={selectedAsset} />
               </PluginErrorBoundary>
             ))
           )}

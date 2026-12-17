@@ -1,0 +1,368 @@
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use base64::Engine;
+use image::imageops::FilterType;
+use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Rgba, RgbaImage};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use vexel_kernel::{AssetKind, KernelError, KernelResult};
+
+pub fn extension_lower(path: &str) -> String {
+    Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+pub fn classify_asset(rel_path: &str) -> (AssetKind, &'static str) {
+    let ext = extension_lower(rel_path);
+    match ext.as_str() {
+        "png" => (AssetKind::Image, "image/png"),
+        "jpg" | "jpeg" => (AssetKind::Image, "image/jpeg"),
+        "webp" => (AssetKind::Image, "image/webp"),
+        "gif" => (AssetKind::Image, "image/gif"),
+        "bmp" => (AssetKind::Image, "image/bmp"),
+        "svg" => (AssetKind::Image, "image/svg+xml"),
+        "tga" => (AssetKind::Image, "image/x-tga"),
+        "tif" | "tiff" => (AssetKind::Image, "image/tiff"),
+        "exr" => (AssetKind::Image, "image/x-exr"),
+        "psd" | "psb" => (AssetKind::Psd, "image/vnd.adobe.photoshop"),
+        "skel" | "atlas" => (AssetKind::Spine, "application/octet-stream"),
+        "ttf" => (AssetKind::Font, "font/ttf"),
+        "otf" => (AssetKind::Font, "font/otf"),
+        "woff" => (AssetKind::Font, "font/woff"),
+        "woff2" => (AssetKind::Font, "font/woff2"),
+        "mp3" => (AssetKind::Audio, "audio/mpeg"),
+        "wav" => (AssetKind::Audio, "audio/wav"),
+        "ogg" => (AssetKind::Audio, "audio/ogg"),
+        "mp4" => (AssetKind::Video, "video/mp4"),
+        "webm" => (AssetKind::Video, "video/webm"),
+        "glb" | "gltf" | "fbx" | "obj" => (AssetKind::Model3d, "model/gltf-binary"),
+        "json" | "txt" | "md" | "meta" | "yaml" | "yml" | "xml" | "mat" | "asset" => {
+            (AssetKind::Text, "text/plain; charset=utf-8")
+        }
+        _ => (AssetKind::Other, "application/octet-stream"),
+    }
+}
+
+/// Fast header-only dimension probe (no full pixel decode for common image formats).
+pub fn probe_dimensions_fast(file_path: &Path, ext: &str) -> Option<(u32, u32)> {
+    match ext {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tga" | "tif" | "tiff" | "exr" => {
+            let mut reader = ImageReader::open(file_path).ok()?.with_guessed_format().ok()?;
+            if reader.format().is_none() {
+                if let Some(fmt) = ImageFormat::from_extension(ext) {
+                    reader.set_format(fmt);
+                }
+            }
+            reader.into_dimensions().ok()
+        }
+        "psd" | "psb" => {
+            // PSD header: 4-byte '8BPS', 2-byte version, 6-byte reserved, 2-byte channels, 4-byte height, 4-byte width
+            let mut f = fs::File::open(file_path).ok()?;
+            let mut hdr = [0u8; 26];
+            use std::io::Read;
+            f.read_exact(&mut hdr).ok()?;
+            if &hdr[0..4] != b"8BPS" {
+                return None;
+            }
+            let h = u32::from_be_bytes([hdr[14], hdr[15], hdr[16], hdr[17]]);
+            let w = u32::from_be_bytes([hdr[18], hdr[19], hdr[20], hdr[21]]);
+            if w > 0 && h > 0 {
+                Some((w, h))
+            } else {
+                None
+            }
+        }
+        "svg" => {
+            let bytes = fs::read(file_path).ok()?;
+            let opt = resvg::usvg::Options::default();
+            let tree = resvg::usvg::Tree::from_data(&bytes, &opt).ok()?;
+            let sz = tree.size();
+            Some((sz.width().round().max(1.0) as u32, sz.height().round().max(1.0) as u32))
+        }
+        _ => None,
+    }
+}
+
+pub fn decode_visual_image(file_path: &Path, max_svg_side: u32) -> KernelResult<DynamicImage> {
+    let ext = extension_lower(&file_path.to_string_lossy());
+    if ext == "svg" {
+        let data = fs::read(file_path)?;
+        return rasterize_svg(&data, max_svg_side);
+    }
+    if ext == "psd" {
+        let data = fs::read(file_path)?;
+        let parsed = psd::Psd::from_bytes(&data)
+            .map_err(|e| KernelError::InvalidArgument(format!("PSD decode failed: {e}")))?;
+        let rgba_raw = parsed.rgba();
+        let img = RgbaImage::from_raw(parsed.width(), parsed.height(), rgba_raw)
+            .ok_or_else(|| KernelError::Internal("invalid PSD RGBA buffer".into()))?;
+        return Ok(DynamicImage::ImageRgba8(img));
+    }
+
+    let mut reader = ImageReader::open(file_path)?
+        .with_guessed_format()
+        .map_err(KernelError::Io)?;
+    if reader.format().is_none() {
+        if let Some(fmt) = ImageFormat::from_extension(&ext) {
+            reader.set_format(fmt);
+        }
+    }
+    reader
+        .decode()
+        .map_err(|e| KernelError::InvalidArgument(format!("image decode failed: {e}")))
+}
+
+pub fn rasterize_svg(data: &[u8], max_side: u32) -> KernelResult<DynamicImage> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(data, &opt)
+        .map_err(|e| KernelError::InvalidArgument(format!("SVG parse error: {e}")))?;
+    let sz = tree.size();
+    let orig_w = sz.width().max(1.0);
+    let orig_h = sz.height().max(1.0);
+    let scale = if orig_w.max(orig_h) > max_side as f32 {
+        max_side as f32 / orig_w.max(orig_h)
+    } else {
+        1.0
+    };
+    let w = ((orig_w * scale).round() as u32).max(1);
+    let h = ((orig_h * scale).round() as u32).max(1);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)
+        .ok_or_else(|| KernelError::Internal("failed to allocate SVG pixmap".into()))?;
+    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    let mut raw = pixmap.take();
+    for px in raw.chunks_exact_mut(4) {
+        let a = px[3] as u16;
+        if a > 0 && a < 255 {
+            px[0] = ((px[0] as u16 * 255) / a).min(255) as u8;
+            px[1] = ((px[1] as u16 * 255) / a).min(255) as u8;
+            px[2] = ((px[2] as u16 * 255) / a).min(255) as u8;
+        }
+    }
+    let rgba = RgbaImage::from_raw(w, h, raw)
+        .ok_or_else(|| KernelError::Internal("invalid SVG RGBA buffer".into()))?;
+    Ok(DynamicImage::ImageRgba8(rgba))
+}
+
+/// Content-and-stat keyed disk thumbnail & web-preview cache for instant local browsing.
+pub struct MediaCache {
+    thumb_dir: PathBuf,
+    preview_dir: PathBuf,
+}
+
+impl MediaCache {
+    pub fn open(cache_root: impl AsRef<Path>) -> KernelResult<Self> {
+        let root = cache_root.as_ref();
+        let thumb_dir = root.join("thumbs");
+        let preview_dir = root.join("previews");
+        fs::create_dir_all(&thumb_dir)?;
+        fs::create_dir_all(&preview_dir)?;
+        Ok(Self {
+            thumb_dir,
+            preview_dir,
+        })
+    }
+
+    fn cache_key(source_path: &Path) -> KernelResult<String> {
+        let meta = fs::metadata(source_path)?;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let mut h = Sha256::new();
+        h.update(source_path.to_string_lossy().as_bytes());
+        h.update(meta.len().to_le_bytes());
+        h.update(mtime.to_le_bytes());
+        Ok(hex::encode(&h.finalize()[..16]))
+    }
+
+    /// Returns cached PNG thumbnail (<= 320px), generating it lazily if absent.
+    pub fn get_or_create_thumb(&self, source_path: &Path) -> KernelResult<PathBuf> {
+        let key = Self::cache_key(source_path)?;
+        let out = self.thumb_dir.join(format!("{key}.png"));
+        if out.exists() {
+            return Ok(out);
+        }
+        let img = decode_visual_image(source_path, 320)?;
+        let (w, h) = img.dimensions();
+        let resized = if w.max(h) > 320 {
+            img.resize(320, 320, FilterType::Triangle)
+        } else {
+            img
+        };
+        let tmp = self.thumb_dir.join(format!("{key}.tmp.png"));
+        resized
+            .save_with_format(&tmp, ImageFormat::Png)
+            .map_err(|e| KernelError::Internal(format!("save thumb failed: {e}")))?;
+        let _ = fs::rename(&tmp, &out);
+        Ok(out)
+    }
+
+    /// Returns web-compatible PNG preview (<= 2048px) for formats Chromium cannot natively decode (PSD/TGA/TIFF/EXR/SVG).
+    pub fn get_or_create_preview(&self, source_path: &Path) -> KernelResult<PathBuf> {
+        let ext = extension_lower(&source_path.to_string_lossy());
+        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
+            return Ok(source_path.to_path_buf());
+        }
+        let key = Self::cache_key(source_path)?;
+        let out = self.preview_dir.join(format!("{key}.png"));
+        if out.exists() {
+            return Ok(out);
+        }
+        let img = decode_visual_image(source_path, 2048)?;
+        let (w, h) = img.dimensions();
+        let out_img = if w.max(h) > 2048 {
+            img.resize(2048, 2048, FilterType::Lanczos3)
+        } else {
+            img
+        };
+        let tmp = self.preview_dir.join(format!("{key}.tmp.png"));
+        out_img
+            .save_with_format(&tmp, ImageFormat::Png)
+            .map_err(|e| KernelError::Internal(format!("save preview failed: {e}")))?;
+        let _ = fs::rename(&tmp, &out);
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PixelDiffOutput {
+    pub width_a: u32,
+    pub height_a: u32,
+    pub width_b: u32,
+    pub height_b: u32,
+    pub dimension_changed: bool,
+    pub total_pixels: u64,
+    pub changed_pixels: u64,
+    pub changed_pct: f64,
+    pub max_channel_delta: u8,
+    pub diff_data_url: String,
+}
+
+/// Computes RGBA per-pixel difference between two visual assets with configurable channel tolerance.
+pub fn compute_pixel_diff(
+    path_a: &Path,
+    path_b: &Path,
+    tolerance: u8,
+) -> KernelResult<PixelDiffOutput> {
+    let img_a = decode_visual_image(path_a, 1600)?.to_rgba8();
+    let img_b = decode_visual_image(path_b, 1600)?.to_rgba8();
+    let (wa, ha) = img_a.dimensions();
+    let (wb, hb) = img_b.dimensions();
+    let w = wa.max(wb);
+    let h = ha.max(hb);
+    let dimension_changed = wa != wb || ha != hb;
+
+    let mut out = RgbaImage::new(w, h);
+    let mut changed_pixels: u64 = 0;
+    let mut max_delta: u8 = 0;
+
+    for y in 0..h {
+        for x in 0..w {
+            let pa = if x < wa && y < ha {
+                *img_a.get_pixel(x, y)
+            } else {
+                Rgba([0, 0, 0, 0])
+            };
+            let pb = if x < wb && y < hb {
+                *img_b.get_pixel(x, y)
+            } else {
+                Rgba([0, 0, 0, 0])
+            };
+
+            let dr = pa[0].abs_diff(pb[0]);
+            let dg = pa[1].abs_diff(pb[1]);
+            let db = pa[2].abs_diff(pb[2]);
+            let da = pa[3].abs_diff(pb[3]);
+            let d = dr.max(dg).max(db).max(da);
+            if d > max_delta {
+                max_delta = d;
+            }
+
+            if d > tolerance {
+                changed_pixels += 1;
+                // High-contrast studio magenta-red diff highlight scaled by delta intensity
+                let intensity = ((d as u16) * 180 / 255 + 75).min(255) as u8;
+                out.put_pixel(x, y, Rgba([255, 52, 118, intensity]));
+            } else {
+                // Dimmed neutral luminance base so unchanged areas stay subtly legible
+                let luma = ((pb[0] as u16 * 30 + pb[1] as u16 * 59 + pb[2] as u16 * 11) / 100) as u8;
+                let dim = (luma / 3).min(72);
+                let a = if pb[3] > 10 || pa[3] > 10 { 115 } else { 0 };
+                out.put_pixel(x, y, Rgba([dim, dim, dim, a]));
+            }
+        }
+    }
+
+    let total_pixels = (w as u64) * (h as u64);
+    let changed_pct = if total_pixels == 0 {
+        0.0
+    } else {
+        (changed_pixels as f64 / total_pixels as f64) * 100.0
+    };
+
+    let mut png_bytes = Vec::new();
+    DynamicImage::ImageRgba8(out)
+        .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+        .map_err(|e| KernelError::Internal(format!("encode diff png failed: {e}")))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+
+    Ok(PixelDiffOutput {
+        width_a: wa,
+        height_a: ha,
+        width_b: wb,
+        height_b: hb,
+        dimension_changed,
+        total_pixels,
+        changed_pixels,
+        changed_pct,
+        max_channel_delta: max_delta,
+        diff_data_url: format!("data:image/png;base64,{b64}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumb_cache_and_pixel_diff_work_end_to_end() {
+        let tmp = std::env::temp_dir().join("vexel_media_unit_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let p1 = tmp.join("a.png");
+        let p2 = tmp.join("b.png");
+        let a = RgbaImage::from_pixel(16, 16, Rgba([40, 80, 120, 255]));
+        let mut b = a.clone();
+        b.put_pixel(4, 4, Rgba([255, 0, 0, 255]));
+        b.put_pixel(5, 5, Rgba([255, 0, 0, 255]));
+        a.save(&p1).unwrap();
+        b.save(&p2).unwrap();
+
+        let cache = MediaCache::open(tmp.join("cache")).unwrap();
+        let thumb1 = cache.get_or_create_thumb(&p1).unwrap();
+        assert!(thumb1.exists());
+        let thumb2 = cache.get_or_create_thumb(&p1).unwrap();
+        assert_eq!(thumb1, thumb2);
+
+        let diff = compute_pixel_diff(&p1, &p2, 2).unwrap();
+        assert_eq!(diff.total_pixels, 256);
+        assert_eq!(diff.changed_pixels, 2);
+        assert!(!diff.dimension_changed);
+        assert!(diff.diff_data_url.starts_with("data:image/png;base64,"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

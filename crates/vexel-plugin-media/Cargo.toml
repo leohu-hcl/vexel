@@ -1,0 +1,18 @@
+[package]
+name = "vexel-plugin-media"
+description = "Vexel Tier 0 media plugin: asset classification, disk-cached thumbnails/previews (PNG/JPG/WebP/SVG/TGA/EXR/PSD), and RGBA pixel diff."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+image.workspace = true
+psd.workspace = true
+resvg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+vexel-kernel.workspace = true

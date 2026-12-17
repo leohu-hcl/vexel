@@ -1,0 +1,613 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Crosshair,
+  GitCompareArrows,
+  Grid3X3,
+  Layers,
+  Loader2,
+  Maximize2,
+  Palette,
+  RotateCcw,
+  Sparkles,
+} from "lucide-react";
+import {
+  Button,
+  FloatingHud,
+  HudButton,
+  HudDivider,
+  InspectorSection,
+  SegmentedControl,
+  StatusPill,
+} from "@vexel/ui-kit";
+import type {
+  AdhocDiffSummary,
+  AssetEntry,
+  ComparePair,
+  PixelDiffOutput,
+  PluginContext,
+} from "@vexel/sdk";
+
+type DiffMode = "side" | "wipe" | "onion" | "pixel";
+type CanvasBg = "checker" | "studio" | "dark" | "light";
+
+const BG_CLASSES: Record<CanvasBg, string> = {
+  checker: "vx-checkerboard",
+  studio: "bg-[#191a1d]",
+  dark: "bg-[#050506]",
+  light: "bg-[#d4d6dc]",
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
+  const [asset, setAsset] = useState<AssetEntry | null>(() => ctx.host.selection.getAsset());
+  const [compare, setCompare] = useState<ComparePair | null>(() => ctx.host.selection.getCompare());
+  const [adhocDiff, setAdhocDiff] = useState<AdhocDiffSummary | null>(null);
+  const [activeWsId, setActiveWsId] = useState<string | null>(() => ctx.host.workspaces.activeId());
+
+  const [mode, setMode] = useState<DiffMode>("wipe");
+  const [bg, setBg] = useState<CanvasBg>("checker");
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [pixelated, setPixelated] = useState(false);
+  const [wipePct, setWipePct] = useState(50);
+  const [onionOpacity, setOnionOpacity] = useState(0.5);
+  const [flashOld, setFlashOld] = useState(false);
+  const [crosshair, setCrosshair] = useState<{ x: number; y: number } | null>(null);
+  const [tolerance, setTolerance] = useState(4);
+  const [pixelDiff, setPixelDiff] = useState<PixelDiffOutput | null>(null);
+  const [pixelLoading, setPixelLoading] = useState(false);
+
+  const draggingPan = useRef<{ startX: number; startY: number; ox: number; oy: number } | null>(
+    null,
+  );
+  const wipeBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const subSel = ctx.host.selection.subscribe(() => {
+      setAsset(ctx.host.selection.getAsset());
+      setCompare(ctx.host.selection.getCompare());
+    });
+    const subWs = ctx.host.workspaces.subscribe(() => {
+      setActiveWsId(ctx.host.workspaces.activeId());
+    });
+    return () => {
+      subSel.dispose();
+      subWs.dispose();
+    };
+  }, [ctx]);
+
+  // If active workspace is an ad-hoc diff folder, load its paired change queue
+  useEffect(() => {
+    const ws = ctx.host.workspaces.list().find((w) => w.id === activeWsId);
+    if (!ws || ws.sourceKind !== "adhoc") {
+      setAdhocDiff(null);
+      return;
+    }
+    let alive = true;
+    ctx.host
+      .call<AdhocDiffSummary>("local", "loadAdhocDiff", { workspaceId: ws.id })
+      .then((res) => {
+        if (!alive) return;
+        setAdhocDiff(res);
+        if (!ctx.host.selection.getCompare() && res.items[0]) {
+          ctx.host.selection.setCompare({
+            left: res.items[0].oldAsset ?? null,
+            right: res.items[0].newAsset ?? null,
+            leftLabel: res.leftLabel,
+            rightLabel: res.rightLabel,
+            title: res.items[0].relPath,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activeWsId, ctx]);
+
+  // Keyboard shortcuts: 1-4 diff modes, 0 reset view, Space flash old in onion mode
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "1") setMode("side");
+      else if (e.key === "2") setMode("wipe");
+      else if (e.key === "3") setMode("onion");
+      else if (e.key === "4") setMode("pixel");
+      else if (e.key === "0") {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      } else if (e.code === "Space" && mode === "onion") {
+        e.preventDefault();
+        setFlashOld(true);
+      }
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") setFlashOld(false);
+    };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+    };
+  }, [mode]);
+
+  // Compute Rust RGBA pixel diff when in mode 4
+  useEffect(() => {
+    if (mode !== "pixel" || !compare?.left || !compare?.right) {
+      setPixelDiff(null);
+      return;
+    }
+    let alive = true;
+    setPixelLoading(true);
+    ctx.host
+      .call<PixelDiffOutput>("media", "pixelDiff", {
+        workspaceIdA: compare.left.assetRef.workspaceId,
+        relPathA: compare.left.assetRef.relPath,
+        workspaceIdB: compare.right.assetRef.workspaceId,
+        relPathB: compare.right.assetRef.relPath,
+        tolerance,
+      })
+      .then((res) => {
+        if (alive) setPixelDiff(res);
+      })
+      .catch((err) => {
+        if (alive) ctx.host.toast("error", `像素差计算失败: ${String(err)}`);
+      })
+      .finally(() => {
+        if (alive) setPixelLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [mode, compare, tolerance, ctx]);
+
+  const onWheelZoom = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+    setZoom((z) => Math.max(0.15, Math.min(16, Number((z * factor).toFixed(3)))));
+  };
+
+  const startPan = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    draggingPan.current = { startX: e.clientX, startY: e.clientY, ox: pan.x, oy: pan.y };
+  };
+
+  const movePan = (e: React.PointerEvent) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setCrosshair({
+      x: Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * 100),
+      y: Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * 100),
+    });
+    if (!draggingPan.current) return;
+    setPan({
+      x: draggingPan.current.ox + (e.clientX - draggingPan.current.startX),
+      y: draggingPan.current.oy + (e.clientY - draggingPan.current.startY),
+    });
+  };
+
+  const endPan = () => {
+    draggingPan.current = null;
+  };
+
+  const leftUrl = compare?.left ? ctx.host.assetUrl("preview", compare.left.assetRef) : null;
+  const rightUrl = compare?.right ? ctx.host.assetUrl("preview", compare.right.assetRef) : null;
+  const singleUrl = asset ? ctx.host.assetUrl("preview", asset.assetRef) : null;
+
+  const imgStyle: React.CSSProperties = {
+    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+    imageRendering: pixelated || zoom >= 3 ? "pixelated" : "auto",
+  };
+
+  const cycleBg = () => {
+    const order: CanvasBg[] = ["checker", "studio", "dark", "light"];
+    setBg(order[(order.indexOf(bg) + 1) % order.length]);
+  };
+
+  const isDiffMode = Boolean(compare?.left || compare?.right);
+
+  return (
+    <div className="flex-1 h-full flex min-h-0 overflow-hidden">
+      {/* Ad-hoc Multi-File Folder Diff Queue */}
+      {adhocDiff && adhocDiff.items.length > 1 && (
+        <aside className="w-[224px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col">
+          <div className="h-9 px-3 border-b border-vx-line flex items-center justify-between">
+            <span className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-vx-ink-soft">
+              差异清单 ({adhocDiff.items.length})
+            </span>
+          </div>
+          <div className="flex-1 overflow-y-auto p-1.5 flex flex-col gap-0.5">
+            {adhocDiff.items.map((item) => {
+              const active = compare?.title === item.relPath;
+              return (
+                <button
+                  key={item.relPath}
+                  type="button"
+                  onClick={() =>
+                    ctx.host.selection.setCompare({
+                      left: item.oldAsset ?? null,
+                      right: item.newAsset ?? null,
+                      leftLabel: adhocDiff.leftLabel,
+                      rightLabel: adhocDiff.rightLabel,
+                      title: item.relPath,
+                    })
+                  }
+                  className={`h-7 px-2 rounded-[5px] flex items-center justify-between gap-2 text-left text-[11.5px] cursor-pointer ${
+                    active
+                      ? "bg-vx-studio/18 text-vx-ink font-medium"
+                      : "text-vx-ink-soft hover:bg-white/[0.04]"
+                  }`}
+                >
+                  <span className="truncate">{item.relPath}</span>
+                  <span
+                    className={`vx-mono text-[9.5px] uppercase shrink-0 ${
+                      item.change === "added"
+                        ? "text-[#6ee7b7]"
+                        : item.change === "deleted"
+                          ? "text-[#fca5a5]"
+                          : "text-[#fcd34d]"
+                    }`}
+                  >
+                    {item.change.slice(0, 3)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </aside>
+      )}
+
+      {/* Main Studio Inspection / Diff Viewport */}
+      <div className={`flex-1 min-w-0 relative flex flex-col overflow-hidden ${BG_CLASSES[bg]}`}>
+        {/* Top Floating Mode Switcher when comparing */}
+        {isDiffMode && (
+          <div className="absolute top-3.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
+            <SegmentedControl
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "side", label: "并排", shortcut: "1" },
+                { value: "wipe", label: "卷帘", shortcut: "2" },
+                { value: "onion", label: "洋葱皮", shortcut: "3" },
+                { value: "pixel", label: "像素差", shortcut: "4" },
+              ]}
+            />
+            {pixelDiff?.dimensionChanged && (
+              <StatusPill tone="lint">
+                <AlertTriangle className="w-3 h-3 text-vx-danger" />
+                尺寸变动 {pixelDiff.widthA}×{pixelDiff.heightA} → {pixelDiff.widthB}×
+                {pixelDiff.heightB}
+              </StatusPill>
+            )}
+          </div>
+        )}
+
+        {/* Viewport Content */}
+        {!isDiffMode && !singleUrl ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground/92 p-8 text-center">
+            <GitCompareArrows className="w-8 h-8 text-vx-studio" />
+            <div className="text-[14px] font-semibold text-vx-ink">视觉检视与 4 模式 Diff 舞台</div>
+            <p className="text-[12px] text-vx-ink-soft max-w-md leading-relaxed">
+              在「本地工作区」双击任意图片进入专注检视，或勾选 2 张图片点击「对比选中 2 项」立即进入并排 / 卷帘 / 洋葱皮 / RGBA 像素差对比。
+            </p>
+            <Button variant="primary" size="sm" onClick={() => ctx.host.focusView("launchpad")}>
+              前往本地工作区选择资产
+            </Button>
+          </div>
+        ) : !isDiffMode && singleUrl ? (
+          <div
+            onWheel={onWheelZoom}
+            onPointerDown={startPan}
+            onPointerMove={movePan}
+            onPointerUp={endPan}
+            onPointerLeave={endPan}
+            className="flex-1 relative flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing"
+          >
+            <img
+              src={singleUrl}
+              alt={asset?.assetRef.relPath ?? "asset"}
+              draggable={false}
+              style={imgStyle}
+              className="max-w-[82%] max-h-[80%] object-contain select-none shadow-[0_20px_50px_rgba(0,0,0,0.45)]"
+            />
+          </div>
+        ) : mode === "side" ? (
+          /* Mode 1: Side-by-Side with synchronized pan/zoom + synchronized crosshair */
+          <div
+            onWheel={onWheelZoom}
+            onPointerDown={startPan}
+            onPointerMove={movePan}
+            onPointerUp={endPan}
+            onPointerLeave={() => {
+              endPan();
+              setCrosshair(null);
+            }}
+            className="flex-1 grid grid-cols-2 divide-x divide-vx-line-strong overflow-hidden cursor-grab active:cursor-grabbing"
+          >
+            {[
+              { url: leftUrl, label: compare?.leftLabel ?? "OLD / Left" },
+              { url: rightUrl, label: compare?.rightLabel ?? "NEW / Right" },
+            ].map((side, idx) => (
+              <div key={idx} className="relative flex items-center justify-center overflow-hidden">
+                <span className="absolute top-14 left-3 z-10 vx-mono text-[10.5px] px-2 py-0.5 rounded-[4px] border border-vx-line bg-vx-ground/85 text-vx-ink-soft">
+                  {side.label}
+                </span>
+                {side.url ? (
+                  <img
+                    src={side.url}
+                    alt={side.label}
+                    draggable={false}
+                    style={imgStyle}
+                    className="max-w-[88%] max-h-[78%] object-contain select-none"
+                  />
+                ) : (
+                  <span className="text-[12px] text-vx-ink-muted">（此侧无文件）</span>
+                )}
+                {crosshair && (
+                  <>
+                    <div
+                      style={{ left: `${crosshair.x}%` }}
+                      className="pointer-events-none absolute top-0 bottom-0 w-px bg-vx-studio/55"
+                    />
+                    <div
+                      style={{ top: `${crosshair.y}%` }}
+                      className="pointer-events-none absolute left-0 right-0 h-px bg-vx-studio/55"
+                    />
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : mode === "wipe" ? (
+          /* Mode 2: Interactive Wipe Split */
+          <div
+            ref={wipeBoxRef}
+            onWheel={onWheelZoom}
+            className="flex-1 relative flex items-center justify-center overflow-hidden"
+          >
+            {leftUrl && (
+              <img
+                src={leftUrl}
+                alt="old"
+                draggable={false}
+                style={{ ...imgStyle, clipPath: `inset(0 ${100 - wipePct}% 0 0)` }}
+                className="absolute max-w-[82%] max-h-[76%] object-contain select-none pointer-events-none"
+              />
+            )}
+            {rightUrl && (
+              <img
+                src={rightUrl}
+                alt="new"
+                draggable={false}
+                style={{ ...imgStyle, clipPath: `inset(0 0 0 ${wipePct}%)` }}
+                className="absolute max-w-[82%] max-h-[76%] object-contain select-none pointer-events-none"
+              />
+            )}
+            <div
+              style={{ left: `${wipePct}%` }}
+              className="absolute top-0 bottom-0 w-[1.5px] bg-vx-studio pointer-events-none z-10"
+            />
+            <div
+              style={{ left: `${wipePct}%` }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                const update = (cx: number) => {
+                  const box = wipeBoxRef.current?.getBoundingClientRect();
+                  if (!box) return;
+                  setWipePct(Math.max(4, Math.min(96, ((cx - box.left) / box.width) * 100)));
+                };
+                update(e.clientX);
+                const onM = (ev: PointerEvent) => update(ev.clientX);
+                const onU = () => {
+                  window.removeEventListener("pointermove", onM);
+                  window.removeEventListener("pointerup", onU);
+                };
+                window.addEventListener("pointermove", onM);
+                window.addEventListener("pointerup", onU);
+              }}
+              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-7 h-7 rounded-full bg-vx-studio text-white flex items-center justify-center text-[11px] font-bold shadow-[0_4px_14px_rgba(13,153,255,0.5)] cursor-ew-resize"
+            >
+              ⇄
+            </div>
+            <span className="absolute top-14 left-4 vx-mono text-[10.5px] px-2 py-0.5 rounded-[4px] border border-vx-line bg-vx-ground/85 text-vx-ink-soft">
+              OLD · {compare?.leftLabel ?? "Left"}
+            </span>
+            <span className="absolute top-14 right-4 vx-mono text-[10.5px] px-2 py-0.5 rounded-[4px] border border-vx-studio/40 bg-vx-studio/20 text-[#8fd3ff]">
+              NEW · {compare?.rightLabel ?? "Right"}
+            </span>
+          </div>
+        ) : mode === "onion" ? (
+          /* Mode 3: Onion Skin Overlay + Space Flash */
+          <div
+            onWheel={onWheelZoom}
+            onPointerDown={startPan}
+            onPointerMove={movePan}
+            onPointerUp={endPan}
+            className="flex-1 relative flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing"
+          >
+            {leftUrl && (
+              <img
+                src={leftUrl}
+                alt="old"
+                draggable={false}
+                style={imgStyle}
+                className="absolute max-w-[82%] max-h-[76%] object-contain select-none"
+              />
+            )}
+            {rightUrl && (
+              <img
+                src={rightUrl}
+                alt="new"
+                draggable={false}
+                style={{ ...imgStyle, opacity: flashOld ? 0 : onionOpacity }}
+                className="absolute max-w-[82%] max-h-[76%] object-contain select-none transition-opacity duration-75"
+              />
+            )}
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-[8px] border border-vx-line bg-vx-hud flex items-center gap-3 text-[11px]">
+              <span className="text-vx-ink-soft">新版透明度</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(onionOpacity * 100)}
+                onChange={(e) => setOnionOpacity(Number(e.target.value) / 100)}
+                className="w-28 accent-vx-studio"
+              />
+              <span className="vx-mono text-vx-ink w-9 text-right">
+                {flashOld ? "OLD" : `${Math.round(onionOpacity * 100)}%`}
+              </span>
+              <span className="text-vx-ink-muted">长按 Space 闪看旧图</span>
+            </div>
+          </div>
+        ) : (
+          /* Mode 4: Rust RGBA Pixel-by-Pixel Diff Highlight */
+          <div
+            onWheel={onWheelZoom}
+            onPointerDown={startPan}
+            onPointerMove={movePan}
+            onPointerUp={endPan}
+            className="flex-1 relative flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing"
+          >
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-[8px] border border-vx-line bg-vx-hud flex items-center gap-3 text-[11px]">
+              <span className="text-vx-ink-soft">色差容差</span>
+              <input
+                type="range"
+                min={0}
+                max={48}
+                value={tolerance}
+                onChange={(e) => setTolerance(Number(e.target.value))}
+                className="w-24 accent-vx-guide"
+              />
+              <span className="vx-mono text-vx-ink w-6">{tolerance}</span>
+              {pixelDiff && (
+                <span className="vx-mono text-[#ff8ab5]">
+                  变动 {pixelDiff.changedPct.toFixed(2)}% ({pixelDiff.changedPixels.toLocaleString()} px) · Max Δ {pixelDiff.maxChannelDelta}
+                </span>
+              )}
+            </div>
+
+            {pixelLoading ? (
+              <div className="flex items-center gap-2 text-[12px] text-vx-ink-soft">
+                <Loader2 className="w-4 h-4 animate-spin text-vx-studio" />
+                <span>Rust 正在计算逐像素 RGBA 差异...</span>
+              </div>
+            ) : pixelDiff ? (
+              <img
+                src={pixelDiff.diffDataUrl}
+                alt="pixel diff"
+                draggable={false}
+                style={imgStyle}
+                className="max-w-[82%] max-h-[76%] object-contain select-none"
+              />
+            ) : (
+              <span className="text-[12px] text-vx-ink-muted">需要左右两侧均为可解码图像才能计算像素差</span>
+            )}
+          </div>
+        )}
+
+        {/* Bottom Figma Floating Studio HUD */}
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20">
+          <FloatingHud>
+            <HudButton active={pixelated} onClick={() => setPixelated((v) => !v)}>
+              <Grid3X3 className="w-3.5 h-3.5" />
+              <span>像素锐利</span>
+            </HudButton>
+            <HudButton onClick={cycleBg}>
+              <Palette className="w-3.5 h-3.5" />
+              <span>底色:{bg}</span>
+            </HudButton>
+            <HudDivider />
+            <HudButton onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>1:1</span>
+            </HudButton>
+            <span className="vx-mono text-[11px] text-vx-ink-soft px-1.5">
+              {Math.round(zoom * 100)}%
+            </span>
+            <HudButton onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>
+              <RotateCcw className="w-3.5 h-3.5" />
+            </HudButton>
+            {isDiffMode && (
+              <>
+                <HudDivider />
+                <HudButton onClick={() => ctx.host.selection.setCompare(null)}>
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>退出对比</span>
+                </HudButton>
+              </>
+            )}
+          </FloatingHud>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
+  const [asset, setAsset] = useState<AssetEntry | null>(() => ctx.host.selection.getAsset());
+  const [compare, setCompare] = useState<ComparePair | null>(() => ctx.host.selection.getCompare());
+
+  useEffect(() => {
+    const sub = ctx.host.selection.subscribe(() => {
+      setAsset(ctx.host.selection.getAsset());
+      setCompare(ctx.host.selection.getCompare());
+    });
+    return () => sub.dispose();
+  }, [ctx]);
+
+  const target = compare?.right ?? compare?.left ?? asset;
+
+  return (
+    <InspectorSection
+      title="Asset Telemetry"
+      right={target ? <span className="vx-mono">{target.kind.toUpperCase()}</span> : null}
+    >
+      {!target ? (
+        <div className="text-[11.5px] text-vx-ink-muted flex items-center gap-1.5">
+          <Crosshair className="w-3.5 h-3.5" />
+          <span>选中任意资产查看实时参数</span>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5 text-[11.5px]">
+          <div className="vx-mono text-[11px] text-vx-ink break-all">
+            {target.assetRef.relPath}
+          </div>
+          <div className="flex justify-between text-vx-ink-soft">
+            <span>分辨率</span>
+            <span className="vx-mono text-vx-ink">
+              {target.width && target.height ? `${target.width} × ${target.height} px` : "—"}
+            </span>
+          </div>
+          <div className="flex justify-between text-vx-ink-soft">
+            <span>体积</span>
+            <span className="vx-mono text-vx-ink">{formatBytes(target.sizeBytes)}</span>
+          </div>
+          <div className="flex justify-between text-vx-ink-soft">
+            <span>MIME</span>
+            <span className="vx-mono text-vx-ink-muted truncate max-w-[140px]">
+              {target.mimeType}
+            </span>
+          </div>
+          <div className="pt-1 flex gap-1.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="flex-1"
+              icon={<Sparkles className="w-3 h-3 text-vx-studio" />}
+              onClick={() => ctx.host.selection.openInspect(target)}
+            >
+              舞台检视
+            </Button>
+          </div>
+        </div>
+      )}
+    </InspectorSection>
+  );
+}

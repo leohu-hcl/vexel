@@ -1,0 +1,15 @@
+[package]
+name = "vexel-plugin-local"
+description = "Vexel Tier 0 local workspace plugin: zero-config high-speed local folder scanning and ad-hoc 2-file / 2-folder diff pairing."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vexel-kernel.workspace = true
+vexel-plugin-media.workspace = true
+walkdir.workspace = true

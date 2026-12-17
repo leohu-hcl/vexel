@@ -1,3 +1,4 @@
 @import "tailwindcss";
 @source "../../../packages/ui-kit/src";
+@source "../../../plugins/*/src";
 @import "@vexel/ui-kit/tokens.css";

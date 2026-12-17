@@ -6,6 +6,8 @@ members = [
     "src-tauri",
     "crates/vexel-kernel",
     "crates/vexel-primitives",
+    "crates/vexel-plugin-media",
+    "crates/vexel-plugin-local",
     "crates/vexel-desktop",
 ]
 
@@ -41,3 +43,5 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 artvault-core = { path = "crates/artvault-core" }
 vexel-kernel = { path = "crates/vexel-kernel" }
 vexel-primitives = { path = "crates/vexel-primitives" }
+vexel-plugin-media = { path = "crates/vexel-plugin-media" }
+vexel-plugin-local = { path = "crates/vexel-plugin-local" }

@@ -1,24 +1,30 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{json, Value};
 use tauri::http::{Response, StatusCode};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State};
+use uuid::Uuid;
 
 use vexel_kernel::{
     Capability, CapabilityGatekeeper, ContributionPoints, InstalledPluginRecord, PluginManifest,
     PluginRegistry, PluginTier, WorkspaceConfig, WorkspaceStore, CURRENT_PLUGIN_API_VERSION,
 };
+use vexel_plugin_local::{build_adhoc_diff, scan_local_folder};
+use vexel_plugin_media::{compute_pixel_diff, MediaCache};
 use vexel_primitives::{PluginKvStore, PrimitiveDispatcher};
 
 pub struct HostState {
     pub data_dir: PathBuf,
+    pub gatekeeper: Arc<CapabilityGatekeeper>,
     pub registry: Arc<PluginRegistry>,
     pub workspaces: Arc<WorkspaceStore>,
     pub dispatcher: Arc<PrimitiveDispatcher>,
+    pub media_cache: Arc<MediaCache>,
 }
 
 impl HostState {
@@ -33,10 +39,13 @@ impl HostState {
             PluginKvStore::open(data_dir.join("plugin-kv.db")).map_err(|e| e.to_string())?,
         );
         let dispatcher = Arc::new(PrimitiveDispatcher::new(
-            gatekeeper,
+            gatekeeper.clone(),
             workspaces.clone(),
             kv,
         ));
+        let media_cache = Arc::new(
+            MediaCache::open(data_dir.join("media-cache")).map_err(|e| e.to_string())?,
+        );
 
         for manifest in builtin_plugin_manifests() {
             let _ = registry.register_builtin(manifest);
@@ -44,9 +53,11 @@ impl HostState {
 
         Ok(Self {
             data_dir,
+            gatekeeper,
             registry,
             workspaces,
             dispatcher,
+            media_cache,
         })
     }
 }
@@ -71,7 +82,7 @@ fn builtin_plugin_manifests() -> Vec<PluginManifest> {
             api_version: CURRENT_PLUGIN_API_VERSION.into(),
             tier: PluginTier::BuiltIn,
             author: "Vexel Core".into(),
-            description: "免建库直连本地美术目录与临时拖入对比会话。".into(),
+            description: "免建库直连本地美术目录、层级目录树与临时双图/双目录对比会话。".into(),
             frontend: None,
             backend: None,
             activation_events: vec!["onStartup".into()],
@@ -90,7 +101,7 @@ fn builtin_plugin_manifests() -> Vec<PluginManifest> {
             api_version: CURRENT_PLUGIN_API_VERSION.into(),
             tier: PluginTier::BuiltIn,
             author: "Vexel Core".into(),
-            description: "虚拟化资产网格、交互看图台与并排/卷帘/洋葱皮/像素差对比。".into(),
+            description: "60fps 虚拟化资产网格、单图检视台与并排/卷帘/洋葱皮/像素差专业对比。".into(),
             frontend: None,
             backend: None,
             activation_events: vec!["onStartup".into()],
@@ -99,6 +110,7 @@ fn builtin_plugin_manifests() -> Vec<PluginManifest> {
                 Capability::ImagePrimitives,
                 Capability::ClipboardWrite,
                 Capability::StoragePluginKv,
+                Capability::UiToast,
             ],
             contributes: ContributionPoints::default(),
         },
@@ -140,7 +152,7 @@ fn percent_decode_utf8(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn guess_mime_for_path(path: &std::path::Path) -> &'static str {
+fn guess_mime_for_path(path: &Path) -> &'static str {
     match path
         .extension()
         .and_then(|s| s.to_str())
@@ -155,6 +167,7 @@ fn guess_mime_for_path(path: &std::path::Path) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
         Some("svg") => "image/svg+xml",
         Some("otf") => "font/otf",
         Some("ttf") => "font/ttf",
@@ -186,7 +199,6 @@ fn handle_vexel_protocol(app: &AppHandle, req: tauri::http::Request<Vec<u8>>) ->
     let kind = parts[0];
 
     match kind {
-        // vexel://plugin/{plugin_id}/{rel_asset_path...}
         "plugin" => {
             let plugin_id = percent_decode_utf8(parts[1]);
             let rel = parts[2..]
@@ -209,27 +221,39 @@ fn handle_vexel_protocol(app: &AppHandle, req: tauri::http::Request<Vec<u8>>) ->
                 Err(_) => error_response(StatusCode::NOT_FOUND, "plugin asset not found"),
             }
         }
-        // vexel://asset/raw/{workspace_id}/{rel_path...}
         "asset" => {
             if parts.len() < 4 {
                 return error_response(StatusCode::BAD_REQUEST, "invalid vexel://asset path");
             }
-            let _channel = parts[1]; // raw | thumb | preview
+            let channel = parts[1]; // raw | thumb | preview
             let workspace_id = percent_decode_utf8(parts[2]);
             let rel = parts[3..]
                 .iter()
                 .map(|s| percent_decode_utf8(s))
                 .collect::<Vec<_>>()
                 .join("/");
-            let resolved = match state.workspaces.resolve_scoped_path(&workspace_id, &rel) {
+            let source_path = match state.workspaces.resolve_scoped_path(&workspace_id, &rel) {
                 Ok(p) => p,
                 Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
             };
-            match fs::read(&resolved) {
+
+            let serve_path = match channel {
+                "thumb" => match state.media_cache.get_or_create_thumb(&source_path) {
+                    Ok(p) => p,
+                    Err(e) => return error_response(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()),
+                },
+                "preview" => match state.media_cache.get_or_create_preview(&source_path) {
+                    Ok(p) => p,
+                    Err(e) => return error_response(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()),
+                },
+                _ => source_path,
+            };
+
+            match fs::read(&serve_path) {
                 Ok(bytes) => Response::builder()
                     .status(StatusCode::OK)
-                    .header("Content-Type", guess_mime_for_path(&resolved))
-                    .header("Cache-Control", "no-store")
+                    .header("Content-Type", guess_mime_for_path(&serve_path))
+                    .header("Cache-Control", "private, max-age=60")
                     .header("Access-Control-Allow-Origin", "*")
                     .body(bytes)
                     .unwrap(),
@@ -238,6 +262,38 @@ fn handle_vexel_protocol(app: &AppHandle, req: tauri::http::Request<Vec<u8>>) ->
         }
         _ => error_response(StatusCode::NOT_FOUND, "unknown vexel:// route"),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenLocalFolderReq {
+    root_path: String,
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceIdReq {
+    workspace_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateAdhocDiffReq {
+    left_path: String,
+    right_path: String,
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PixelDiffReq {
+    workspace_id_a: String,
+    rel_path_a: String,
+    workspace_id_b: String,
+    rel_path_b: String,
+    #[serde(default)]
+    tolerance: u8,
 }
 
 #[tauri::command]
@@ -303,7 +359,7 @@ fn host_remove_workspace(state: State<'_, HostState>, workspace_id: String) -> R
         .map_err(|e| e.to_string())
 }
 
-/// Unified, capability-enforced dispatch gateway for all L3 plugins.
+/// Unified, capability-enforced dispatch gateway for all L3 plugins (primitives + Tier 0 local/media).
 #[tauri::command]
 fn plugin_dispatch(
     state: State<'_, HostState>,
@@ -312,10 +368,151 @@ fn plugin_dispatch(
     action: String,
     payload: Option<Value>,
 ) -> Result<Value, String> {
-    state
-        .dispatcher
-        .dispatch(&plugin_id, &namespace, &action, payload.unwrap_or(Value::Null))
-        .map_err(|e| e.to_string())
+    let payload = payload.unwrap_or(Value::Null);
+
+    match (namespace.as_str(), action.as_str()) {
+        ("local", "openFolder") => {
+            state
+                .gatekeeper
+                .require(&plugin_id, Capability::FsWorkspaceRead)
+                .map_err(|e| e.to_string())?;
+            let req: OpenLocalFolderReq =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let canon = fs::canonicalize(&req.root_path).map_err(|e| e.to_string())?;
+            let canon_str = canon.to_string_lossy().to_string();
+
+            // Reuse existing local workspace if pointing to the exact same folder
+            let existing = state
+                .workspaces
+                .list()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|w| {
+                    w.source_kind == "local"
+                        && w.settings.get("rootPath").and_then(|v| v.as_str()) == Some(&canon_str)
+                });
+
+            let ws = if let Some(w) = existing {
+                w
+            } else {
+                let folder_name = req.name.unwrap_or_else(|| {
+                    canon
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| canon_str.clone())
+                });
+                let id = format!("local_{}", &Uuid::new_v4().simple().to_string()[..8]);
+                state
+                    .workspaces
+                    .upsert(WorkspaceConfig {
+                        id,
+                        name: folder_name,
+                        source_kind: "local".into(),
+                        version_provider: None,
+                        settings: json!({ "rootPath": canon_str }),
+                    })
+                    .map_err(|e| e.to_string())?
+            };
+
+            let scan = scan_local_folder(&ws.id, &canon).map_err(|e| e.to_string())?;
+            Ok(json!({ "workspace": ws, "scan": scan }))
+        }
+        ("local", "scan") => {
+            state
+                .gatekeeper
+                .require(&plugin_id, Capability::FsWorkspaceRead)
+                .map_err(|e| e.to_string())?;
+            let req: WorkspaceIdReq =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let ws = state
+                .workspaces
+                .get(&req.workspace_id)
+                .map_err(|e| e.to_string())?;
+            let root = ws
+                .settings
+                .get("rootPath")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "workspace missing rootPath".to_string())?;
+            let scan = scan_local_folder(&ws.id, root).map_err(|e| e.to_string())?;
+            serde_json::to_value(scan).map_err(|e| e.to_string())
+        }
+        ("local", "createAdhocDiff") => {
+            state
+                .gatekeeper
+                .require(&plugin_id, Capability::FsWorkspaceRead)
+                .map_err(|e| e.to_string())?;
+            let req: CreateAdhocDiffReq =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let left_canon = fs::canonicalize(&req.left_path).map_err(|e| e.to_string())?;
+            let right_canon = fs::canonicalize(&req.right_path).map_err(|e| e.to_string())?;
+            let id = format!("adhoc_{}", &Uuid::new_v4().simple().to_string()[..8]);
+            let diff = build_adhoc_diff(&id, &left_canon, &right_canon).map_err(|e| e.to_string())?;
+            let title = req
+                .name
+                .unwrap_or_else(|| format!("对比：{} ⇄ {}", diff.left_label, diff.right_label));
+            let ws = state
+                .workspaces
+                .upsert(WorkspaceConfig {
+                    id: id.clone(),
+                    name: title,
+                    source_kind: "adhoc".into(),
+                    version_provider: None,
+                    settings: json!({
+                        "mode": diff.mode,
+                        "leftPath": left_canon.to_string_lossy(),
+                        "rightPath": right_canon.to_string_lossy(),
+                    }),
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "workspace": ws, "diff": diff }))
+        }
+        ("local", "loadAdhocDiff") => {
+            state
+                .gatekeeper
+                .require(&plugin_id, Capability::FsWorkspaceRead)
+                .map_err(|e| e.to_string())?;
+            let req: WorkspaceIdReq =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let ws = state
+                .workspaces
+                .get(&req.workspace_id)
+                .map_err(|e| e.to_string())?;
+            let left = ws
+                .settings
+                .get("leftPath")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "adhoc workspace missing leftPath".to_string())?;
+            let right = ws
+                .settings
+                .get("rightPath")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "adhoc workspace missing rightPath".to_string())?;
+            let diff = build_adhoc_diff(&ws.id, left, right).map_err(|e| e.to_string())?;
+            serde_json::to_value(diff).map_err(|e| e.to_string())
+        }
+        ("media", "pixelDiff") => {
+            state
+                .gatekeeper
+                .require(&plugin_id, Capability::ImagePrimitives)
+                .map_err(|e| e.to_string())?;
+            let req: PixelDiffReq = serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let path_a = state
+                .workspaces
+                .resolve_scoped_path(&req.workspace_id_a, &req.rel_path_a)
+                .map_err(|e| e.to_string())?;
+            let path_b = state
+                .workspaces
+                .resolve_scoped_path(&req.workspace_id_b, &req.rel_path_b)
+                .map_err(|e| e.to_string())?;
+            let diff = compute_pixel_diff(&path_a, &path_b, req.tolerance)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(diff).map_err(|e| e.to_string())
+        }
+        _ => state
+            .dispatcher
+            .dispatch(&plugin_id, &namespace, &action, payload)
+            .map_err(|e| e.to_string()),
+    }
 }
 
 pub fn run() {
