@@ -135,9 +135,9 @@ export default function App() {
       }}
     >
       {/* Top Figma×Linear Workspace Tab Bar */}
-      <header className="h-[38px] shrink-0 bg-vx-rail border-b border-vx-line-strong flex items-stretch justify-between pr-3">
-        <div className="flex items-stretch">
-          <div className="w-[44px] border-r border-vx-line-strong flex items-center justify-center vx-mono font-bold text-[12px] tracking-[0.04em] text-vx-studio">
+      <header className="h-[38px] shrink-0 bg-vx-rail border-b border-vx-line-strong flex items-stretch justify-between pr-3 overflow-hidden">
+        <div className="flex items-stretch flex-1 min-w-0 overflow-x-auto">
+          <div className="w-[44px] shrink-0 border-r border-vx-line-strong flex items-center justify-center vx-mono font-bold text-[12px] tracking-[0.04em] text-vx-studio">
             VX
           </div>
           {activityRail.map((entry) => {
@@ -147,7 +147,7 @@ export default function App() {
                 key={`${entry.pluginId}:${entry.item.id}`}
                 type="button"
                 onClick={() => setActiveViewId(entry.item.id)}
-                className={`px-3.5 text-[11.5px] border-r border-vx-line flex items-center gap-2 cursor-pointer transition-colors ${
+                className={`px-3 shrink-0 whitespace-nowrap text-[11.5px] border-r border-vx-line flex items-center gap-1.5 cursor-pointer transition-colors ${
                   active
                     ? "bg-vx-ground text-vx-ink shadow-[inset_0_2px_0_var(--vx-studio)] font-medium"
                     : "text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.03]"
@@ -162,14 +162,14 @@ export default function App() {
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0 pl-2">
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="h-6 px-2.5 rounded-[6px] border border-vx-line bg-vx-surface text-[11px] text-vx-ink-muted hover:text-vx-ink-soft inline-flex items-center gap-2.5 cursor-pointer"
+            className="h-6 px-2.5 rounded-[6px] border border-vx-line bg-vx-surface text-[11px] text-vx-ink-muted hover:text-vx-ink-soft inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
           >
             <Search className="w-3 h-3" />
-            <span>搜索命令、资产或插件...</span>
+            <span>搜索…</span>
             <Kbd>Ctrl K</Kbd>
           </button>
           <Button

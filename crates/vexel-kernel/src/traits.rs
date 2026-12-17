@@ -6,6 +6,7 @@ use crate::asset::{AssetEntry, AssetRef, SourceHealth, WorkspaceConfig};
 use crate::error::KernelResult;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RevisionMeta {
     pub id: String,
     pub seq_no: Option<i64>,
@@ -25,6 +26,7 @@ pub enum ChangeKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiffEntry {
     pub rel_path: String,
     pub prev_rel_path: Option<String>,
@@ -34,6 +36,7 @@ pub struct DiffEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiffBundle {
     pub workspace_id: String,
     pub from_rev: String,
@@ -52,6 +55,7 @@ pub enum ReviewStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssetReviewKey {
     pub workspace_id: String,
     pub rel_path: String,
@@ -59,6 +63,7 @@ pub struct AssetReviewKey {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReviewRecord {
     pub key: AssetReviewKey,
     pub status: ReviewStatus,
