@@ -266,7 +266,7 @@ export default function App() {
       },
       {
         id: "host.openStorageSettings",
-        title: "本地存储仓设置（更改快照目录 / 迁移 / CAS 校验与 GC）",
+        title: "存储与缓存设置（更改本地数据目录 / 迁移 / 清理缓存）",
         category: "Host",
         run: () => setStorageModalOpen(true),
       },
@@ -307,7 +307,7 @@ export default function App() {
           },
           { type: "separator" },
           {
-            label: "本地存储仓与 CAS 治理",
+            label: "存储与缓存设置",
             onClick: () => setStorageModalOpen(true),
           },
           {
@@ -391,7 +391,7 @@ export default function App() {
               </IconRailButton>
             ))}
             <IconRailButton
-              title="本地快照存储仓与 CAS 空间治理"
+              title="存储与缓存设置"
               label="存储"
               onClick={() => setStorageModalOpen(true)}
             >
@@ -454,6 +454,11 @@ export default function App() {
       <StorageSettingsModal
         open={storageModalOpen}
         onClose={() => setStorageModalOpen(false)}
+        onDisablePlugin={handleDisablePlugin}
+        onOpenPluginManager={() => {
+          setStorageModalOpen(false);
+          setManagerOpen(true);
+        }}
       />
       <ContextMenuHost />
       <ToastHost />

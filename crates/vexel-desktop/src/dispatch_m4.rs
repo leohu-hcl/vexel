@@ -96,6 +96,13 @@ struct HydrateReq {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SnapshotVerifyCasReq {
+    #[serde(default)]
+    full_hash: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct NasCheckHealthReq {
     path: String,
 }
@@ -366,6 +373,29 @@ pub fn try_dispatch_m4(
                 .storage_stats(&req.workspace_id)
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(stats).map_err(|e| e.to_string())
+        })()),
+
+        ("snapshot", "verifyCas") => Some((|| {
+            gatekeeper
+                .require(plugin_id, Capability::AssetsRead)
+                .map_err(|e| e.to_string())?;
+            let req: SnapshotVerifyCasReq = if payload.is_null() {
+                SnapshotVerifyCasReq { full_hash: false }
+            } else {
+                serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?
+            };
+            let report = snapshots
+                .verify_cas(req.full_hash)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        })()),
+
+        ("snapshot", "gcCas") => Some((|| {
+            gatekeeper
+                .require(plugin_id, Capability::FsWorkspaceRead)
+                .map_err(|e| e.to_string())?;
+            let report = snapshots.gc_orphans().map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
         })()),
 
         ("nas", "checkHealth") => Some((|| {

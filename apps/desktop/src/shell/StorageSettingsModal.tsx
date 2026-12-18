@@ -1,24 +1,23 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
+  Archive,
+  Blocks,
+  ChevronDown,
+  ChevronRight,
   Database,
   FolderOpen,
   HardDrive,
   Loader2,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
-import { Button, Checkbox, ConfirmDialog, Input, StatusPill } from "@vexel/ui-kit";
-import {
-  hostApi,
-  type CasGcReport,
-  type CasVerifyReport,
-  type StorageInfo,
-} from "../runtime/hostApi";
+import { Button, Checkbox, ConfirmDialog, Input } from "@vexel/ui-kit";
+import { useContributionRegistry } from "../runtime/contributionRegistry";
+import { hostApi, type StorageInfo } from "../runtime/hostApi";
+import { PluginErrorBoundary } from "../runtime/PluginErrorBoundary";
 import { useToastStore } from "./toastStore";
 
 function formatBytes(bytes: number): string {
@@ -32,23 +31,54 @@ function formatBytes(bytes: number): string {
 export function StorageSettingsModal({
   open,
   onClose,
+  onDisablePlugin,
+  onOpenPluginManager,
 }: {
   open: boolean;
   onClose: () => void;
+  onDisablePlugin?: (pluginId: string) => void;
+  onOpenPluginManager?: () => void;
 }) {
   const pushToast = useToastStore((s) => s.push);
+  const allSettingsSections = useContributionRegistry((s) => s.settingsSections);
   const [info, setInfo] = useState<StorageInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [targetDir, setTargetDir] = useState("");
   const [migrateExisting, setMigrateExisting] = useState(true);
   const [savingDir, setSavingDir] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [verifyReport, setVerifyReport] = useState<CasVerifyReport | null>(null);
-  const [gcRunning, setGcRunning] = useState(false);
-  const [gcReport, setGcReport] = useState<CasGcReport | null>(null);
-  const [confirmGcOpen, setConfirmGcOpen] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [clearingLargeCache, setClearingLargeCache] = useState(false);
+  const [busySectionKeys, setBusySectionKeys] = useState<string[]>([]);
+  const [legacyExpanded, setLegacyExpanded] = useState(false);
+  const [confirmLegacyGcOpen, setConfirmLegacyGcOpen] = useState(false);
+  const [legacyGcRunning, setLegacyGcRunning] = useState(false);
+
+  const visibleStorageSections = useMemo(
+    () =>
+      allSettingsSections.filter(
+        (entry) =>
+          entry.item.scope === "storage" &&
+          (entry.item.when ? entry.item.when(info) : true),
+      ),
+    [allSettingsSections, info],
+  );
+
+  const hasCasSection = useMemo(
+    () =>
+      visibleStorageSections.some((entry) =>
+        entry.item.handles?.includes("cas-snapshots"),
+      ),
+    [visibleStorageSections],
+  );
+
+  const updatePluginBusy = useCallback((sectionKey: string, nextBusy: boolean) => {
+    setBusySectionKeys((prev) => {
+      const exists = prev.includes(sectionKey);
+      if (nextBusy && !exists) return [...prev, sectionKey];
+      if (!nextBusy && exists) return prev.filter((k) => k !== sectionKey);
+      return prev;
+    });
+  }, []);
 
   const loadInfo = useCallback(async () => {
     setLoading(true);
@@ -57,7 +87,7 @@ export function StorageSettingsModal({
       setInfo(res);
       setTargetDir(res.configuredDataDir ?? res.currentDataDir);
     } catch (err) {
-      pushToast("error", `读取本地存储仓信息失败: ${String(err)}`);
+      pushToast("error", `读取本地存储与缓存信息失败: ${String(err)}`);
     } finally {
       setLoading(false);
     }
@@ -65,30 +95,34 @@ export function StorageSettingsModal({
 
   useEffect(() => {
     if (!open) return;
-    setVerifyReport(null);
-    setGcReport(null);
+    setLegacyExpanded(false);
     void loadInfo();
   }, [open, loadInfo]);
+
+  const pluginBusy = busySectionKeys.length > 0;
+  const busy =
+    savingDir ||
+    clearingCache ||
+    clearingLargeCache ||
+    legacyGcRunning ||
+    pluginBusy;
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (confirmGcOpen) return;
-      if (savingDir || verifying || gcRunning) return;
+      if (confirmLegacyGcOpen || busy) return;
       e.preventDefault();
       onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, confirmGcOpen, savingDir, verifying, gcRunning, onClose]);
+  }, [open, confirmLegacyGcOpen, busy, onClose]);
 
   if (!open) return null;
 
-  const busy = savingDir || verifying || gcRunning || clearingCache || clearingLargeCache;
-
   const handlePickDir = async () => {
-    const picked = await hostApi.pickFolder("选择 Vexel 本地快照与数据存储根目录（推荐 D 盘）");
+    const picked = await hostApi.pickFolder("选择 Vexel 本地数据与缓存存储根目录（推荐 D 盘）");
     if (picked) {
       setTargetDir(picked);
     }
@@ -109,61 +143,14 @@ export function StorageSettingsModal({
           }；请重启应用生效`,
         );
       } else if (res.restartRequired) {
-        pushToast("success", "已保存新的存储仓路径，重启应用后生效");
+        pushToast("success", "已保存新的存储目录，重启应用后生效");
       } else {
-        pushToast("info", "存储仓目录未变化");
+        pushToast("info", "存储目录未变化");
       }
     } catch (err) {
-      pushToast("error", `修改存储仓目录失败: ${String(err)}`);
+      pushToast("error", `修改存储目录失败: ${String(err)}`);
     } finally {
       setSavingDir(false);
-    }
-  };
-
-  const handleVerify = async (fullHash: boolean) => {
-    setVerifying(true);
-    try {
-      const rep = await hostApi.verifyCas(fullHash);
-      setVerifyReport(rep);
-      const bad = rep.missingBlobs.length + rep.corruptedBlobs.length;
-      if (bad === 0) {
-        pushToast(
-          "success",
-          `${fullHash ? "全量哈希" : "快速"}校验通过：${rep.okBlobs}/${rep.checkedBlobs} 个 CAS 对象完整 (${rep.durationMs}ms)`,
-        );
-      } else {
-        pushToast(
-          "error",
-          `校验发现异常：缺失 ${rep.missingBlobs.length} 个 · 损坏 ${rep.corruptedBlobs.length} 个`,
-        );
-      }
-      await loadInfo();
-    } catch (err) {
-      pushToast("error", `CAS 校验失败: ${String(err)}`);
-    } finally {
-      setVerifying(false);
-    }
-  };
-
-  const handleRunGc = async () => {
-    setConfirmGcOpen(false);
-    setGcRunning(true);
-    try {
-      const rep = await hostApi.gcCas();
-      setGcReport(rep);
-      if (rep.removedFiles > 0) {
-        pushToast(
-          "success",
-          `GC 完成：已清理 ${rep.removedFiles} 个孤立对象，释放 ${formatBytes(rep.reclaimedBytes)}`,
-        );
-      } else {
-        pushToast("info", "CAS 仓库很干净，暂无孤立对象需要清理");
-      }
-      await loadInfo();
-    } catch (err) {
-      pushToast("error", `CAS 清理失败: ${String(err)}`);
-    } finally {
-      setGcRunning(false);
     }
   };
 
@@ -177,7 +164,7 @@ export function StorageSettingsModal({
       );
       await loadInfo();
     } catch (err) {
-      pushToast("error", `清理缓存失败: ${String(err)}`);
+      pushToast("error", `清理缩略图缓存失败: ${String(err)}`);
     } finally {
       setClearingCache(false);
     }
@@ -189,7 +176,7 @@ export function StorageSettingsModal({
       const rep = await hostApi.clearLargeCache();
       pushToast(
         "success",
-        `已清理 ${rep.evictedEntries} 项大文件单槽缓存（删除 ${rep.removedBlobs} 个未引用对象，释放 ${formatBytes(rep.reclaimedBytes)}）`,
+        `已清理 ${rep.evictedEntries} 项大文件本地缓存（删除 ${rep.removedBlobs} 个未引用对象，释放 ${formatBytes(rep.reclaimedBytes)}）`,
       );
       await loadInfo();
     } catch (err) {
@@ -198,6 +185,37 @@ export function StorageSettingsModal({
       setClearingLargeCache(false);
     }
   };
+
+  const handleLegacyGc = async () => {
+    setConfirmLegacyGcOpen(false);
+    setLegacyGcRunning(true);
+    try {
+      const rep = await hostApi.gcCas();
+      if (rep.removedFiles > 0) {
+        pushToast(
+          "success",
+          `已回收 ${rep.removedFiles} 个未引用历史对象，释放 ${formatBytes(rep.reclaimedBytes)}`,
+        );
+      } else {
+        pushToast("info", "暂无可回收的孤立历史对象");
+      }
+      await loadInfo();
+    } catch (err) {
+      pushToast("error", `回收历史对象失败: ${String(err)}`);
+    } finally {
+      setLegacyGcRunning(false);
+    }
+  };
+
+  const legacySnapshotBlobs = info?.casHealth.snapshotBlobs ?? 0;
+  const legacySnapshotBytes = info?.casHealth.snapshotBytes ?? 0;
+  const legacyOrphanFiles = info?.casHealth.orphanFiles ?? 0;
+  const legacyOrphanBytes = info?.casHealth.orphanBytes ?? 0;
+  const legacyTotalBytes = legacySnapshotBytes + legacyOrphanBytes;
+  const showLegacyResidualNotice =
+    Boolean(info) &&
+    !hasCasSection &&
+    (legacySnapshotBlobs > 0 || legacySnapshotBytes > 0 || legacyOrphanFiles > 0);
 
   return (
     <>
@@ -219,10 +237,10 @@ export function StorageSettingsModal({
               <HardDrive className="w-4 h-4 text-vx-studio shrink-0" />
               <div className="min-w-0">
                 <h2 className="vx-display text-[14px] font-semibold tracking-[-0.015em] text-vx-ink">
-                  本地存储仓与 CAS 空间治理
+                  存储与缓存设置
                 </h2>
                 <p className="text-[11px] text-vx-ink-muted">
-                  自定义快照对象仓（objects/）、SQLite 数据库与缩略图缓存的磁盘目录，避免占用 C 盘
+                  自定义本地数据、缩略图与大文件缓存的磁盘目录，避免占用 C 盘
                 </p>
               </div>
             </div>
@@ -240,7 +258,7 @@ export function StorageSettingsModal({
                 type="button"
                 disabled={busy}
                 onClick={onClose}
-                aria-label="关闭存储仓设置"
+                aria-label="关闭存储与缓存设置"
                 className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
@@ -279,11 +297,11 @@ export function StorageSettingsModal({
               </div>
             )}
 
-            {/* Section 1: Data dir path & migration */}
+            {/* Host Base Section 1: Data directory & migration */}
             <div className="rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="text-[12.5px] font-semibold text-vx-ink">
-                  本地仓库根目录（CAS 实体仓 + SQLite 数据库 + 缓存）
+                  本地数据根目录（配置、数据库与缓存）
                 </div>
                 {info && (
                   <Button
@@ -308,7 +326,7 @@ export function StorageSettingsModal({
                   value={targetDir}
                   onChange={(e) => setTargetDir(e.target.value)}
                   disabled={busy}
-                  placeholder="例如：D:\Vexel-NAS-Data"
+                  placeholder="例如：D:\Vexel-Data"
                   className="flex-1 vx-mono"
                 />
                 <Button
@@ -339,7 +357,7 @@ export function StorageSettingsModal({
                   checked={migrateExisting}
                   onChange={setMigrateExisting}
                   disabled={busy}
-                  label="保存时自动将现有快照、审核与配置平滑复制到新目录（保留旧目录不删除）"
+                  label="保存时自动将现有本地配置与缓存数据平滑复制到新目录（保留旧目录不删除）"
                 />
                 <Button
                   size="sm"
@@ -359,200 +377,202 @@ export function StorageSettingsModal({
               </div>
             </div>
 
-            {/* Section 2: Storage metrics */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
-              <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3">
-                <div className="text-[11px] text-vx-ink-muted">CAS 快照实体仓</div>
-                <div className="text-[17px] font-semibold vx-mono text-vx-ink mt-1">
-                  {info ? formatBytes(info.casHealth.diskBytes) : "—"}
-                </div>
-                <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
-                  {info
-                    ? `${info.casHealth.referencedBlobs} 有效 / 含大文件缓存 ${info.casHealth.largeCacheFiles} 项 (${formatBytes(info.casHealth.largeCacheBytes)})`
-                    : "读取中…"}
-                </div>
-              </div>
-
-              <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3">
-                <div className="text-[11px] text-vx-ink-muted">孤立可回收对象</div>
-                <div
-                  className={`text-[17px] font-semibold vx-mono mt-1 ${
-                    (info?.casHealth.orphanFiles ?? 0) > 0 ? "text-vx-warn" : "text-vx-ok"
-                  }`}
-                >
-                  {info ? formatBytes(info.casHealth.orphanBytes) : "—"}
-                </div>
-                <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
-                  {info ? `${info.casHealth.orphanFiles} 个孤立文件` : "读取中…"}
-                </div>
-              </div>
-
-              <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3">
-                <div className="text-[11px] text-vx-ink-muted">缩略图与预览缓存</div>
-                <div className="text-[17px] font-semibold vx-mono text-vx-ink mt-1">
-                  {info ? formatBytes(info.mediaCacheBytes) : "—"}
-                </div>
-                <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
-                  {info ? `${info.mediaCacheFiles} 个缓存文件` : "读取中…"}
+            {/* Host Base Section 2: General caches (Thumbnails & Large-file cache) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3.5 flex flex-col justify-between gap-3">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-medium text-vx-ink-soft">
+                      缩略图与预览缓存
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy || (info?.mediaCacheFiles ?? 0) === 0}
+                      icon={
+                        clearingCache ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3 h-3" />
+                        )
+                      }
+                      onClick={() => void handleClearMediaCache()}
+                    >
+                      {clearingCache ? "清理中…" : "清理缓存"}
+                    </Button>
+                  </div>
+                  <div className="text-[18px] font-semibold vx-mono text-vx-ink mt-1">
+                    {info ? formatBytes(info.mediaCacheBytes) : "—"}
+                  </div>
+                  <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
+                    {info
+                      ? `${info.mediaCacheFiles} 个缓存文件 · 加速画廊与预览加载`
+                      : "读取中…"}
+                  </div>
                 </div>
               </div>
 
-              <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3">
-                <div className="text-[11px] text-vx-ink-muted">SQLite 数据库</div>
-                <div className="text-[17px] font-semibold vx-mono text-vx-ink mt-1">
-                  {info ? formatBytes(info.dbBytes) : "—"}
-                </div>
-                <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
-                  {info ? `总占用 ${formatBytes(info.totalDataBytes)}` : "读取中…"}
+              <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3.5 flex flex-col justify-between gap-3">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-medium text-vx-ink-soft">
+                      大文件本地缓存
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy || (info?.casHealth.largeCacheFiles ?? 0) === 0}
+                      icon={
+                        clearingLargeCache ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3 h-3" />
+                        )
+                      }
+                      onClick={() => void handleClearLargeCache()}
+                    >
+                      {clearingLargeCache ? "清理中…" : "清理缓存"}
+                    </Button>
+                  </div>
+                  <div className="text-[18px] font-semibold vx-mono text-vx-ink mt-1">
+                    {info ? formatBytes(info.casHealth.largeCacheBytes) : "—"}
+                  </div>
+                  <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
+                    {info
+                      ? `${info.casHealth.largeCacheFiles} 项单槽缓存 · 大 PSD / 远端大文件本地副本`
+                      : "读取中…"}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Section 3: CAS Verify & GC Maintenance */}
-            <div className="rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div>
-                  <div className="text-[12.5px] font-semibold text-vx-ink flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-vx-studio" />
-                    <span>CAS 完整性校验与空间清理（GC）</span>
+            {/* Plugin Extension Slot: SettingsSection (scope: "storage") */}
+            {visibleStorageSections.map((entry) => {
+              const sectionKey = `${entry.pluginId}:${entry.item.id}`;
+              return (
+                <PluginErrorBoundary
+                  key={sectionKey}
+                  pluginId={entry.pluginId}
+                  slotName={`settings:storage:${entry.item.id}`}
+                  onDisablePlugin={onDisablePlugin}
+                >
+                  <entry.item.Component
+                    scope="storage"
+                    storageInfo={info}
+                    busy={busy}
+                    setBusy={(nextBusy) => updatePluginBusy(sectionKey, nextBusy)}
+                    refreshStorageInfo={loadInfo}
+                  />
+                </PluginErrorBoundary>
+              );
+            })}
+
+            {/* Collapsed Legacy Residual Data Notice (only when no CAS plugin is active & historical files occupy disk) */}
+            {showLegacyResidualNotice && info && (
+              <div className="rounded-[8px] border border-vx-line bg-vx-surface/65 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setLegacyExpanded((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/[0.03] cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Archive className="w-3.5 h-3.5 text-vx-ink-muted shrink-0" />
+                    <span className="text-[11.5px] text-vx-ink-soft truncate">
+                      已停用版本插件的历史快照数据：
+                      <span className="vx-mono text-vx-ink ml-1">
+                        {formatBytes(legacyTotalBytes)}
+                      </span>
+                      <span className="vx-mono text-vx-ink-muted ml-1.5">
+                        （{legacySnapshotBlobs} 个快照对象
+                        {legacyOrphanFiles > 0 ? `，含 ${legacyOrphanFiles} 个孤立文件` : ""}）
+                      </span>
+                    </span>
                   </div>
-                  <p className="text-[11px] text-vx-ink-muted mt-0.5">
-                    删除工作区或多次重扫留下的未引用对象可通过 GC 安全回收，绝不删除任何有效快照引用的文件
-                  </p>
-                </div>
-                {info && (
-                  <StatusPill tone={info.casHealth.missingBlobs > 0 ? "rejected" : "approved"}>
-                    {info.casHealth.missingBlobs > 0
-                      ? `缺失 ${info.casHealth.missingBlobs} 个对象`
-                      : "对象索引正常"}
-                  </StatusPill>
+                  <span className="text-[11px] text-vx-ink-muted inline-flex items-center gap-1 shrink-0">
+                    {legacyExpanded ? "收起" : "展开管理"}
+                    {legacyExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </span>
+                </button>
+
+                {legacyExpanded && (
+                  <div className="px-3.5 pb-3 pt-2 border-t border-vx-line flex flex-col gap-2.5">
+                    <p className="text-[11px] text-vx-ink-muted leading-relaxed">
+                      检测到数据目录的 <code className="vx-mono text-vx-ink-soft">snapshots/objects</code>{" "}
+                      中仍保留此前创建的历史快照文件。如需查看版本时间轴或执行完整校验，可在插件管理器重新启用版本插件。
+                    </p>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {legacyOrphanFiles > 0 && (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={busy}
+                          icon={
+                            legacyGcRunning ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )
+                          }
+                          onClick={() => setConfirmLegacyGcOpen(true)}
+                        >
+                          回收孤立历史对象 ({legacyOrphanFiles} · {formatBytes(legacyOrphanBytes)})
+                        </Button>
+                      )}
+                      {onOpenPluginManager && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          icon={<Blocks className="w-3.5 h-3.5 text-vx-studio" />}
+                          onClick={onOpenPluginManager}
+                        >
+                          前往插件管理器
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        icon={<FolderOpen className="w-3.5 h-3.5" />}
+                        onClick={() => void hostApi.revealPath(info.currentDataDir)}
+                      >
+                        打开数据目录
+                      </Button>
+                    </div>
+                  </div>
                 )}
               </div>
+            )}
 
-              <div className="flex items-center gap-2 flex-wrap">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={busy}
-                  icon={
-                    verifying ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-vx-ok" />
-                    )
-                  }
-                  onClick={() => void handleVerify(false)}
-                >
-                  快速校验（存在与体积）
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={busy}
-                  icon={<ShieldCheck className="w-3.5 h-3.5 text-vx-studio" />}
-                  onClick={() => void handleVerify(true)}
-                >
-                  全量 SHA-256 校验
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={busy || (info?.casHealth.orphanFiles ?? 0) === 0}
-                  icon={
-                    gcRunning ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="w-3.5 h-3.5" />
-                    )
-                  }
-                  onClick={() => setConfirmGcOpen(true)}
-                >
-                  清理孤立 CAS 对象 ({info?.casHealth.orphanFiles ?? 0})
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy || (info?.casHealth.largeCacheFiles ?? 0) === 0}
-                  onClick={() => void handleClearLargeCache()}
-                >
-                  {clearingLargeCache
-                    ? "清理大文件缓存中…"
-                    : `清理大文件缓存 (${info?.casHealth.largeCacheFiles ?? 0})`}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy || (info?.mediaCacheFiles ?? 0) === 0}
-                  onClick={() => void handleClearMediaCache()}
-                >
-                  清理缩略图缓存
-                </Button>
-              </div>
-
-              {verifyReport && (
-                <div className="rounded-[6px] border border-vx-line bg-vx-ground px-3 py-2 text-[11.5px] vx-mono flex flex-col gap-1">
-                  <div className="flex items-center justify-between">
-                    <span
-                      className={
-                        verifyReport.missingBlobs.length === 0 &&
-                        verifyReport.corruptedBlobs.length === 0
-                          ? "text-[#6ee7b7]"
-                          : "text-[#fca5a5]"
-                      }
-                    >
-                      {verifyReport.fullHash ? "全量 SHA-256 校验" : "快速校验"}完成：完整{" "}
-                      {verifyReport.okBlobs}/{verifyReport.checkedBlobs} · 缺失{" "}
-                      {verifyReport.missingBlobs.length} · 损坏 {verifyReport.corruptedBlobs.length}{" "}
-                      · 孤立 {verifyReport.orphanFiles} ({formatBytes(verifyReport.orphanBytes)})
-                    </span>
-                    <span className="text-vx-ink-muted">{verifyReport.durationMs}ms</span>
-                  </div>
-                  {verifyReport.missingBlobs.length > 0 && (
-                    <div className="text-[10.5px] text-[#fca5a5] break-all">
-                      缺失示例：{verifyReport.missingBlobs.slice(0, 3).join(", ")}
-                    </div>
-                  )}
-                  {verifyReport.corruptedBlobs.length > 0 && (
-                    <div className="text-[10.5px] text-[#fca5a5] break-all">
-                      损坏示例：{verifyReport.corruptedBlobs.slice(0, 3).join(", ")}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {gcReport && (
-                <div className="rounded-[6px] border border-vx-ok/35 bg-vx-ok/10 px-3 py-2 text-[11.5px] vx-mono text-[#6ee7b7] flex items-center justify-between">
-                  <span>
-                    GC 完成：清理 {gcReport.removedFiles} 个孤立文件，释放{" "}
-                    {formatBytes(gcReport.reclaimedBytes)}；剩余 {gcReport.remainingFiles} 个有效对象
-                    （{formatBytes(gcReport.remainingBytes)}）
-                  </span>
-                  <span className="text-vx-ink-muted">{gcReport.durationMs}ms</span>
-                </div>
-              )}
+            {/* Compact Footer Summary */}
+            <div className="flex items-center justify-between gap-2 flex-wrap px-1 pt-1 border-t border-vx-line text-[11px] vx-mono text-vx-ink-muted">
+              <span>SQLite 元数据库：{info ? formatBytes(info.dbBytes) : "—"}</span>
+              <span>当前数据目录总占用：{info ? formatBytes(info.totalDataBytes) : "—"}</span>
             </div>
           </div>
         </div>
       </div>
 
       <ConfirmDialog
-        open={confirmGcOpen}
-        title="确认清理孤立 CAS 对象"
+        open={confirmLegacyGcOpen}
+        title="确认回收孤立历史对象"
         description={
           <span>
-            即将永久删除 <strong className="text-vx-ink">{info?.casHealth.orphanFiles ?? 0}</strong>{" "}
-            个未被任何现有工作区快照引用的孤立对象文件，预计释放{" "}
-            <strong className="text-vx-ink">
-              {formatBytes(info?.casHealth.orphanBytes ?? 0)}
-            </strong>
-            。所有当前有效快照版本不受影响。
+            即将删除 <strong className="text-vx-ink">{legacyOrphanFiles}</strong>{" "}
+            个未被任何历史快照引用的孤立对象文件，预计释放{" "}
+            <strong className="text-vx-ink">{formatBytes(legacyOrphanBytes)}</strong>
+            。现有大文件本地缓存不受影响。
           </span>
         }
-        confirmText="开始 GC 清理"
+        confirmText="开始回收"
         danger
-        busy={gcRunning}
-        onCancel={() => setConfirmGcOpen(false)}
-        onConfirm={() => void handleRunGc()}
+        busy={legacyGcRunning}
+        onCancel={() => setConfirmLegacyGcOpen(false)}
+        onConfirm={() => void handleLegacyGc()}
       />
     </>
   );

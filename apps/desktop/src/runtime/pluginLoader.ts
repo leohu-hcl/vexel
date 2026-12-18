@@ -151,6 +151,7 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
     registerCanvasTool: (tool) => track(reg.addCanvasTool(manifest.id, tool)),
     registerInspectorPanel: (panel) => track(reg.addInspectorPanel(manifest.id, panel)),
     registerCommand: (cmd) => track(reg.addCommand(manifest.id, cmd)),
+    registerSettingsSection: (section) => track(reg.addSettingsSection(manifest.id, section)),
   };
 }
 

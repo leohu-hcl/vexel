@@ -1,5 +1,6 @@
 import { History } from "lucide-react";
-import type { InspectorPanelProps, VexelPlugin } from "@vexel/sdk";
+import type { InspectorPanelProps, SettingsSectionProps, VexelPlugin } from "@vexel/sdk";
+import { CasStorageSettingsSection } from "./CasStorageSettingsSection";
 import { FileHistoryInspector } from "./FileHistoryInspector";
 import { VersioningView } from "./VersioningView";
 
@@ -26,6 +27,17 @@ const versioningPlugin: VexelPlugin = {
       title: "打开版本时间轴与跨版本 Diff",
       category: "Versioning",
       run: () => ctx.host.focusView("versioning"),
+    });
+
+    ctx.registerSettingsSection({
+      id: "cas-governance",
+      title: "CAS 快照仓与空间治理",
+      scope: "storage",
+      order: 20,
+      handles: ["cas-snapshots"],
+      Component: (props: SettingsSectionProps) => (
+        <CasStorageSettingsSection {...props} ctx={ctx} />
+      ),
     });
   },
 };

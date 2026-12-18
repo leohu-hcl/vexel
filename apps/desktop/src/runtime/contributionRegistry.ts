@@ -5,6 +5,7 @@ import type {
   CommandRegistration,
   Disposable,
   InspectorPanelRegistration,
+  SettingsSectionRegistration,
   ViewerRegistration,
 } from "@vexel/sdk";
 
@@ -19,6 +20,7 @@ interface ContributionState {
   canvasTools: RegisteredItem<CanvasToolRegistration>[];
   inspectorPanels: RegisteredItem<InspectorPanelRegistration>[];
   commands: RegisteredItem<CommandRegistration>[];
+  settingsSections: RegisteredItem<SettingsSectionRegistration>[];
   activeCanvasToolId: string | null;
 
   addActivityRail: (pluginId: string, item: ActivityRailRegistration) => Disposable;
@@ -26,6 +28,7 @@ interface ContributionState {
   addCanvasTool: (pluginId: string, item: CanvasToolRegistration) => Disposable;
   addInspectorPanel: (pluginId: string, item: InspectorPanelRegistration) => Disposable;
   addCommand: (pluginId: string, item: CommandRegistration) => Disposable;
+  addSettingsSection: (pluginId: string, item: SettingsSectionRegistration) => Disposable;
   setActiveCanvasToolId: (toolId: string | null) => void;
   disposeByPlugin: (pluginId: string) => void;
 }
@@ -36,6 +39,7 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
   canvasTools: [],
   inspectorPanels: [],
   commands: [],
+  settingsSections: [],
   activeCanvasToolId: null,
 
   addActivityRail: (pluginId, item) => {
@@ -124,6 +128,23 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
     };
   },
 
+  addSettingsSection: (pluginId, item) => {
+    set((s) => ({
+      settingsSections: [
+        ...s.settingsSections.filter((r) => !(r.pluginId === pluginId && r.item.id === item.id)),
+        { pluginId, item },
+      ].sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100)),
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          settingsSections: s.settingsSections.filter(
+            (r) => !(r.pluginId === pluginId && r.item.id === item.id),
+          ),
+        })),
+    };
+  },
+
   setActiveCanvasToolId: (toolId) => set({ activeCanvasToolId: toolId }),
 
   disposeByPlugin: (pluginId) => {
@@ -139,6 +160,7 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
         canvasTools: nextTools,
         inspectorPanels: s.inspectorPanels.filter((r) => r.pluginId !== pluginId),
         commands: s.commands.filter((r) => r.pluginId !== pluginId),
+        settingsSections: s.settingsSections.filter((r) => r.pluginId !== pluginId),
         activeCanvasToolId: stillActive,
       };
     });

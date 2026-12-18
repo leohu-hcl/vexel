@@ -42,6 +42,10 @@ const DEFAULT_IGNORE_GLOBS: &[&str] = &[
 pub struct CasStorageHealth {
     pub referenced_blobs: usize,
     pub referenced_bytes: u64,
+    #[serde(default)]
+    pub snapshot_blobs: usize,
+    #[serde(default)]
+    pub snapshot_bytes: u64,
     pub disk_files: usize,
     pub disk_bytes: u64,
     pub orphan_files: usize,
@@ -1611,11 +1615,28 @@ impl SnapshotEngine {
     /// Scans `objects/` on disk vs referenced `revision_entries` and `large_file_cache` across all workspaces.
     pub fn inspect_storage_health(&self) -> KernelResult<CasStorageHealth> {
         let referenced = self.referenced_blobs_map()?;
-        let (large_cache_files, large_cache_bytes): (usize, u64) = {
+        let (snapshot_blobs, snapshot_bytes, large_cache_files, large_cache_bytes): (
+            usize,
+            u64,
+            usize,
+            u64,
+        ) = {
             let conn = self
                 .conn
                 .lock()
                 .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+            let (snap_cnt, snap_bytes): (i64, i64) = conn
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(sz), 0) FROM (
+                         SELECT sha256, MAX(size_bytes) AS sz
+                         FROM revision_entries
+                         WHERE metadata_only = 0 AND sha256 NOT LIKE 'meta:%' AND length(sha256) >= 4
+                         GROUP BY sha256
+                     )",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap_or((0, 0));
             let (cnt, bytes): (i64, i64) = conn
                 .query_row(
                     "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM large_file_cache",
@@ -1623,7 +1644,12 @@ impl SnapshotEngine {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .unwrap_or((0, 0));
-            (cnt.max(0) as usize, bytes.max(0) as u64)
+            (
+                snap_cnt.max(0) as usize,
+                snap_bytes.max(0) as u64,
+                cnt.max(0) as usize,
+                bytes.max(0) as u64,
+            )
         };
         let referenced_blobs = referenced.len();
         let referenced_bytes: u64 = referenced.values().copied().sum();
@@ -1661,6 +1687,8 @@ impl SnapshotEngine {
         Ok(CasStorageHealth {
             referenced_blobs,
             referenced_bytes,
+            snapshot_blobs,
+            snapshot_bytes,
             disk_files,
             disk_bytes,
             orphan_files,
@@ -2720,6 +2748,8 @@ mod tests {
 
         let health = engine.inspect_storage_health().unwrap();
         assert_eq!(health.large_cache_files, 1);
+        assert_eq!(health.snapshot_blobs, 0);
+        assert_eq!(health.snapshot_bytes, 0);
         assert_eq!(health.referenced_blobs, 1);
         assert_eq!(health.orphan_files, 0);
 
@@ -2728,6 +2758,59 @@ mod tests {
         assert_eq!(evict.evicted_entries, 1);
         assert_eq!(evict.removed_blobs, 1);
         assert!(!engine.blob_path(&sha2).unwrap().exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn storage_health_separates_snapshot_blobs_and_large_cache() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexel_storage_health_split_{}",
+            Uuid::new_v4().simple()
+        ));
+        let src = tmp.join("src");
+        let snap_root = tmp.join("snapshots");
+        fs::create_dir_all(&src).unwrap();
+        let snap_payload = b"snapshot-asset-bytes-1234";
+        let cache_payload = b"large-psd-single-slot-cache-payload-999999";
+        fs::write(src.join("icon.txt"), snap_payload).unwrap();
+        fs::write(src.join("scene.psd"), cache_payload).unwrap();
+
+        let engine = SnapshotEngine::open(&snap_root).unwrap();
+
+        // 1. Only large cache (no snapshots created yet)
+        engine
+            .cache_large_file_with_progress("ws_split", "scene.psd", &src, 50, false, |_, _, _| {})
+            .unwrap();
+        let h1 = engine.inspect_storage_health().unwrap();
+        assert_eq!(h1.snapshot_blobs, 0);
+        assert_eq!(h1.snapshot_bytes, 0);
+        assert_eq!(h1.large_cache_files, 1);
+        assert_eq!(h1.large_cache_bytes, cache_payload.len() as u64);
+        assert_eq!(h1.referenced_blobs, 1);
+
+        // 2. Now create a snapshot that ingests icon.txt (and treats scene.psd as metadata-only via 1-byte threshold? No, threshold is MB;
+        //    use a separate folder for snapshot so snapshot_blobs and large_cache_files hold disjoint blobs).
+        let snap_src = tmp.join("snap_only");
+        fs::create_dir_all(&snap_src).unwrap();
+        fs::write(snap_src.join("icon.txt"), snap_payload).unwrap();
+        let mut cfg = SnapshotConfig::default_for("ws_snap");
+        cfg.stability_window_secs = 0;
+        engine.attach_workspace(cfg).unwrap();
+        engine
+            .create_snapshot("ws_snap", &snap_src, "init", "manual", false, true)
+            .unwrap();
+
+        let h2 = engine.inspect_storage_health().unwrap();
+        assert_eq!(h2.snapshot_blobs, 1);
+        assert_eq!(h2.snapshot_bytes, snap_payload.len() as u64);
+        assert_eq!(h2.large_cache_files, 1);
+        assert_eq!(h2.large_cache_bytes, cache_payload.len() as u64);
+        assert_eq!(h2.referenced_blobs, 2);
+        assert_eq!(
+            h2.referenced_bytes,
+            (snap_payload.len() + cache_payload.len()) as u64
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

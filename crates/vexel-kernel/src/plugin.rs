@@ -78,6 +78,8 @@ pub struct ContributionPoints {
     #[serde(default)]
     pub commands: Vec<serde_json::Value>,
     #[serde(default)]
+    pub settings_sections: Vec<serde_json::Value>,
+    #[serde(default)]
     pub context_menus: Vec<serde_json::Value>,
 }
 

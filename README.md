@@ -11,6 +11,7 @@
 - `crates/vexel-plugin-*`：媒体解码（含原生 PSD/PSB 图层解析与合成）、本地/NAS 工作区、CAS 快照与大文件单槽缓存、OCR、审核门禁、AI Agent
 - `crates/vexel-desktop`、`crates/vexel-cli`：Tauri 2 桌面宿主与原生 CLI
 - `apps/desktop`、`packages/*`、`plugins/*`：前端工作台外壳、插件 SDK / UI Kit 与内置插件
+- `docs/plugin-system.md`：[插件架构与 UI 扩展开发规范](docs/plugin-system.md)（宿主边界、扩展点、权限矩阵与 `.vpkg` 指南）
 
 ## 本地开发与构建
 

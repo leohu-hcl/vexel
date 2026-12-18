@@ -4,11 +4,24 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AssetRef,
   Capability,
+  CasGcReport,
+  CasStorageHealth,
+  CasVerifyReport,
   Disposable,
+  LargeCacheEvictReport,
   PluginManifest,
+  StorageInfo,
   WorkspaceConfig,
 } from "@vexel/sdk";
 import { VEXEL_PLUGIN_API_VERSION } from "@vexel/sdk";
+
+export type {
+  CasGcReport,
+  CasStorageHealth,
+  CasVerifyReport,
+  LargeCacheEvictReport,
+  StorageInfo,
+};
 
 export interface InstalledPluginRecord {
   manifest: PluginManifest;
@@ -47,56 +60,6 @@ export interface MarketplaceIndex {
   name: string;
   updatedAt: string;
   plugins: MarketplacePluginItem[];
-}
-
-export interface CasStorageHealth {
-  referencedBlobs: number;
-  referencedBytes: number;
-  diskFiles: number;
-  diskBytes: number;
-  orphanFiles: number;
-  orphanBytes: number;
-  missingBlobs: number;
-  largeCacheFiles: number;
-  largeCacheBytes: number;
-}
-
-export interface LargeCacheEvictReport {
-  evictedEntries: number;
-  removedBlobs: number;
-  reclaimedBytes: number;
-}
-
-export interface CasVerifyReport {
-  fullHash: boolean;
-  checkedBlobs: number;
-  okBlobs: number;
-  missingBlobs: string[];
-  corruptedBlobs: string[];
-  orphanFiles: number;
-  orphanBytes: number;
-  durationMs: number;
-}
-
-export interface CasGcReport {
-  removedFiles: number;
-  reclaimedBytes: number;
-  remainingFiles: number;
-  remainingBytes: number;
-  durationMs: number;
-}
-
-export interface StorageInfo {
-  currentDataDir: string;
-  configuredDataDir?: string | null;
-  defaultDataDir: string;
-  envOverride?: string | null;
-  restartRequired: boolean;
-  casHealth: CasStorageHealth;
-  mediaCacheFiles: number;
-  mediaCacheBytes: number;
-  dbBytes: number;
-  totalDataBytes: number;
 }
 
 export interface SetDataDirResult {
@@ -603,6 +566,8 @@ export const hostApi = {
       casHealth: {
         referencedBlobs: 0,
         referencedBytes: 0,
+        snapshotBlobs: 0,
+        snapshotBytes: 0,
         diskFiles: 0,
         diskBytes: 0,
         orphanFiles: 0,
@@ -748,7 +713,16 @@ export const hostApi = {
       throw new Error("本地 PP-OCRv5 推理需在 Tauri 桌面端中运行");
     }
     if (namespace === "snapshot") {
-      mockCheckCap(pluginId, action === "create" || action === "attach" || action === "preview" || action === "hydrate" ? "fs:workspace-read" : "assets:read");
+      mockCheckCap(
+        pluginId,
+        action === "create" ||
+          action === "attach" ||
+          action === "preview" ||
+          action === "hydrate" ||
+          action === "gcCas"
+          ? "fs:workspace-read"
+          : "assets:read",
+      );
       if (action === "listRevisions" || action === "listEntries" || action === "fileHistory") {
         return [] as T;
       }

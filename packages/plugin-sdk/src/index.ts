@@ -91,6 +91,7 @@ export interface PluginManifest {
     canvasTools?: { id: string; title: string; shortcut?: string }[];
     inspectorPanels?: { id: string; title: string; when?: string; order?: number }[];
     commands?: { id: string; title: string; shortcut?: string }[];
+    settingsSections?: { id: string; title: string; scope: SettingsSectionScope; order?: number }[];
   };
 }
 
@@ -163,6 +164,73 @@ export interface CommandRegistration {
   category?: string;
   shortcut?: string;
   run: () => void | Promise<void>;
+}
+
+export interface CasStorageHealth {
+  referencedBlobs: number;
+  referencedBytes: number;
+  snapshotBlobs: number;
+  snapshotBytes: number;
+  diskFiles: number;
+  diskBytes: number;
+  orphanFiles: number;
+  orphanBytes: number;
+  missingBlobs: number;
+  largeCacheFiles: number;
+  largeCacheBytes: number;
+}
+
+export interface CasVerifyReport {
+  fullHash: boolean;
+  checkedBlobs: number;
+  okBlobs: number;
+  missingBlobs: string[];
+  corruptedBlobs: string[];
+  orphanFiles: number;
+  orphanBytes: number;
+  durationMs: number;
+}
+
+export interface CasGcReport {
+  removedFiles: number;
+  reclaimedBytes: number;
+  remainingFiles: number;
+  remainingBytes: number;
+  durationMs: number;
+}
+
+export interface StorageInfo {
+  currentDataDir: string;
+  configuredDataDir?: string | null;
+  defaultDataDir: string;
+  envOverride?: string | null;
+  restartRequired: boolean;
+  casHealth: CasStorageHealth;
+  mediaCacheFiles: number;
+  mediaCacheBytes: number;
+  dbBytes: number;
+  totalDataBytes: number;
+}
+
+export type SettingsSectionScope = "storage" | "general";
+
+export interface SettingsSectionProps {
+  scope: SettingsSectionScope;
+  storageInfo: StorageInfo | null;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  refreshStorageInfo: () => Promise<void>;
+}
+
+export interface SettingsSectionRegistration {
+  id: string;
+  title: string;
+  scope: SettingsSectionScope;
+  order?: number;
+  /** Optional host domain tags claimed by this section (e.g. ["cas-snapshots"]). */
+  handles?: string[];
+  when?: (storageInfo: StorageInfo | null) => boolean;
+  Component: ComponentType<SettingsSectionProps>;
 }
 
 export type ContextMenuEntry =
@@ -856,6 +924,7 @@ export interface PluginContext {
   registerCanvasTool(tool: CanvasToolRegistration): Disposable;
   registerInspectorPanel(panel: InspectorPanelRegistration): Disposable;
   registerCommand(cmd: CommandRegistration): Disposable;
+  registerSettingsSection(section: SettingsSectionRegistration): Disposable;
 }
 
 export interface VexelPlugin {
