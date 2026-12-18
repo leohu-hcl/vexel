@@ -48,12 +48,12 @@ function makeDiagnosticsView(ctx: PluginContext) {
     };
 
     return (
-      <div className="flex-1 h-full flex items-center justify-center p-8 bg-vx-ground/92">
+      <div className="flex-1 h-full flex items-center justify-center p-8 bg-vx-ground">
         <div className="w-full max-w-[600px] rounded-[10px] border border-vx-line-strong bg-vx-rail p-5 flex flex-col gap-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-vx-studio" />
-              <h2 className="text-[14px] font-semibold text-vx-ink">
+              <h2 className="vx-display text-[14px] font-semibold tracking-[-0.015em] text-vx-ink">
                 L3 插件安全与容错实时验证台
               </h2>
             </div>
@@ -116,7 +116,7 @@ const diagnosticsPlugin: VexelPlugin = {
   activate(ctx) {
     ctx.registerActivityRail({
       id: "diagnostics",
-      title: "L3 插件沙箱自检",
+      title: "沙箱自检",
       icon: <Bug className="w-4 h-4" />,
       order: 90,
       renderView: makeDiagnosticsView(ctx),

@@ -185,21 +185,32 @@ function stemOf(name: string): string {
   return idx >= 0 ? lower.slice(0, idx) : lower;
 }
 
-function makeSiblingRef(base: AssetRef, relPath: string): AssetRef {
+export interface SpineSiblingItem {
+  name: string;
+  relPath: string;
+  isDir?: boolean;
+  /** Optional exact AssetRef (e.g. from CAS snapshot entries so each sibling uses its own sha256). */
+  assetRef?: AssetRef;
+}
+
+function makeSiblingRef(base: AssetRef, item: SpineSiblingItem): AssetRef {
+  if (item.assetRef) return item.assetRef;
+  if (item.relPath === base.relPath) return base;
+  // Never reuse another file's CAS sha256! Fall back to workspace-scoped disk locator.
   return {
     workspaceId: base.workspaceId,
-    relPath,
-    locator: base.locator,
+    relPath: item.relPath,
+    locator: { kind: "disk", absPath: "" },
   };
 }
 
 /** Pairs a Spine skeleton/atlas asset with sibling .atlas, .skel/.json, and texture pages in the same folder. */
 export function resolveSpineBundleFromSiblings(
   asset: AssetEntry,
-  siblings: ScopedDirEntry[],
+  siblings: (ScopedDirEntry | SpineSiblingItem)[],
   streamUrl: (kind: "thumb" | "preview" | "raw", ref: AssetRef) => string,
 ): SpineBundleSpec | null {
-  const files = siblings.filter((s) => !s.isDir);
+  const files: SpineSiblingItem[] = siblings.filter((s) => !s.isDir);
   const selfName = asset.assetRef.relPath.split("/").pop() ?? asset.assetRef.relPath;
   const targetStem = stemOf(selfName);
 
@@ -207,7 +218,7 @@ export function resolveSpineBundleFromSiblings(
   const skels = files.filter((f) => /\.(skel|skel\.bytes)$/i.test(f.name));
   const jsons = files.filter((f) => /\.json$/i.test(f.name));
 
-  const pickBest = (list: ScopedDirEntry[]) =>
+  const pickBest = (list: SpineSiblingItem[]) =>
     list.find((f) => stemOf(f.name) === targetStem) ??
     list.find((f) => stemOf(f.name).startsWith(targetStem) || targetStem.startsWith(stemOf(f.name))) ??
     list[0] ??
@@ -217,8 +228,8 @@ export function resolveSpineBundleFromSiblings(
   if (!atlas) return null;
 
   const lowerSelf = selfName.toLowerCase();
-  let primarySkel: { entry: ScopedDirEntry; format: "binary" | "json" } | null = null;
-  let altSkel: { entry: ScopedDirEntry; format: "binary" | "json" } | null = null;
+  let primarySkel: { entry: SpineSiblingItem; format: "binary" | "json" } | null = null;
+  let altSkel: { entry: SpineSiblingItem; format: "binary" | "json" } | null = null;
 
   const bestBin = pickBest(skels);
   const bestJson = pickBest(jsons);
@@ -232,7 +243,7 @@ export function resolveSpineBundleFromSiblings(
     if (selfEntry) primarySkel = { entry: selfEntry, format: "binary" };
     if (bestJson) altSkel = { entry: bestJson, format: "json" };
   } else {
-    // Clicked on .atlas directly
+    // Clicked on .atlas / .atlas.txt directly
     if (bestBin) {
       primarySkel = { entry: bestBin, format: "binary" };
       if (bestJson) altSkel = { entry: bestJson, format: "json" };
@@ -246,23 +257,23 @@ export function resolveSpineBundleFromSiblings(
   const textureUrls: Record<string, string> = {};
   for (const f of files) {
     if (/\.(png|webp|jpg|jpeg)$/i.test(f.name)) {
-      textureUrls[f.name.toLowerCase()] = streamUrl("raw", makeSiblingRef(asset.assetRef, f.relPath));
+      textureUrls[f.name.toLowerCase()] = streamUrl("raw", makeSiblingRef(asset.assetRef, f));
     }
   }
 
   return {
     skeletonRelPath: primarySkel.entry.relPath,
-    skeletonUrl: streamUrl("raw", makeSiblingRef(asset.assetRef, primarySkel.entry.relPath)),
+    skeletonUrl: streamUrl("raw", makeSiblingRef(asset.assetRef, primarySkel.entry)),
     skeletonFormat: primarySkel.format,
     altSkeleton: altSkel
       ? {
           relPath: altSkel.entry.relPath,
-          url: streamUrl("raw", makeSiblingRef(asset.assetRef, altSkel.entry.relPath)),
+          url: streamUrl("raw", makeSiblingRef(asset.assetRef, altSkel.entry)),
           format: altSkel.format,
         }
       : undefined,
     atlasRelPath: atlas.relPath,
-    atlasUrl: streamUrl("raw", makeSiblingRef(asset.assetRef, atlas.relPath)),
+    atlasUrl: streamUrl("raw", makeSiblingRef(asset.assetRef, atlas)),
     textureUrls,
   };
 }

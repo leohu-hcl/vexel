@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUpRight, Camera, Check, Download, MapPin, Trash2, X } from "lucide-react";
-import { Button, InspectorSection } from "@vexel/ui-kit";
+import { Button, Input, InspectorSection } from "@vexel/ui-kit";
 import type { CanvasToolOverlayProps, InspectorPanelProps, PluginContext } from "@vexel/sdk";
 import {
   assetKeyOf,
@@ -159,10 +159,10 @@ export function AnnotationOverlay({
       <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
         <defs>
           <marker id="vx-arrow-red" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-            <path d="M0,0 L6,3 L0,6 Z" fill="#f43f5e" />
+            <path d="M0,0 L6,3 L0,6 Z" fill="#ef4444" />
           </marker>
           <marker id="vx-arrow-ok" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-            <path d="M0,0 L6,3 L0,6 Z" fill="#10b981" />
+            <path d="M0,0 L6,3 L0,6 Z" fill="#22c55e" />
           </marker>
         </defs>
         {items
@@ -174,7 +174,7 @@ export function AnnotationOverlay({
               y1={a.y * 100}
               x2={(a.x2 ?? a.x) * 100}
               y2={(a.y2 ?? a.y) * 100}
-              stroke={a.resolved ? "#10b981" : "#f43f5e"}
+              stroke={a.resolved ? "#22c55e" : "#ef4444"}
               strokeWidth={0.6}
               markerEnd={a.resolved ? "url(#vx-arrow-ok)" : "url(#vx-arrow-red)"}
             />
@@ -185,7 +185,7 @@ export function AnnotationOverlay({
             y1={dragBox.sy * 100}
             x2={dragBox.ex * 100}
             y2={dragBox.ey * 100}
-            stroke="#f43f5e"
+            stroke="#ef4444"
             strokeDasharray="1.5 1"
             strokeWidth={0.6}
             markerEnd="url(#vx-arrow-red)"
@@ -202,7 +202,7 @@ export function AnnotationOverlay({
             width: `${Math.abs(dragBox.ex - dragBox.sx) * 100}%`,
             height: `${Math.abs(dragBox.ey - dragBox.sy) * 100}%`,
           }}
-          className="absolute border-2 border-dashed border-rose-400 bg-rose-500/15 pointer-events-none"
+          className="absolute border-2 border-dashed border-vx-danger bg-vx-danger/15 pointer-events-none"
         />
       )}
 
@@ -225,8 +225,8 @@ export function AnnotationOverlay({
                 }}
                 className={`absolute border-2 pointer-events-auto cursor-pointer ${
                   a.resolved
-                    ? "border-emerald-400/80 bg-emerald-400/10"
-                    : "border-rose-500 bg-rose-500/15"
+                    ? "border-vx-ok/80 bg-vx-ok/10"
+                    : "border-vx-danger bg-vx-danger/15"
                 }`}
               />
             )}
@@ -244,8 +244,8 @@ export function AnnotationOverlay({
               className="absolute pointer-events-auto cursor-pointer z-20"
             >
               <div
-                className={`min-w-[20px] h-5 px-1 rounded-full border-2 border-white shadow-lg flex items-center justify-center text-[10px] font-bold vx-mono ${
-                  a.resolved ? "bg-emerald-500 text-black" : "bg-rose-500 text-white"
+                className={`min-w-[20px] h-5 px-1 rounded-full border-2 border-vx-ink shadow-[0_4px_12px_rgba(0,0,0,0.45)] flex items-center justify-center text-[10px] font-bold vx-mono ${
+                  a.resolved ? "bg-vx-ok text-[#08090a]" : "bg-vx-danger text-vx-ink"
                 }`}
               >
                 {a.resolved ? <Check className="w-2.5 h-2.5" /> : a.seqNo}
@@ -254,10 +254,10 @@ export function AnnotationOverlay({
               {isSel && (
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute left-1/2 top-6 -translate-x-1/2 z-40 w-56 rounded-[8px] bg-vx-hud border border-vx-line-strong shadow-2xl p-2.5 text-[11px] text-vx-ink flex flex-col gap-2 backdrop-blur-md"
+                  className="absolute left-1/2 top-6 -translate-x-1/2 z-40 w-56 rounded-[8px] bg-vx-hud border border-white/[0.11] shadow-[0_12px_32px_rgba(0,0,0,0.5)] p-2.5 text-[11px] text-vx-ink flex flex-col gap-2"
                 >
                   <div className="flex items-center justify-between text-[10px] text-vx-ink-muted">
-                    <span className="text-rose-300 font-semibold">标注 #{a.seqNo}</span>
+                    <span className="text-[#fca5a5] font-semibold">标注 #{a.seqNo}</span>
                     <button
                       type="button"
                       onClick={() => setSelectedId(null)}
@@ -274,7 +274,7 @@ export function AnnotationOverlay({
                         persist(items.map((it) => (it.id === a.id ? { ...it, resolved: !it.resolved } : it)));
                         setSelectedId(null);
                       }}
-                      className="text-[10.5px] text-emerald-300 hover:underline cursor-pointer"
+                      className="text-[10.5px] text-[#6ee7b7] hover:underline cursor-pointer"
                     >
                       {a.resolved ? "重开" : "标记已修"}
                     </button>
@@ -284,7 +284,7 @@ export function AnnotationOverlay({
                         persist(items.filter((it) => it.id !== a.id));
                         setSelectedId(null);
                       }}
-                      className="text-[10.5px] text-rose-300 hover:underline cursor-pointer"
+                      className="text-[10.5px] text-[#fca5a5] hover:underline cursor-pointer"
                     >
                       删除
                     </button>
@@ -306,9 +306,9 @@ export function AnnotationOverlay({
             transformOrigin: "top center",
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute z-40 w-64 rounded-[8px] bg-vx-hud border border-rose-400/60 shadow-2xl p-2.5 flex flex-col gap-2 backdrop-blur-md pointer-events-auto"
+          className="absolute z-40 w-64 rounded-[8px] bg-vx-hud border border-vx-danger/50 shadow-[0_12px_32px_rgba(0,0,0,0.5)] p-2.5 flex flex-col gap-2 pointer-events-auto"
         >
-          <div className="flex items-center justify-between text-[10.5px] text-rose-300 font-medium">
+          <div className="flex items-center justify-between text-[10.5px] text-[#fca5a5] font-medium">
             <span>
               {draft.kind === "rect"
                 ? "新建红框标注"
@@ -324,7 +324,7 @@ export function AnnotationOverlay({
               <X className="w-3 h-3" />
             </button>
           </div>
-          <input
+          <Input
             autoFocus
             value={draftText}
             onChange={(e) => setDraftText(e.target.value)}
@@ -334,7 +334,7 @@ export function AnnotationOverlay({
               else if (e.key === "Escape") setDraft(null);
             }}
             placeholder="输入返修说明（Enter 确认）..."
-            className="w-full h-7 rounded-[5px] bg-vx-ground border border-vx-line-strong px-2 text-[11.5px] text-vx-ink outline-none focus:border-rose-400"
+            className="w-full text-[11.5px]"
           />
           <div className="flex justify-end gap-1.5">
             <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
@@ -445,7 +445,7 @@ export function AnnotationInspector({
             {items.map((a) => (
               <div
                 key={a.id}
-                className="rounded-[5px] border border-vx-line bg-vx-ground px-2 py-1.5 flex items-start justify-between gap-2 text-[11px]"
+                className="rounded-[6px] border border-vx-line bg-vx-ground px-2 py-1.5 flex items-start justify-between gap-2 text-[11px]"
               >
                 <div className="min-w-0 flex-1">
                   <button
@@ -454,7 +454,7 @@ export function AnnotationInspector({
                       persist(items.map((it) => (it.id === a.id ? { ...it, resolved: !it.resolved } : it)))
                     }
                     className={`vx-mono font-bold mr-1.5 cursor-pointer ${
-                      a.resolved ? "text-emerald-400" : "text-rose-400"
+                      a.resolved ? "text-vx-ok" : "text-vx-danger"
                     }`}
                   >
                     #{a.seqNo}

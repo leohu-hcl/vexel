@@ -50,23 +50,24 @@ export function ConfirmDialog({
         role="dialog"
         aria-modal="true"
         onPointerDown={(e) => e.stopPropagation()}
-        className="w-full max-w-[430px] rounded-[10px] border border-vx-line-strong bg-vx-rail shadow-[0_20px_52px_rgba(0,0,0,0.62)] overflow-hidden"
+        className="w-full max-w-[432px] rounded-[10px] border border-vx-line-strong bg-vx-rail shadow-[0_20px_52px_rgba(0,0,0,0.58)] overflow-hidden"
       >
         <div className="px-5 py-3.5 border-b border-vx-line">
-          <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-vx-ink">{title}</h2>
+          <h2 className="vx-display text-[14px] font-semibold tracking-[-0.015em] text-vx-ink">
+            {title}
+          </h2>
         </div>
 
-        <div className="px-5 py-4 text-[12.5px] text-vx-ink-soft leading-relaxed">
+        <div className="px-5 py-4 text-[12px] text-vx-ink-soft leading-[18px]">
           {description}
         </div>
 
         <div className="px-5 py-3 border-t border-vx-line bg-vx-ground flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" disabled={busy} onClick={onCancel}>
+          <Button variant="secondary" disabled={busy} onClick={onCancel}>
             {cancelText}
           </Button>
           <Button
             variant={danger ? "danger" : "primary"}
-            size="sm"
             disabled={busy}
             onClick={onConfirm}
           >

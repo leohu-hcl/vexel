@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Bot, Check, Crosshair, FolderSearch, Image as ImageIcon, Play, Search } from "lucide-react";
-import { Button, Input, NumericField, SegmentedControl, StatusPill, type StatusTone } from "@vexel/ui-kit";
+import {
+  Button,
+  Input,
+  NumericField,
+  SegmentedControl,
+  Select,
+  StatusPill,
+  ViewHeader,
+  type StatusTone,
+} from "@vexel/ui-kit";
 import type {
   AgentDirectoryReviewRecord,
   AgentGlobalConfig,
@@ -249,41 +258,27 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     };
 
     return (
-      <div className="flex-1 min-h-0 flex flex-col bg-vx-ground/92">
-        <div className="h-10 px-4 border-b border-vx-line bg-vx-rail flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Bot className="w-4 h-4 text-vx-studio shrink-0" />
-            {selectableWorkspaces.length > 0 ? (
-              <select
-                value={activeWs?.id ?? ""}
-                onChange={(e) => {
-                  if (e.target.value) ctx.host.workspaces.setActive(e.target.value);
-                }}
-                title="切换当前 AI 审图工作区"
-                className="h-7 px-2 max-w-[240px] rounded-[6px] border border-vx-line bg-vx-surface text-[12px] font-medium text-vx-ink outline-none cursor-pointer"
-              >
-                {!activeWs && <option value="">选择工作区…</option>}
-                {selectableWorkspaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.sourceKind === "nas" ? "[NAS] " : "[Local] "}
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-            <span className="text-[12.5px] font-semibold text-vx-ink truncate">
-              AI Agent 多 CLI 联合审图
-            </span>
-          </div>
-          <SegmentedControl
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: "single", label: "单图精审" },
-              { value: "directory", label: "整包目录联合审" },
-            ]}
-          />
-        </div>
+      <div className="flex-1 min-h-0 flex flex-col bg-vx-ground">
+        <ViewHeader
+          left={
+            <>
+              <Bot className="w-4 h-4 text-vx-studio shrink-0" />
+              <span className="text-[12.5px] font-semibold text-vx-ink truncate">
+                AI 联合审图
+              </span>
+            </>
+          }
+          right={
+            <SegmentedControl
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "single", label: "单图精审" },
+                { value: "directory", label: "目录联合审" },
+              ]}
+            />
+          }
+        />
 
         <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
           <AgentSettingsBar
@@ -324,11 +319,12 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
                         className="pl-7 w-[190px]"
                       />
                     </div>
-                    <ImageIcon className="w-4 h-4 text-vx-ink-soft shrink-0" />
-                    <select
+                    <Select
                       value={selectedRelPath}
                       onChange={(e) => setSelectedRelPath(e.target.value)}
-                      className="flex-1 min-w-[240px] h-7 rounded-[6px] border border-vx-line bg-vx-surface px-2 vx-mono text-[12px] text-vx-ink"
+                      leadingIcon={<ImageIcon className="w-3.5 h-3.5" />}
+                      wrapperClassName="flex-1 min-w-[240px]"
+                      className="vx-mono"
                     >
                       {filteredAssets.options.length === 0 && (
                         <option value="">
@@ -340,7 +336,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
                           {p}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     <Button
                       size="sm"
                       variant="secondary"

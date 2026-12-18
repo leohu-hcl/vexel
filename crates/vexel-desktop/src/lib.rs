@@ -7,17 +7,19 @@ use serde_json::{json, Value};
 use tauri::http::{Response, StatusCode};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 use vexel_kernel::{
-    Capability, CapabilityGatekeeper, ContributionPoints, InstalledPluginRecord, PluginManifest,
-    PluginRegistry, PluginTier, WorkspaceConfig, WorkspaceStore, CURRENT_PLUGIN_API_VERSION,
+    AssetEntry, AssetLocator, Capability, CapabilityGatekeeper, ContributionPoints,
+    InstalledPluginRecord, PluginManifest, PluginRegistry, PluginTier, WorkspaceConfig,
+    WorkspaceStore, CURRENT_PLUGIN_API_VERSION,
 };
 use vexel_plugin_agent::AgentEngine;
 use vexel_plugin_local::{build_adhoc_diff, scan_local_folder, scan_local_folder_with_hints};
 use vexel_plugin_media::{
-    compute_pixel_diff_with_ext, extension_lower, inspect_psd_details, MediaCache,
+    compute_pixel_diff_with_ext, extension_lower, inspect_psd_details, render_psd_layers,
+    MediaCache,
 };
 use vexel_plugin_nas::normalize_nas_path;
 use vexel_plugin_ocr::{
@@ -25,7 +27,9 @@ use vexel_plugin_ocr::{
     OcrModelVariant,
 };
 use vexel_plugin_review::ReviewEngine;
-use vexel_plugin_snapshot::{CasGcReport, CasStorageHealth, CasVerifyReport, SnapshotEngine};
+use vexel_plugin_snapshot::{
+    CasGcReport, CasStorageHealth, CasVerifyReport, LargeCacheEvictReport, SnapshotEngine,
+};
 use vexel_primitives::{PluginKvStore, PrimitiveDispatcher};
 use vexel_rpc_bridge::{SidecarManager, SidecarRuntimeStatus};
 
@@ -148,6 +152,7 @@ fn builtin_plugin_manifests() -> Vec<PluginManifest> {
             activation_events: vec!["onStartup".into()],
             capabilities: vec![
                 Capability::AssetsRead,
+                Capability::FsWorkspaceRead,
                 Capability::ImagePrimitives,
                 Capability::ClipboardWrite,
                 Capability::StoragePluginKv,
@@ -356,6 +361,7 @@ fn guess_mime_for_path(path: &Path) -> &'static str {
         Some("woff2") => "font/woff2",
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
         Some("mp3") => "audio/mpeg",
         Some("wav") => "audio/wav",
         Some("ogg") => "audio/ogg",
@@ -689,6 +695,130 @@ struct InspectPsdReq {
     sha256: Option<String>,
     #[serde(default)]
     force_full_decode: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportAssetReq {
+    workspace_id: String,
+    rel_path: String,
+    sha256: Option<String>,
+    dest_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheLargeFileReq {
+    workspace_id: String,
+    rel_path: String,
+    transfer_id: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EvictLargeCacheReq {
+    workspace_id: String,
+    rel_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderPsdLayersReq {
+    workspace_id: String,
+    rel_path: String,
+    sha256: Option<String>,
+    visible_indices: Vec<usize>,
+    max_side: Option<u32>,
+}
+
+fn effective_large_threshold_mb(ws: &WorkspaceConfig, snapshots: &SnapshotEngine) -> u64 {
+    if let Some(mb) = ws
+        .settings
+        .get("largeFileThresholdMb")
+        .and_then(|v| v.as_u64())
+    {
+        if mb > 0 {
+            return mb;
+        }
+    }
+    if ws.version_provider.is_some() {
+        if let Ok(cfg) = snapshots.get_config(&ws.id) {
+            if cfg.large_file_threshold_mb > 0 {
+                return cfg.large_file_threshold_mb;
+            }
+        }
+    }
+    50
+}
+
+fn annotate_large_cache_entries(
+    ws: &WorkspaceConfig,
+    snapshots: &SnapshotEngine,
+    entries: &mut [AssetEntry],
+) {
+    let threshold_mb = effective_large_threshold_mb(ws, snapshots);
+    let threshold_bytes = threshold_mb.saturating_mul(1024 * 1024);
+    let cached_map = snapshots.list_large_cache_map(&ws.id).unwrap_or_default();
+
+    for entry in entries.iter_mut() {
+        let rel = &entry.asset_ref.rel_path;
+        let is_large = threshold_bytes > 0 && entry.size_bytes >= threshold_bytes;
+        if let Some(rec) = cached_map.get(rel) {
+            let blob_ok = snapshots
+                .resolve_cas_blob(&rec.sha256)
+                .map(|p| p.is_file())
+                .unwrap_or(false);
+            if blob_ok && rec.size_bytes == entry.size_bytes && rec.modified_ms == entry.modified_ms
+            {
+                entry.asset_ref.locator = AssetLocator::Cas {
+                    vault_id: ws.id.clone(),
+                    sha256: rec.sha256.clone(),
+                };
+                entry.asset_ref.content_hash = Some(rec.sha256.clone());
+                entry
+                    .extra
+                    .insert("largeCacheState".into(), json!("cached"));
+                entry
+                    .extra
+                    .insert("largeCacheSha256".into(), json!(rec.sha256));
+                entry
+                    .extra
+                    .insert("largeCacheThresholdMb".into(), json!(threshold_mb));
+                entry
+                    .extra
+                    .insert("largeCacheCachedMs".into(), json!(rec.cached_ms));
+            } else if blob_ok {
+                entry
+                    .extra
+                    .insert("largeCacheState".into(), json!("stale"));
+                entry
+                    .extra
+                    .insert("largeCacheSha256".into(), json!(rec.sha256));
+                entry
+                    .extra
+                    .insert("largeCacheThresholdMb".into(), json!(threshold_mb));
+                entry
+                    .extra
+                    .insert("largeCacheCachedMs".into(), json!(rec.cached_ms));
+            } else if is_large {
+                entry
+                    .extra
+                    .insert("largeCacheState".into(), json!("uncached"));
+                entry
+                    .extra
+                    .insert("largeCacheThresholdMb".into(), json!(threshold_mb));
+            }
+        } else if is_large {
+            entry
+                .extra
+                .insert("largeCacheState".into(), json!("uncached"));
+            entry
+                .extra
+                .insert("largeCacheThresholdMb".into(), json!(threshold_mb));
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1183,6 +1313,20 @@ async fn host_gc_cas(state: State<'_, HostState>) -> Result<CasGcReport, String>
 }
 
 #[tauri::command]
+async fn host_clear_large_cache(
+    state: State<'_, HostState>,
+) -> Result<LargeCacheEvictReport, String> {
+    let snapshots = state.snapshots.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        snapshots
+            .evict_large_cache(None, None)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn host_clear_media_cache(state: State<'_, HostState>) -> Result<ClearCacheReport, String> {
     let cache_dir = state.data_dir.join("media-cache");
     tauri::async_runtime::spawn_blocking(move || {
@@ -1367,7 +1511,8 @@ async fn plugin_dispatch(
                         .map_err(|e| e.to_string())?
                 };
 
-                let scan = scan_local_folder(&ws.id, &canon).map_err(|e| e.to_string())?;
+                let mut scan = scan_local_folder(&ws.id, &canon).map_err(|e| e.to_string())?;
+                annotate_large_cache_entries(&ws, &snapshots, &mut scan.entries);
                 Ok(json!({ "workspace": ws, "scan": scan }))
             }
             ("local", "scan") => {
@@ -1411,8 +1556,9 @@ async fn plugin_dispatch(
                 } else {
                     None
                 };
-                let scan = scan_local_folder_with_hints(&ws.id, &norm, dim_hints.as_ref())
+                let mut scan = scan_local_folder_with_hints(&ws.id, &norm, dim_hints.as_ref())
                     .map_err(|e| e.to_string())?;
+                annotate_large_cache_entries(&ws, &snapshots, &mut scan.entries);
                 serde_json::to_value(scan).map_err(|e| e.to_string())
             }
             ("local", "createAdhocDiff") => {
@@ -1494,6 +1640,147 @@ async fn plugin_dispatch(
                     compute_pixel_diff_with_ext(&path_a, &ext_a, &path_b, &ext_b, req.tolerance)
                         .map_err(|e| e.to_string())?;
                 serde_json::to_value(diff).map_err(|e| e.to_string())
+            }
+            ("asset", "exportFile") => {
+                gatekeeper
+                    .require(&plugin_id, Capability::AssetsRead)
+                    .map_err(|e| e.to_string())?;
+                let req: ExportAssetReq =
+                    serde_json::from_value(payload).map_err(|e| e.to_string())?;
+                let dest_trimmed = req.dest_path.trim();
+                if dest_trimmed.is_empty() {
+                    return Err("目标保存路径不能为空".into());
+                }
+                let source_path = match &req.sha256 {
+                    Some(h) if !h.is_empty() && !h.starts_with("meta:") => snapshots
+                        .resolve_cas_blob(h)
+                        .or_else(|_| workspaces.resolve_scoped_path(&req.workspace_id, &req.rel_path))
+                        .map_err(|e| e.to_string())?,
+                    _ => workspaces
+                        .resolve_scoped_path(&req.workspace_id, &req.rel_path)
+                        .map_err(|e| e.to_string())?,
+                };
+                if !source_path.is_file() {
+                    return Err(format!(
+                        "源文件不存在或无法访问（如 NAS 目录离线）: {}",
+                        source_path.display()
+                    ));
+                }
+                let dest_path = PathBuf::from(dest_trimmed);
+                if let Some(parent) = dest_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("创建目标目录失败: {e}"))?;
+                    }
+                }
+                let same_file = match (fs::canonicalize(&source_path), fs::canonicalize(&dest_path)) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                };
+                let size_bytes = if same_file {
+                    fs::metadata(&source_path).map(|m| m.len()).unwrap_or(0)
+                } else {
+                    fs::copy(&source_path, &dest_path)
+                        .map_err(|e| format!("复制文件到目标路径失败: {e}"))?
+                };
+                Ok(json!({
+                    "destPath": dest_path.to_string_lossy(),
+                    "sizeBytes": size_bytes,
+                }))
+            }
+            ("asset", "cacheLargeFile") => {
+                gatekeeper
+                    .require(&plugin_id, Capability::AssetsRead)
+                    .map_err(|e| e.to_string())?;
+                let req: CacheLargeFileReq =
+                    serde_json::from_value(payload).map_err(|e| e.to_string())?;
+                let ws = workspaces
+                    .get(&req.workspace_id)
+                    .map_err(|e| e.to_string())?;
+                let root_raw = ws
+                    .settings
+                    .get("rootPath")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| format!("工作区 '{}' 缺少源目录路径 rootPath", ws.id))?;
+                let source_root = normalize_nas_path(root_raw);
+                let threshold_mb = effective_large_threshold_mb(&ws, &snapshots);
+                let transfer_id = req
+                    .transfer_id
+                    .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+                let started_at = std::time::Instant::now();
+                let ws_id_ev = ws.id.clone();
+                let rel_ev = req.rel_path.replace('\\', "/");
+
+                let result = snapshots
+                    .cache_large_file_with_progress(
+                        &ws.id,
+                        &rel_ev,
+                        &source_root,
+                        threshold_mb,
+                        req.force,
+                        |copied, total, phase| {
+                            let elapsed = started_at.elapsed().as_secs_f64().max(0.001);
+                            let pct = if total > 0 {
+                                ((copied as f64 / total as f64) * 100.0).min(100.0)
+                            } else if phase == "done" || phase == "up_to_date" {
+                                100.0
+                            } else {
+                                0.0
+                            };
+                            let bps = if phase == "copying" || phase == "finalizing" || phase == "done" {
+                                (copied as f64 / elapsed) as u64
+                            } else {
+                                0
+                            };
+                            let _ = app.emit(
+                                "vexel://large-cache-progress",
+                                json!({
+                                    "transferId": transfer_id,
+                                    "workspaceId": ws_id_ev,
+                                    "relPath": rel_ev,
+                                    "copiedBytes": copied,
+                                    "totalBytes": total,
+                                    "percent": (pct * 10.0).round() / 10.0,
+                                    "bytesPerSec": bps,
+                                    "phase": phase,
+                                }),
+                            );
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+
+                serde_json::to_value(result).map_err(|e| e.to_string())
+            }
+            ("asset", "evictLargeCache") => {
+                gatekeeper
+                    .require(&plugin_id, Capability::AssetsRead)
+                    .map_err(|e| e.to_string())?;
+                let req: EvictLargeCacheReq =
+                    serde_json::from_value(payload).map_err(|e| e.to_string())?;
+                let report = snapshots
+                    .evict_large_cache(Some(&req.workspace_id), req.rel_path.as_deref())
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(report).map_err(|e| e.to_string())
+            }
+            ("media", "renderPsdLayers") => {
+                gatekeeper
+                    .require(&plugin_id, Capability::ImagePrimitives)
+                    .map_err(|e| e.to_string())?;
+                let req: RenderPsdLayersReq =
+                    serde_json::from_value(payload).map_err(|e| e.to_string())?;
+                let path = match &req.sha256 {
+                    Some(h) if !h.is_empty() && !h.starts_with("meta:") => snapshots
+                        .resolve_cas_blob(h)
+                        .or_else(|_| workspaces.resolve_scoped_path(&req.workspace_id, &req.rel_path))
+                        .map_err(|e| e.to_string())?,
+                    _ => workspaces
+                        .resolve_scoped_path(&req.workspace_id, &req.rel_path)
+                        .map_err(|e| e.to_string())?,
+                };
+                let max_side = req.max_side.unwrap_or(2048);
+                let result = render_psd_layers(&path, &req.visible_indices, max_side)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(result).map_err(|e| e.to_string())
             }
             ("media", "inspectPsd") => {
                 gatekeeper
@@ -1664,6 +1951,7 @@ pub fn run() {
             host_set_data_dir,
             host_verify_cas,
             host_gc_cas,
+            host_clear_large_cache,
             host_clear_media_cache,
             host_reveal_path,
             host_relaunch_app,

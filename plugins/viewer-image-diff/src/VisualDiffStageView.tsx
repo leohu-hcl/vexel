@@ -2,36 +2,48 @@ import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef, 
 import {
   AlertTriangle,
   ArrowLeft,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Crosshair,
+  Download,
   GitCompareArrows,
   Grid3X3,
+  HardDriveDownload,
   Layers,
   Loader2,
-  Maximize2,
+  Minus,
   Palette,
+  PanelLeft,
+  Plus,
+  RefreshCw,
   RotateCcw,
   Sparkles,
 } from "lucide-react";
 import {
   Button,
+  EmptyState,
   FloatingHud,
   HudButton,
   HudDivider,
   InspectorSection,
   Kbd,
   SegmentedControl,
+  Slider,
   StatusPill,
 } from "@vexel/ui-kit";
 import type {
   AdhocDiffSummary,
   AssetEntry,
   ComparePair,
+  LargeCacheProgressEvent,
+  LargeCacheState,
+  LargeFileCacheResult,
   PixelDiffOutput,
   PluginContext,
   RegisteredCanvasTool,
   RegisteredViewer,
+  StagePreviewOverride,
 } from "@vexel/sdk";
 
 type DiffMode = "side" | "wipe" | "onion" | "pixel";
@@ -44,10 +56,35 @@ const BG_CLASSES: Record<CanvasBg, string> = {
   light: "bg-[#d4d6dc]",
 };
 
+const BG_LABELS: Record<CanvasBg, string> = {
+  checker: "棋盘格",
+  studio: "中性灰",
+  dark: "纯黑底",
+  light: "浅灰底",
+};
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatSpeed(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return "";
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} KB/s`;
+  return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function getLargeCacheState(entry: AssetEntry | null): LargeCacheState | null {
+  if (!entry) return null;
+  const v = entry.extra?.largeCacheState;
+  if (v === "cached" || v === "stale" || v === "uncached") return v;
+  return null;
+}
+
+function getLargeThresholdMb(entry: AssetEntry | null): number {
+  const v = entry?.extra?.largeCacheThresholdMb;
+  return typeof v === "number" && v > 0 ? v : 50;
 }
 
 class SlotErrorBoundary extends Component<
@@ -91,6 +128,9 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   const [inspectList, setInspectList] = useState<AssetEntry[]>(() =>
     ctx.host.selection.getInspectList(),
   );
+  const [previewOverride, setPreviewOverride] = useState<StagePreviewOverride | null>(() =>
+    ctx.host.selection.getPreviewOverride(),
+  );
   const [prevViewId, setPrevViewId] = useState<string | null>(() => ctx.host.getPreviousViewId());
   const [adhocDiff, setAdhocDiff] = useState<AdhocDiffSummary | null>(null);
   const [activeWsId, setActiveWsId] = useState<string | null>(() => ctx.host.workspaces.activeId());
@@ -115,6 +155,14 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   const [tolerance, setTolerance] = useState(4);
   const [pixelDiff, setPixelDiff] = useState<PixelDiffOutput | null>(null);
   const [pixelLoading, setPixelLoading] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [hydrating, setHydrating] = useState(false);
+  const [cachingLarge, setCachingLarge] = useState(false);
+  const [cacheProgress, setCacheProgress] = useState<LargeCacheProgressEvent | null>(null);
+  const activeTransferIdRef = useRef<string | null>(null);
+  const [imgError, setImgError] = useState(false);
+  const [imgRetryTick, setImgRetryTick] = useState(0);
 
   const draggingPan = useRef<{ startX: number; startY: number; ox: number; oy: number } | null>(
     null,
@@ -126,7 +174,13 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
       setAsset(ctx.host.selection.getAsset());
       setCompare(ctx.host.selection.getCompare());
       setInspectList(ctx.host.selection.getInspectList());
+      setPreviewOverride(ctx.host.selection.getPreviewOverride());
       setPrevViewId(ctx.host.getPreviousViewId());
+    });
+    const subProg = ctx.host.onEvent<LargeCacheProgressEvent>("vexel://large-cache-progress", (ev) => {
+      if (activeTransferIdRef.current && ev.transferId === activeTransferIdRef.current) {
+        setCacheProgress(ev);
+      }
     });
     const subWs = ctx.host.workspaces.subscribe(() => {
       setActiveWsId(ctx.host.workspaces.activeId());
@@ -136,6 +190,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     });
     return () => {
       subSel.dispose();
+      subProg.dispose();
       subWs.dispose();
       subContrib.dispose();
     };
@@ -412,7 +467,130 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
 
   const leftUrl = compare?.left ? ctx.host.assetUrl("preview", compare.left.assetRef) : null;
   const rightUrl = compare?.right ? ctx.host.assetUrl("preview", compare.right.assetRef) : null;
-  const singleUrl = asset ? ctx.host.assetUrl("preview", asset.assetRef) : null;
+  const singleUrlBase = asset ? ctx.host.assetUrl("preview", asset.assetRef) : null;
+  const singleUrl = singleUrlBase
+    ? imgRetryTick > 0
+      ? `${singleUrlBase}${singleUrlBase.includes("?") ? "&" : "?"}r=${imgRetryTick}`
+      : singleUrlBase
+    : null;
+
+  useEffect(() => {
+    setImgError(false);
+    setImgRetryTick(0);
+  }, [singleUrlBase]);
+
+  const activeOverride =
+    asset &&
+    previewOverride &&
+    previewOverride.workspaceId === asset.assetRef.workspaceId &&
+    previewOverride.relPath === asset.assetRef.relPath &&
+    (previewOverride.revisionId ?? null) === (asset.assetRef.revisionId ?? null)
+      ? previewOverride
+      : null;
+
+  const displaySingleUrl = activeOverride ? activeOverride.url : singleUrl;
+  const largeCacheState = getLargeCacheState(asset);
+  const showLargeCacheControl = Boolean(
+    asset && !asset.assetRef.revisionId && (largeCacheState || asset.sizeBytes >= 50 * 1024 * 1024),
+  );
+
+  const handleCacheLargeAsset = async (target: AssetEntry | null, force = false) => {
+    if (!target || cachingLarge) return;
+    const transferId = `stg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    activeTransferIdRef.current = transferId;
+    setCachingLarge(true);
+    setCacheProgress({
+      transferId,
+      workspaceId: target.assetRef.workspaceId,
+      relPath: target.assetRef.relPath,
+      copiedBytes: 0,
+      totalBytes: target.sizeBytes,
+      percent: 0,
+      bytesPerSec: 0,
+      phase: "copying",
+    });
+    try {
+      const res = await ctx.host.call<LargeFileCacheResult>("asset", "cacheLargeFile", {
+        workspaceId: target.assetRef.workspaceId,
+        relPath: target.assetRef.relPath,
+        transferId,
+        force,
+      });
+      ctx.host.selection.setAsset(res.entry);
+      setImgError(false);
+      setImgRetryTick((t) => t + 1);
+      if (res.status === "up_to_date") {
+        ctx.host.toast("info", "本地 CAS 缓存已是最新，无需重复下载");
+      } else if (res.status === "updated") {
+        ctx.host.toast(
+          "success",
+          `已更新本地 CAS 缓存 (${formatBytes(res.entry.sizeBytes)})${
+            res.oldShaRemoved ? `，已自动回收旧版本 ${formatBytes(res.freedBytes)}` : ""
+          }`,
+        );
+      } else {
+        ctx.host.toast(
+          "success",
+          `已下载到本地 CAS 缓存 (${formatBytes(res.entry.sizeBytes)})`,
+        );
+      }
+    } catch (err) {
+      ctx.host.toast("error", `下载到本地缓存失败: ${String(err)}`);
+    } finally {
+      activeTransferIdRef.current = null;
+      setCachingLarge(false);
+      setCacheProgress(null);
+    }
+  };
+
+  const handleDownloadAsset = async (target: AssetEntry | null) => {
+    if (!target || exporting) return;
+    const defaultName = target.assetRef.relPath.split("/").pop() ?? target.assetRef.relPath;
+    const destPath = await ctx.host.saveFile("另存原文件副本到指定位置", defaultName);
+    if (!destPath) return;
+    setExporting(true);
+    try {
+      const res = await ctx.host.call<{ destPath: string; sizeBytes: number }>(
+        "asset",
+        "exportFile",
+        {
+          workspaceId: target.assetRef.workspaceId,
+          relPath: target.assetRef.relPath,
+          sha256:
+            target.assetRef.locator.kind === "cas" ? target.assetRef.locator.sha256 : undefined,
+          destPath,
+        },
+      );
+      ctx.host.toast(
+        "success",
+        `已另存副本 (${formatBytes(res.sizeBytes)}) → ${res.destPath}`,
+      );
+    } catch (err) {
+      ctx.host.toast("error", `另存副本失败: ${String(err)}`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleHydrateAsset = async (target: AssetEntry | null) => {
+    if (!target || !target.assetRef.revisionId || hydrating) return;
+    setHydrating(true);
+    try {
+      const updated = await ctx.host.call<AssetEntry>("snapshot", "hydrate", {
+        workspaceId: target.assetRef.workspaceId,
+        revId: target.assetRef.revisionId,
+        relPath: target.assetRef.relPath,
+      });
+      ctx.host.selection.setAsset(updated);
+      setImgError(false);
+      setImgRetryTick((t) => t + 1);
+      ctx.host.toast("success", `已拉取到本地 CAS 缓存：${target.assetRef.relPath}`);
+    } catch (err) {
+      ctx.host.toast("error", `拉取到本地缓存失败: ${String(err)}`);
+    } finally {
+      setHydrating(false);
+    }
+  };
 
   const imgStyle: React.CSSProperties = {
     transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
@@ -427,16 +605,28 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   const isVisualAsset = asset ? asset.kind === "image" || asset.kind === "psd" : false;
   const imageLayerTools = matchingCanvasTools.filter(({ tool }) => (tool.layer ?? "image") === "image");
   const stageLayerTools = matchingCanvasTools.filter(({ tool }) => tool.layer === "stage");
+  const activeToolEntry = matchingCanvasTools.find(({ tool }) => tool.id === activeToolId) ?? null;
+  const singleFileName = asset ? asset.assetRef.relPath.split("/").pop() ?? asset.assetRef.relPath : "";
+  const dispW = naturalSize.width || asset?.width || 0;
+  const dispH = naturalSize.height || asset?.height || 0;
 
   return (
     <div ref={stageRootRef} className="flex-1 h-full flex min-h-0 overflow-hidden">
-      {/* Ad-hoc Multi-File Folder Diff Queue */}
-      {adhocDiff && adhocDiff.items.length > 1 && (
-        <aside className="w-[224px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col">
-          <div className="h-9 px-3 border-b border-vx-line flex items-center justify-between">
-            <span className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-vx-ink-soft">
+      {/* Ad-hoc Multi-File Folder Diff Queue (collapsible) */}
+      {adhocDiff && adhocDiff.items.length > 1 && queueOpen && (
+        <aside className="w-[216px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col">
+          <div className="h-9 px-3 border-b border-vx-line-strong flex items-center justify-between gap-2">
+            <span className="vx-eyebrow text-vx-ink-soft">
               差异清单 ({adhocDiff.items.length})
             </span>
+            <button
+              type="button"
+              onClick={() => setQueueOpen(false)}
+              title="收起差异清单"
+              className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
           </div>
           <div className="flex-1 overflow-y-auto p-1.5 flex flex-col gap-0.5">
             {adhocDiff.items.map((item) => {
@@ -454,10 +644,10 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                       title: item.relPath,
                     })
                   }
-                  className={`h-7 px-2 rounded-[5px] flex items-center justify-between gap-2 text-left text-[11.5px] cursor-pointer ${
+                  className={`h-7 px-2 rounded-[6px] flex items-center justify-between gap-2 text-left text-[11.5px] cursor-pointer transition-colors duration-120 ${
                     active
-                      ? "bg-vx-studio/18 text-vx-ink font-medium"
-                      : "text-vx-ink-soft hover:bg-white/[0.04]"
+                      ? "bg-white/[0.075] text-vx-ink font-medium shadow-[inset_2px_0_0_var(--vx-studio)]"
+                      : "text-vx-ink-soft hover:bg-white/[0.04] hover:text-vx-ink"
                   }`}
                 >
                   <span className="truncate">{item.relPath}</span>
@@ -483,12 +673,25 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
       <div className={`flex-1 min-w-0 relative flex flex-col overflow-hidden ${BG_CLASSES[bg]}`}>
         {/* Top-left Floating Back & Prev/Next Asset Navigation Pill */}
         {(asset || isDiffMode) && (
-          <div className="absolute top-3 left-3 z-30 flex items-center gap-1 rounded-[7px] border border-vx-line-strong bg-vx-hud backdrop-blur-md px-1 py-0.5 shadow-lg">
+          <div className="absolute top-3 left-3 z-30 flex items-center gap-0.5 h-[34px] rounded-[10px] border border-white/[0.11] bg-vx-hud px-1 shadow-[0_10px_26px_rgba(0,0,0,0.45)]">
+            {adhocDiff && adhocDiff.items.length > 1 && !queueOpen && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setQueueOpen(true)}
+                  title="展开差异清单"
+                  className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120"
+                >
+                  <PanelLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="w-px h-3.5 bg-vx-line mx-0.5" />
+              </>
+            )}
             <button
               type="button"
               onClick={() => ctx.host.goBack()}
               title={`${backLabel} (Esc)`}
-              className="h-6 px-2 rounded-[5px] inline-flex items-center gap-1.5 text-[11px] text-vx-ink hover:bg-white/[0.08] cursor-pointer whitespace-nowrap transition-colors"
+              className="h-6 px-2 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium text-vx-ink hover:bg-white/[0.06] cursor-pointer whitespace-nowrap transition-colors duration-120"
             >
               <ArrowLeft className="w-3.5 h-3.5 text-vx-studio" />
               <span>{backLabel}</span>
@@ -503,7 +706,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   disabled={inspectIdx <= 0}
                   title="上一张 (←)"
                   onClick={() => ctx.host.selection.stepInspect(-1)}
-                  className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.08] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                  className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors duration-120"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
@@ -515,7 +718,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   disabled={inspectIdx >= inspectList.length - 1}
                   title="下一张 (→)"
                   onClick={() => ctx.host.selection.stepInspect(1)}
-                  className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.08] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                  className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors duration-120"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
@@ -530,7 +733,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   disabled={adhocIdx <= 0}
                   title="上一差异项 (←)"
                   onClick={() => stepAdhocDiff(-1)}
-                  className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.08] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                  className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors duration-120"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
@@ -542,7 +745,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   disabled={adhocIdx >= adhocDiff.items.length - 1}
                   title="下一差异项 (→)"
                   onClick={() => stepAdhocDiff(1)}
-                  className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.08] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                  className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors duration-120"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
@@ -553,62 +756,231 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
 
         {/* Top Floating Mode Switcher when comparing */}
         {isDiffMode && (
-          <div className="absolute top-3.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
-            <SegmentedControl
-              value={mode}
-              onChange={setMode}
-              options={[
-                { value: "side", label: "并排", shortcut: "1" },
-                { value: "wipe", label: "卷帘", shortcut: "2" },
-                { value: "onion", label: "洋葱皮", shortcut: "3" },
-                { value: "pixel", label: "像素差", shortcut: "4" },
-              ]}
-            />
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
+            <div className="rounded-[10px] border border-white/[0.11] bg-vx-hud p-1 shadow-[0_10px_26px_rgba(0,0,0,0.45)]">
+              <SegmentedControl
+                value={mode}
+                onChange={setMode}
+                className="border-0 bg-transparent p-0"
+                options={[
+                  { value: "side", label: "并排", shortcut: "1" },
+                  { value: "wipe", label: "卷帘", shortcut: "2" },
+                  { value: "onion", label: "洋葱皮", shortcut: "3" },
+                  { value: "pixel", label: "像素差", shortcut: "4" },
+                ]}
+              />
+            </div>
             {pixelDiff?.dimensionChanged && (
               <StatusPill tone="lint">
                 <AlertTriangle className="w-3 h-3 text-vx-danger" />
-                尺寸变动 {pixelDiff.widthA}×{pixelDiff.heightA} → {pixelDiff.widthB}×
-                {pixelDiff.heightB}
+                <span className="vx-mono">
+                  {pixelDiff.widthA}×{pixelDiff.heightA} → {pixelDiff.widthB}×{pixelDiff.heightB}
+                </span>
               </StatusPill>
             )}
           </div>
         )}
 
-        {/* Viewer Switcher Pill when multiple specialized viewers match this file extension */}
-        {!isDiffMode && asset && matchedViewers.length > 1 && (
-          <div className="absolute top-2.5 right-3 z-30 flex items-center gap-1 rounded-[7px] border border-vx-line-strong bg-vx-hud backdrop-blur-md p-0.5 shadow-lg">
-            {matchedViewers.map(({ viewer }) => {
-              const active = selectedViewer?.viewer.id === viewer.id;
-              return (
+        {/* Top-right Action & Viewer Switcher Bar */}
+        {!isDiffMode && asset && (
+          <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5">
+            {matchedViewers.length > 1 && (
+              <div className="flex items-center gap-0.5 h-[34px] rounded-[10px] border border-white/[0.11] bg-vx-hud p-1 shadow-[0_10px_26px_rgba(0,0,0,0.45)]">
+                {matchedViewers.map(({ viewer }) => {
+                  const active = selectedViewer?.viewer.id === viewer.id;
+                  return (
+                    <button
+                      key={viewer.id}
+                      type="button"
+                      onClick={() => setViewerOverrideId(viewer.id)}
+                      className={`h-6 px-2.5 rounded-[6px] text-[11px] font-medium cursor-pointer transition-colors duration-120 ${
+                        active
+                          ? "bg-vx-elevated text-vx-ink"
+                          : "text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06]"
+                      }`}
+                    >
+                      {viewer.title}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex items-center gap-0.5 h-[34px] rounded-[10px] border border-white/[0.11] bg-vx-hud p-1 shadow-[0_10px_26px_rgba(0,0,0,0.45)]">
+              {activeOverride && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => ctx.host.selection.setPreviewOverride(null)}
+                    title="放弃自定义图层显隐并切回 Photoshop 原始合并图"
+                    className="h-6 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium text-[#ff8ab5] hover:bg-vx-guide/18 cursor-pointer whitespace-nowrap transition-colors duration-120"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>还原合并图</span>
+                  </button>
+                  <span className="w-px h-3.5 bg-vx-line mx-0.5" />
+                </>
+              )}
+
+              {showLargeCacheControl && (
                 <button
-                  key={viewer.id}
                   type="button"
-                  onClick={() => setViewerOverrideId(viewer.id)}
-                  className={`h-6 px-2.5 rounded-[5px] text-[11px] cursor-pointer transition-colors ${
-                    active
-                      ? "bg-vx-studio/22 text-vx-ink font-medium"
-                      : "text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.05]"
+                  disabled={cachingLarge}
+                  onClick={() => void handleCacheLargeAsset(asset)}
+                  title={
+                    largeCacheState === "cached"
+                      ? "检查源端是否有变更；若有变更自动下载并覆盖本地 CAS 单槽缓存"
+                      : "下载到本地 CAS 单槽缓存（不留历史版本堆积，支持快速预览与 PSD 图层显隐）"
+                  }
+                  className={`h-6 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors duration-120 ${
+                    largeCacheState === "stale"
+                      ? "text-[#fde68a] hover:bg-vx-warn/18"
+                      : largeCacheState === "cached"
+                        ? "text-[#6ee7b7] hover:bg-vx-ok/15"
+                        : "text-[#8fd3ff] hover:bg-vx-studio/18"
                   }`}
                 >
-                  {viewer.title}
+                  {cachingLarge ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : largeCacheState === "cached" ? (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  ) : largeCacheState === "stale" ? (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  ) : (
+                    <HardDriveDownload className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {cachingLarge
+                      ? `下载中 ${(cacheProgress?.percent ?? 0).toFixed(0)}%`
+                      : largeCacheState === "stale"
+                        ? "更新本地缓存"
+                        : largeCacheState === "cached"
+                          ? "已缓存 · 检查更新"
+                          : "下载到本地缓存"}
+                  </span>
                 </button>
-              );
-            })}
+              )}
+
+              {asset.metadataOnly && asset.assetRef.revisionId && (
+                <button
+                  type="button"
+                  disabled={hydrating}
+                  onClick={() => void handleHydrateAsset(asset)}
+                  title="将快照版本实体补拉到本地 CAS"
+                  className="h-6 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium text-[#8fd3ff] hover:bg-vx-studio/18 disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors duration-120"
+                >
+                  {hydrating ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <HardDriveDownload className="w-3.5 h-3.5" />
+                  )}
+                  <span>{hydrating ? "补拉中..." : "补拉版本实体"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => void handleDownloadAsset(asset)}
+                title="将原文件另存副本到本机任意目录"
+                className="h-6 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors duration-120"
+              >
+                {exporting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-vx-studio" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>{exporting ? "导出中..." : "另存副本…"}</span>
+              </button>
+            </div>
           </div>
+        )}
+
+        {/* Active CAS Single-Slot Large File Transfer Progress Pill */}
+        {!isDiffMode && cacheProgress && (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 w-[340px] rounded-[10px] border border-vx-studio/45 bg-vx-hud/96 px-3.5 py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.55)] flex flex-col gap-1.5">
+            <div className="flex items-center justify-between text-[11px] vx-mono">
+              <span className="text-vx-ink flex items-center gap-1.5 truncate">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-vx-studio shrink-0" />
+                <span className="truncate">
+                  {cacheProgress.phase === "finalizing"
+                    ? "校验并替换 CAS 缓存…"
+                    : `下载到 CAS 缓存 · ${singleFileName}`}
+                </span>
+              </span>
+              <span className="text-[#8fd3ff] shrink-0">{cacheProgress.percent.toFixed(1)}%</span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className="h-full bg-vx-studio transition-[width] duration-100 ease-out"
+                style={{ width: `${Math.max(0, Math.min(100, cacheProgress.percent))}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[10px] vx-mono text-vx-ink-muted">
+              <span>
+                {formatBytes(cacheProgress.copiedBytes)} / {formatBytes(cacheProgress.totalBytes)}
+              </span>
+              <span>{formatSpeed(cacheProgress.bytesPerSec)}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Large File Cache Status Notice Pill */}
+        {!isDiffMode && !cacheProgress && asset && (
+          largeCacheState === "stale" ? (
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 h-8 rounded-[10px] border border-vx-warn/45 bg-vx-hud/95 shadow-[0_10px_26px_rgba(0,0,0,0.45)] text-[11px] text-[#fde68a] whitespace-nowrap">
+              <span>源端大文件已更新 · 点击覆盖本地 CAS 单槽缓存（不占多余历史空间）</span>
+              <button
+                type="button"
+                disabled={cachingLarge}
+                onClick={() => void handleCacheLargeAsset(asset)}
+                className="text-vx-ink underline font-medium cursor-pointer disabled:opacity-50"
+              >
+                立即更新
+              </button>
+            </div>
+          ) : largeCacheState === "uncached" && asset.kind === "psd" ? (
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 h-8 rounded-[10px] border border-vx-studio/35 bg-vx-hud/95 shadow-[0_10px_26px_rgba(0,0,0,0.45)] text-[11px] text-vx-ink-soft whitespace-nowrap">
+              <span>
+                大文件 PSD 未缓存（&gt; {getLargeThresholdMb(asset)} MB）· 下载到本地 CAS 可秒开并支持图层显隐
+              </span>
+              <button
+                type="button"
+                disabled={cachingLarge}
+                onClick={() => void handleCacheLargeAsset(asset)}
+                className="text-[#8fd3ff] hover:underline font-medium cursor-pointer disabled:opacity-50"
+              >
+                下载到缓存
+              </button>
+            </div>
+          ) : asset.metadataOnly ? (
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 h-8 rounded-[10px] border border-vx-studio/35 bg-vx-hud/95 shadow-[0_10px_26px_rgba(0,0,0,0.45)] text-[11px] text-vx-ink-soft whitespace-nowrap">
+              <span>大文件当前仅保留元数据，未缓存在本地 CAS</span>
+              {asset.assetRef.revisionId && (
+                <button
+                  type="button"
+                  disabled={hydrating}
+                  onClick={() => void handleHydrateAsset(asset)}
+                  className="text-[#8fd3ff] hover:underline font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {hydrating ? "拉取中..." : "立即补拉实体"}
+                </button>
+              )}
+            </div>
+          ) : null
         )}
 
         {/* Viewport Content */}
         {!isDiffMode && !asset ? (
-          <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground/92 p-8 text-center">
-            <GitCompareArrows className="w-8 h-8 text-vx-studio" />
-            <div className="text-[14px] font-semibold text-vx-ink">视觉检视与 4 模式 Diff 舞台</div>
-            <p className="text-[12px] text-vx-ink-soft max-w-md leading-relaxed">
-              在「本地工作区」双击任意资产进入专业预览（图片 / PSD / Spine / 字体 / 序列帧 / 音视频 / 源码），或勾选 2 张图片进入并排 / 卷帘 / 洋葱皮 / RGBA 像素差对比。
-            </p>
-            <Button variant="primary" size="sm" onClick={() => ctx.host.focusView("launchpad")}>
-              前往本地工作区选择资产
-            </Button>
-          </div>
+          <EmptyState
+            icon={<GitCompareArrows className="w-5 h-5" />}
+            title="视觉检视与 4 模式 Diff 舞台"
+            description="在「资产画廊」双击任意资产进入专业预览（图片 / PSD / Spine / 字体 / 序列帧 / 音视频 / 源码），或勾选 2 张图片进入并排 / 卷帘 / 洋葱皮 / RGBA 像素差对比。"
+            action={
+              <Button variant="primary" size="md" onClick={() => ctx.host.focusView("launchpad")}>
+                前往资产画廊选择资产
+              </Button>
+            }
+          />
         ) : !isDiffMode && asset && selectedViewer ? (
           /* Pluggable Specialized Format Viewer (Spine / Font / Audio / Video / Text / 3rd-party) */
           <div className="flex-1 min-h-0 flex flex-col bg-vx-ground">
@@ -623,8 +995,8 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               />
             </SlotErrorBoundary>
           </div>
-        ) : !isDiffMode && asset && isVisualAsset && singleUrl ? (
-          /* Single Image / PSD Canvas with 1:1 pixel-aligned pluggable CanvasTool overlays */
+        ) : !isDiffMode && asset && isVisualAsset && displaySingleUrl ? (
+          /* Single Image / PSD Canvas with 0px sharp artboard bounds & 1:1 pluggable CanvasTool overlays */
           <div
             onWheel={onWheelZoom}
             onPointerDown={startPan}
@@ -637,39 +1009,152 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
               className="relative inline-flex items-center justify-center"
             >
-              <img
-                ref={singleImgRef}
-                src={singleUrl}
-                alt={asset.assetRef.relPath}
-                crossOrigin="anonymous"
-                draggable={false}
-                onLoad={(e) => {
-                  setNaturalSize({
-                    width: e.currentTarget.naturalWidth,
-                    height: e.currentTarget.naturalHeight,
-                  });
-                }}
-                style={{ imageRendering: pixelated || zoom >= 3 ? "pixelated" : "auto" }}
-                className="block max-w-[78vw] max-h-[76vh] object-contain select-none shadow-[0_20px_50px_rgba(0,0,0,0.45)]"
-              />
-              {imageLayerTools.map(({ pluginId, tool }) => {
-                if (!tool.Overlay) return null;
-                const Overlay = tool.Overlay;
-                return (
-                  <SlotErrorBoundary key={`${pluginId}:${tool.id}`} label={tool.title}>
-                    <Overlay
-                      asset={asset}
-                      zoom={zoom}
-                      active={activeToolId === tool.id}
-                      naturalWidth={naturalSize.width || asset.width || 0}
-                      naturalHeight={naturalSize.height || asset.height || 0}
-                      imageEl={singleImgRef.current}
-                      streamUrl={ctx.host.assetUrl}
-                      onClose={() => ctx.host.contributions.setActiveCanvasToolId(null)}
-                    />
-                  </SlotErrorBoundary>
-                );
-              })}
+              {/* Figma-style sharp 0px artboard frame + top-left telemetry label */}
+              <div
+                style={{ transform: `scale(${1 / Math.max(0.4, zoom)})`, transformOrigin: "bottom left" }}
+                className="absolute -top-6 left-0 flex items-center gap-2 whitespace-nowrap pointer-events-none select-none"
+              >
+                <span className="vx-mono text-[10.5px] font-medium text-[#67c2ff]">
+                  {singleFileName}
+                </span>
+                {activeOverride && (
+                  <span className="vx-mono text-[10px] px-1.5 py-0.5 rounded-[4px] leading-none bg-vx-guide/20 text-[#ff8ab5]">
+                    {activeOverride.label ?? "图层实时合成"}
+                  </span>
+                )}
+                {activeToolEntry && (
+                  <span
+                    className={`vx-mono text-[10px] px-1.5 py-0.5 rounded-[4px] leading-none ${
+                      activeToolEntry.tool.id === "nine-slice"
+                        ? "bg-vx-guide/18 text-[#ff8ab5]"
+                        : "bg-vx-studio/18 text-[#67c2ff]"
+                    }`}
+                  >
+                    {activeToolEntry.tool.title}
+                  </span>
+                )}
+              </div>
+
+              <div
+                className={`relative inline-flex items-center justify-center rounded-none ${
+                  activeToolEntry
+                    ? "outline outline-[1.5px] outline-vx-studio"
+                    : "outline outline-1 outline-white/[0.14]"
+                }`}
+              >
+                {imgError ? (
+                  <div className="min-w-[320px] max-w-[440px] p-6 bg-vx-rail/95 border border-vx-line rounded-[10px] flex flex-col items-center gap-3 text-center">
+                    <AlertTriangle className="w-5 h-5 text-vx-danger" />
+                    <div className="text-[12.5px] font-medium text-vx-ink">
+                      当前无法直接解码预览该文件
+                    </div>
+                    <div className="text-[11px] text-vx-ink-muted leading-relaxed">
+                      可能是文件未缓存到本地（如 NAS 离线或大文件仅索引元数据），或该文件不包含可解码的合成图像数据。你可以先下载到本地 CAS 缓存或另存副本到本地查看。
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {showLargeCacheControl && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={cachingLarge}
+                          icon={
+                            cachingLarge ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <HardDriveDownload className="w-3.5 h-3.5" />
+                            )
+                          }
+                          onClick={() => void handleCacheLargeAsset(asset)}
+                        >
+                          下载到本地缓存 (CAS)
+                        </Button>
+                      )}
+                      {asset.metadataOnly && asset.assetRef.revisionId && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={hydrating}
+                          icon={
+                            hydrating ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <HardDriveDownload className="w-3.5 h-3.5" />
+                            )
+                          }
+                          onClick={() => void handleHydrateAsset(asset)}
+                        >
+                          补拉版本实体
+                        </Button>
+                      )}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={exporting}
+                        icon={<Download className="w-3.5 h-3.5 text-vx-studio" />}
+                        onClick={() => void handleDownloadAsset(asset)}
+                      >
+                        另存副本…
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<RefreshCw className="w-3.5 h-3.5" />}
+                        onClick={() => {
+                          setImgError(false);
+                          setImgRetryTick((t) => t + 1);
+                        }}
+                      >
+                        重试
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <img
+                    ref={singleImgRef}
+                    src={displaySingleUrl}
+                    alt={asset.assetRef.relPath}
+                    crossOrigin="anonymous"
+                    draggable={false}
+                    onLoad={(e) => {
+                      setImgError(false);
+                      setNaturalSize({
+                        width: e.currentTarget.naturalWidth,
+                        height: e.currentTarget.naturalHeight,
+                      });
+                    }}
+                    onError={() => setImgError(true)}
+                    style={{ imageRendering: pixelated || zoom >= 3 ? "pixelated" : "auto" }}
+                    className="block max-w-[78vw] max-h-[74vh] object-contain select-none rounded-none"
+                  />
+                )}
+                {!imgError && imageLayerTools.map(({ pluginId, tool }) => {
+                  if (!tool.Overlay) return null;
+                  const Overlay = tool.Overlay;
+                  return (
+                    <SlotErrorBoundary key={`${pluginId}:${tool.id}`} label={tool.title}>
+                      <Overlay
+                        asset={asset}
+                        zoom={zoom}
+                        active={activeToolId === tool.id}
+                        naturalWidth={naturalSize.width || asset.width || 0}
+                        naturalHeight={naturalSize.height || asset.height || 0}
+                        imageEl={singleImgRef.current}
+                        streamUrl={ctx.host.assetUrl}
+                        onClose={() => ctx.host.contributions.setActiveCanvasToolId(null)}
+                      />
+                    </SlotErrorBoundary>
+                  );
+                })}
+              </div>
+
+              {dispW > 0 && dispH > 0 && (
+                <div
+                  style={{ transform: `translateX(-50%) scale(${1 / Math.max(0.4, zoom)})`, transformOrigin: "top center" }}
+                  className="absolute -bottom-7 left-1/2 pointer-events-none select-none px-2 py-0.5 rounded-[4px] bg-vx-studio text-vx-ink vx-mono text-[10px] font-semibold whitespace-nowrap"
+                >
+                  {dispW} × {dispH} px
+                </div>
+              )}
             </div>
 
             {/* Stage-layer CanvasTool Overlays (e.g., Sequence Frame Player, unwarped by zoom/pan) */}
@@ -693,10 +1178,32 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
             })}
           </div>
         ) : !isDiffMode && asset ? (
-          <div className="flex-1 flex flex-col items-center justify-center gap-2 bg-vx-ground/92 p-8 text-center">
+          <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground/92 p-8 text-center">
             <div className="text-[13px] font-medium text-vx-ink">{asset.assetRef.relPath}</div>
             <div className="text-[11.5px] text-vx-ink-muted">
-              当前格式（{asset.kind.toUpperCase()}）暂无已启用的查看器插件。可在「插件管理器」中启用对应格式查看器。
+              当前格式（{asset.kind.toUpperCase()}）暂无已启用的查看器插件。可在「插件管理器」中启用对应格式查看器，或直接下载原文件到本地打开。
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              {asset.metadataOnly && asset.assetRef.revisionId && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={hydrating}
+                  icon={<HardDriveDownload className="w-3.5 h-3.5 text-vx-studio" />}
+                  onClick={() => void handleHydrateAsset(asset)}
+                >
+                  拉取到本地缓存
+                </Button>
+              )}
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={exporting}
+                icon={<Download className="w-3.5 h-3.5" />}
+                onClick={() => void handleDownloadAsset(asset)}
+              >
+                下载原文件到本地
+              </Button>
             </div>
           </div>
         ) : mode === "side" ? (
@@ -793,7 +1300,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 window.addEventListener("pointermove", onM);
                 window.addEventListener("pointerup", onU);
               }}
-              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-7 h-7 rounded-full bg-vx-studio text-white flex items-center justify-center text-[11px] font-bold shadow-[0_4px_14px_rgba(13,153,255,0.5)] cursor-ew-resize"
+              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-6 h-6 rounded-full bg-vx-studio text-vx-ink flex items-center justify-center text-[10px] font-bold vx-mono shadow-[0_4px_12px_rgba(0,0,0,0.45)] cursor-ew-resize"
             >
               ⇄
             </div>
@@ -831,15 +1338,14 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 className="absolute max-w-[82%] max-h-[76%] object-contain select-none transition-opacity duration-75"
               />
             )}
-            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-[8px] border border-vx-line bg-vx-hud flex items-center gap-3 text-[11px]">
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 h-8 rounded-[10px] border border-white/[0.11] bg-vx-hud shadow-[0_10px_26px_rgba(0,0,0,0.45)] flex items-center gap-3 text-[11px]">
               <span className="text-vx-ink-soft">新版透明度</span>
-              <input
-                type="range"
+              <Slider
                 min={0}
                 max={100}
                 value={Math.round(onionOpacity * 100)}
                 onChange={(e) => setOnionOpacity(Number(e.target.value) / 100)}
-                className="w-28 accent-vx-studio"
+                className="w-28"
               />
               <span className="vx-mono text-vx-ink w-9 text-right">
                 {flashOld ? "OLD" : `${Math.round(onionOpacity * 100)}%`}
@@ -856,17 +1362,17 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
             onPointerUp={endPan}
             className="flex-1 relative flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing"
           >
-            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-[8px] border border-vx-line bg-vx-hud flex items-center gap-3 text-[11px]">
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 h-8 rounded-[10px] border border-white/[0.11] bg-vx-hud shadow-[0_10px_26px_rgba(0,0,0,0.45)] flex items-center gap-3 text-[11px]">
               <span className="text-vx-ink-soft">色差容差</span>
-              <input
-                type="range"
+              <Slider
+                tone="guide"
                 min={0}
                 max={48}
                 value={tolerance}
                 onChange={(e) => setTolerance(Number(e.target.value))}
-                className="w-24 accent-vx-guide"
+                className="w-24"
               />
-              <span className="vx-mono text-vx-ink w-6">{tolerance}</span>
+              <span className="vx-mono text-vx-ink w-6 text-right">{tolerance}</span>
               {pixelDiff && (
                 <span className="vx-mono text-[#ff8ab5]">
                   变动 {pixelDiff.changedPct.toFixed(2)}% ({pixelDiff.changedPixels.toLocaleString()} px) · Max Δ {pixelDiff.maxChannelDelta}
@@ -901,30 +1407,31 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 <Grid3X3 className="w-3.5 h-3.5" />
                 <span>像素锐利</span>
               </HudButton>
-              <HudButton onClick={cycleBg}>
+              <HudButton onClick={cycleBg} title="点击循环切换画布底色">
                 <Palette className="w-3.5 h-3.5" />
-                <span>底色:{bg}</span>
+                <span>{BG_LABELS[bg]}</span>
               </HudButton>
               <HudDivider />
               <HudButton
-                onClick={() => {
-                  setZoom(1);
-                  setPan({ x: 0, y: 0 });
-                }}
+                title="缩小"
+                onClick={() => setZoom((z) => Math.max(0.15, Number((z / 1.25).toFixed(3))))}
               >
-                <Maximize2 className="w-3.5 h-3.5" />
-                <span>1:1</span>
+                <Minus className="w-3 h-3" />
               </HudButton>
-              <span className="vx-mono text-[11px] text-vx-ink-soft px-1.5">
-                {Math.round(zoom * 100)}%
-              </span>
               <HudButton
+                title="复位 1:1 视角 (0)"
                 onClick={() => {
                   setZoom(1);
                   setPan({ x: 0, y: 0 });
                 }}
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="vx-mono text-[11px]">{Math.round(zoom * 100)}%</span>
+              </HudButton>
+              <HudButton
+                title="放大"
+                onClick={() => setZoom((z) => Math.min(16, Number((z * 1.25).toFixed(3))))}
+              >
+                <Plus className="w-3 h-3" />
               </HudButton>
 
               {/* Dynamically injected pluggable Canvas Tools from L3 plugins */}
@@ -937,6 +1444,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                       <HudButton
                         key={`${entry.pluginId}:${entry.tool.id}`}
                         active={active}
+                        tone={entry.tool.id === "nine-slice" ? "guide" : "default"}
                         title={
                           entry.tool.shortcut
                             ? `${entry.tool.title} (${entry.tool.shortcut})`
@@ -972,16 +1480,120 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
 export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
   const [asset, setAsset] = useState<AssetEntry | null>(() => ctx.host.selection.getAsset());
   const [compare, setCompare] = useState<ComparePair | null>(() => ctx.host.selection.getCompare());
+  const [exporting, setExporting] = useState(false);
+  const [hydrating, setHydrating] = useState(false);
+  const [cachingLarge, setCachingLarge] = useState(false);
+  const [cacheProgress, setCacheProgress] = useState<LargeCacheProgressEvent | null>(null);
+  const transferIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const sub = ctx.host.selection.subscribe(() => {
       setAsset(ctx.host.selection.getAsset());
       setCompare(ctx.host.selection.getCompare());
     });
-    return () => sub.dispose();
+    const subProg = ctx.host.onEvent<LargeCacheProgressEvent>("vexel://large-cache-progress", (ev) => {
+      if (transferIdRef.current && ev.transferId === transferIdRef.current) {
+        setCacheProgress(ev);
+      }
+    });
+    return () => {
+      sub.dispose();
+      subProg.dispose();
+    };
   }, [ctx]);
 
   const target = compare?.right ?? compare?.left ?? asset;
+  const cacheState = getLargeCacheState(target);
+  const showLargeCache = Boolean(
+    target && !target.assetRef.revisionId && (cacheState || target.sizeBytes >= 50 * 1024 * 1024),
+  );
+
+  const handleCacheLarge = async () => {
+    if (!target || cachingLarge) return;
+    const tid = `ins_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    transferIdRef.current = tid;
+    setCachingLarge(true);
+    setCacheProgress({
+      transferId: tid,
+      workspaceId: target.assetRef.workspaceId,
+      relPath: target.assetRef.relPath,
+      copiedBytes: 0,
+      totalBytes: target.sizeBytes,
+      percent: 0,
+      bytesPerSec: 0,
+      phase: "copying",
+    });
+    try {
+      const res = await ctx.host.call<LargeFileCacheResult>("asset", "cacheLargeFile", {
+        workspaceId: target.assetRef.workspaceId,
+        relPath: target.assetRef.relPath,
+        transferId: tid,
+      });
+      ctx.host.selection.setAsset(res.entry);
+      if (res.status === "up_to_date") {
+        ctx.host.toast("info", "本地 CAS 缓存已是最新");
+      } else if (res.status === "updated") {
+        ctx.host.toast(
+          "success",
+          `已更新本地缓存 (${formatBytes(res.entry.sizeBytes)})${
+            res.oldShaRemoved ? `，已替换旧缓存释放 ${formatBytes(res.freedBytes)}` : ""
+          }`,
+        );
+      } else {
+        ctx.host.toast("success", `已下载到本地 CAS 缓存 (${formatBytes(res.entry.sizeBytes)})`);
+      }
+    } catch (err) {
+      ctx.host.toast("error", `下载到本地缓存失败: ${String(err)}`);
+    } finally {
+      transferIdRef.current = null;
+      setCachingLarge(false);
+      setCacheProgress(null);
+    }
+  };
+
+  const handleDownload = async () => {
+    if (!target || exporting) return;
+    const defaultName = target.assetRef.relPath.split("/").pop() ?? target.assetRef.relPath;
+    const destPath = await ctx.host.saveFile("另存原文件副本到指定位置", defaultName);
+    if (!destPath) return;
+    setExporting(true);
+    try {
+      const res = await ctx.host.call<{ destPath: string; sizeBytes: number }>(
+        "asset",
+        "exportFile",
+        {
+          workspaceId: target.assetRef.workspaceId,
+          relPath: target.assetRef.relPath,
+          sha256:
+            target.assetRef.locator.kind === "cas" ? target.assetRef.locator.sha256 : undefined,
+          destPath,
+        },
+      );
+      ctx.host.toast("success", `已另存副本 (${formatBytes(res.sizeBytes)}) → ${res.destPath}`);
+    } catch (err) {
+      ctx.host.toast("error", `另存副本失败: ${String(err)}`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleHydrate = async () => {
+    if (!target || !target.assetRef.revisionId || hydrating) return;
+    setHydrating(true);
+    try {
+      const updated = await ctx.host.call<AssetEntry>("snapshot", "hydrate", {
+        workspaceId: target.assetRef.workspaceId,
+        revId: target.assetRef.revisionId,
+        relPath: target.assetRef.relPath,
+      });
+      ctx.host.selection.setAsset(updated);
+      ctx.host.toast("success", `已补拉到本地 CAS 缓存：${target.assetRef.relPath}`);
+    } catch (err) {
+      ctx.host.toast("error", `补拉到本地缓存失败: ${String(err)}`);
+    } finally {
+      setHydrating(false);
+    }
+  };
 
   return (
     <InspectorSection
@@ -994,16 +1606,22 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
           <span>选中任意资产查看实时参数</span>
         </div>
       ) : (
-        <div className="flex flex-col gap-1.5 text-[11.5px]">
+        <div className="flex flex-col gap-2 text-[11.5px]">
           <div className="vx-mono text-[11px] text-vx-ink break-all">
             {target.assetRef.relPath}
           </div>
-          <div className="flex justify-between text-vx-ink-soft">
-            <span>分辨率</span>
-            <span className="vx-mono text-vx-ink">
-              {target.width && target.height ? `${target.width} × ${target.height} px` : "—"}
-            </span>
-          </div>
+          {target.width && target.height ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              <div className="h-[26px] px-2 rounded-[6px] border border-vx-line bg-vx-ground flex items-center justify-between vx-mono text-[11px]">
+                <span className="text-[10px] text-vx-ink-muted">W</span>
+                <span className="text-vx-ink">{target.width}</span>
+              </div>
+              <div className="h-[26px] px-2 rounded-[6px] border border-vx-line bg-vx-ground flex items-center justify-between vx-mono text-[11px]">
+                <span className="text-[10px] text-vx-ink-muted">H</span>
+                <span className="text-vx-ink">{target.height}</span>
+              </div>
+            </div>
+          ) : null}
           <div className="flex justify-between text-vx-ink-soft">
             <span>体积</span>
             <span className="vx-mono text-vx-ink">{formatBytes(target.sizeBytes)}</span>
@@ -1014,16 +1632,120 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
               {target.mimeType}
             </span>
           </div>
-          <div className="pt-1 flex gap-1.5">
-            <Button
-              variant="secondary"
-              size="sm"
-              className="flex-1"
-              icon={<Sparkles className="w-3 h-3 text-vx-studio" />}
-              onClick={() => ctx.host.selection.openInspect(target)}
-            >
-              舞台检视
-            </Button>
+          {cacheState && (
+            <div className="flex items-center justify-between text-vx-ink-soft">
+              <span>CAS 单槽缓存</span>
+              <StatusPill
+                tone={
+                  cacheState === "cached"
+                    ? "approved"
+                    : cacheState === "stale"
+                      ? "pending"
+                      : "synced"
+                }
+              >
+                {cacheState === "cached"
+                  ? "已缓存"
+                  : cacheState === "stale"
+                    ? "源端有更新"
+                    : "未缓存"}
+              </StatusPill>
+            </div>
+          )}
+          {!cacheState && target.metadataOnly && (
+            <div className="flex items-center justify-between text-vx-ink-soft">
+              <span>本地缓存</span>
+              <StatusPill tone="synced">仅元数据</StatusPill>
+            </div>
+          )}
+          {cacheProgress && (
+            <div className="flex flex-col gap-1 pt-0.5">
+              <div className="flex justify-between text-[10px] vx-mono text-vx-ink-muted">
+                <span>
+                  {formatBytes(cacheProgress.copiedBytes)} / {formatBytes(cacheProgress.totalBytes)}
+                </span>
+                <span className="text-[#8fd3ff]">{cacheProgress.percent.toFixed(0)}%</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  className="h-full bg-vx-studio transition-[width] duration-100 ease-out"
+                  style={{ width: `${Math.max(0, Math.min(100, cacheProgress.percent))}%` }}
+                />
+              </div>
+            </div>
+          )}
+          <div className="pt-0.5 flex flex-col gap-1.5">
+            {showLargeCache && (
+              <Button
+                variant={cacheState === "cached" ? "secondary" : "primary"}
+                size="sm"
+                className="w-full"
+                disabled={cachingLarge}
+                icon={
+                  cachingLarge ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : cacheState === "cached" ? (
+                    <RefreshCw className="w-3 h-3 text-[#6ee7b7]" />
+                  ) : (
+                    <HardDriveDownload className="w-3 h-3" />
+                  )
+                }
+                onClick={() => void handleCacheLarge()}
+              >
+                {cachingLarge
+                  ? `下载到 CAS 中 ${(cacheProgress?.percent ?? 0).toFixed(0)}%`
+                  : cacheState === "stale"
+                    ? "更新本地 CAS 缓存"
+                    : cacheState === "cached"
+                      ? "检查本地缓存更新"
+                      : "下载到本地 CAS 缓存"}
+              </Button>
+            )}
+            <div className="flex gap-1.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                className="flex-1"
+                icon={<Sparkles className="w-3 h-3 text-vx-studio" />}
+                onClick={() => ctx.host.selection.openInspect(target)}
+              >
+                舞台检视
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="flex-1"
+                disabled={exporting}
+                icon={
+                  exporting ? (
+                    <Loader2 className="w-3 h-3 animate-spin text-vx-studio" />
+                  ) : (
+                    <Download className="w-3 h-3 text-vx-studio" />
+                  )
+                }
+                onClick={() => void handleDownload()}
+              >
+                {exporting ? "导出中..." : "另存副本…"}
+              </Button>
+            </div>
+            {target.metadataOnly && target.assetRef.revisionId && (
+              <Button
+                variant="primary"
+                size="sm"
+                className="w-full"
+                disabled={hydrating}
+                icon={
+                  hydrating ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <HardDriveDownload className="w-3 h-3" />
+                  )
+                }
+                onClick={() => void handleHydrate()}
+              >
+                {hydrating ? "正在补拉实体..." : "补拉快照版本实体"}
+              </Button>
+            )}
           </div>
         </div>
       )}

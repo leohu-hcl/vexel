@@ -1,9 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/artvault-core",
-    "crates/artvault-cli",
-    "src-tauri",
     "crates/vexel-kernel",
     "crates/vexel-primitives",
     "crates/vexel-rpc-bridge",
@@ -34,20 +31,19 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 hex = "0.4"
+flate2 = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 walkdir = "2"
 rayon = "1.10"
 globset = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "tga", "exr"] }
 resvg = "0.44"
-psd = "0.3"
 base64 = "0.22"
 directories = "5"
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 oar-ocr = "0.11.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-artvault-core = { path = "crates/artvault-core" }
 vexel-kernel = { path = "crates/vexel-kernel" }
 vexel-primitives = { path = "crates/vexel-primitives" }
 vexel-rpc-bridge = { path = "crates/vexel-rpc-bridge" }
@@ -58,3 +54,16 @@ vexel-plugin-snapshot = { path = "crates/vexel-plugin-snapshot" }
 vexel-plugin-nas = { path = "crates/vexel-plugin-nas" }
 vexel-plugin-review = { path = "crates/vexel-plugin-review" }
 vexel-plugin-agent = { path = "crates/vexel-plugin-agent" }
+
+# Keep interactive PSD compositing, thumbnail decoding, and PNG encoding fast even in `tauri dev`
+[profile.dev.package.vexel-plugin-media]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3

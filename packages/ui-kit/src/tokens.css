@@ -1,6 +1,8 @@
 /* Vexel Design System Tokens — derived directly from taste/vexel/index.html (Linear × Figma) */
 
 :root {
+  color-scheme: dark;
+
   --vx-ground: #08090a;
   --vx-rail: #0f1011;
   --vx-surface: #131416;
@@ -13,10 +15,12 @@
   --vx-ink-muted: #62666d;
 
   --vx-line: rgba(255, 255, 255, 0.08);
+  --vx-line-hover: rgba(255, 255, 255, 0.14);
   --vx-line-strong: #23252a;
 
   --vx-accent: #5e6ad2;
   --vx-accent-hover: #6c77e0;
+  --vx-accent-active: #505bc0;
   --vx-studio: #0d99ff;
   --vx-guide: #ff4d8d;
 
@@ -30,6 +34,7 @@
 
   --vx-radius-sm: 4px;
   --vx-radius: 6px;
+  --vx-radius-card: 8px;
   --vx-radius-hud: 10px;
   --vx-ease: cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
@@ -66,12 +71,51 @@ body,
   background-color: var(--vx-ground);
   color: var(--vx-ink);
   font-family: var(--vx-sans);
+  font-size: 12px;
+  line-height: 17px;
+  letter-spacing: -0.01em;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background-color: rgba(13, 153, 255, 0.28);
+  color: var(--vx-ink);
+}
+
+select option {
+  background-color: var(--vx-rail);
+  color: var(--vx-ink);
+}
+
+/* Global accessible focus ring fallback for custom interactive elements */
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid var(--vx-studio);
+  outline-offset: 1px;
+}
+
+.vx-display {
+  font-family: var(--vx-display);
 }
 
 .vx-mono {
   font-family: var(--vx-mono);
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.vx-eyebrow {
+  font-family: var(--vx-sans);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--vx-ink-muted);
 }
 
 .vx-checkerboard {
@@ -83,6 +127,43 @@ body,
     linear-gradient(-45deg, transparent 75%, #202226 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.vx-no-scrollbar {
+  scrollbar-width: none;
+}
+.vx-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Sleek Linear × Figma range slider */
+.vx-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.vx-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--vx-elevated);
+}
+.vx-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4.5px;
+  border-radius: 999px;
+  background: var(--vx-ink);
+  border: 1.5px solid var(--vx-studio);
+  transition: transform 120ms var(--vx-ease), background-color 120ms var(--vx-ease);
+}
+.vx-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+.vx-slider[data-tone="guide"]::-webkit-slider-thumb {
+  border-color: var(--vx-guide);
 }
 
 /* Linear-measured subtle scrollbars */

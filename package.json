@@ -16,15 +16,13 @@
     "v2:tauri:dev": "node scripts/run-v2-tauri.mjs dev",
     "v2:tauri:build": "node scripts/run-v2-tauri.mjs build --bundles nsis",
     "v2:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-vexel-installer.ps1",
-    "dev:frontend": "npm --prefix frontend run dev",
-    "build:frontend": "npm --prefix frontend run build",
-    "tauri": "tauri",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
-    "build:installer": "make-installer.bat",
-    "build:release": "npm --prefix frontend run build && cargo build --release -p artvault-cli -p artvault-desktop --features artvault-desktop/custom-protocol",
-    "cli:build": "cargo build --release -p artvault-cli",
-    "test:core": "cargo test -p artvault-core -p artvault-cli"
+    "dev": "npm run v2:dev",
+    "build": "npm run v2:build",
+    "typecheck": "npm run v2:typecheck",
+    "test:rust": "npm run v2:test:rust",
+    "tauri:dev": "npm run v2:tauri:dev",
+    "tauri:build": "npm run v2:tauri:build",
+    "installer": "npm run v2:installer"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.5.0"

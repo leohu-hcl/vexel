@@ -19,7 +19,17 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { Button, ConfirmDialog, Input, NumericField, SegmentedControl, StatusPill } from "@vexel/ui-kit";
+import {
+  Button,
+  Checkbox,
+  ConfirmDialog,
+  Input,
+  NumericField,
+  SegmentedControl,
+  Select,
+  StatusPill,
+  ViewHeader,
+} from "@vexel/ui-kit";
 import type {
   NasHealthResult,
   NasPollResult,
@@ -293,52 +303,57 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
 
   return (
     <div className="flex-1 h-full flex flex-col bg-vx-ground overflow-hidden">
-      {/* Header Bar */}
-      <div className="h-11 px-5 border-b border-vx-line-strong bg-vx-rail flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <Server className="w-4 h-4 text-vx-studio" />
-          <span className="text-[13px] font-semibold text-vx-ink">NAS 共享目录同步源</span>
-          <span className="vx-mono text-[10.5px] text-vx-ink-muted">
-            UNC 长路径 · 防半图稳定窗口 · 自动组合 CAS 快照
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            title={storageDir ? `当前本地快照存储仓：${storageDir}` : "更改本地快照存储目录或清理空间"}
-            icon={<HardDrive className="w-3.5 h-3.5 text-vx-studio" />}
-            onClick={() => ctx.host.openStorageSettings()}
-          >
-            本地快照仓
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={pollingAll || nasList.length === 0}
-            icon={<RefreshCw className={`w-3.5 h-3.5 ${pollingAll ? "animate-spin" : ""}`} />}
-            onClick={handlePollAll}
-          >
-            全部巡检
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<Plus className="w-3.5 h-3.5" />}
-            onClick={() => setShowAdd((v) => !v)}
-          >
-            绑定 NAS 目录
-          </Button>
-        </div>
-      </div>
+      {/* Unified 40px ViewHeader */}
+      <ViewHeader
+        left={
+          <>
+            <Server className="w-4 h-4 text-vx-studio shrink-0" />
+            <span className="vx-display text-[13px] font-semibold tracking-[-0.015em] text-vx-ink whitespace-nowrap">
+              NAS 共享目录同步源
+            </span>
+            <span className="vx-mono text-[10.5px] text-vx-ink-muted truncate hidden md:inline">
+              UNC 长路径 · 防半图稳定窗口 · 自动挂载 CAS 快照
+            </span>
+          </>
+        }
+        right={
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              title={storageDir ? `当前本地快照存储仓：${storageDir}` : "更改本地快照存储目录或清理空间"}
+              icon={<HardDrive className="w-3.5 h-3.5 text-vx-ink-soft" />}
+              onClick={() => ctx.host.openStorageSettings()}
+            >
+              本地快照仓
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={pollingAll || nasList.length === 0}
+              icon={<RefreshCw className={`w-3.5 h-3.5 ${pollingAll ? "animate-spin" : ""}`} />}
+              onClick={handlePollAll}
+            >
+              全部巡检
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Plus className="w-3.5 h-3.5" />}
+              onClick={() => setShowAdd((v) => !v)}
+            >
+              绑定 NAS 目录
+            </Button>
+          </>
+        }
+      />
 
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-6">
         <div className="max-w-4xl mx-auto flex flex-col gap-5">
           {/* Add New NAS Binding Form */}
           {(showAdd || nasList.length === 0) && (
-            <div className="rounded-[9px] border border-vx-line-strong bg-vx-rail p-5 flex flex-col gap-4">
+            <div className="rounded-[8px] border border-vx-line-strong bg-vx-rail p-5 flex flex-col gap-4">
               <div className="flex items-center justify-between">
                 <div className="text-[13px] font-semibold text-vx-ink">
                   绑定新的 NAS / SMB 共享目录
@@ -388,7 +403,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 </div>
 
                 {/* Workspace creation mode: default vs custom name */}
-                <div className="rounded-[7px] border border-vx-line bg-vx-surface/80 p-3 flex flex-col gap-2.5">
+                <div className="rounded-[6px] border border-vx-line bg-vx-surface p-3 flex flex-col gap-2.5">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-[11.5px] font-medium text-vx-ink">工作区命名方式</span>
                     <SegmentedControl
@@ -489,15 +504,16 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 items-end">
                 <div className="flex flex-col gap-1">
                   <span className="text-[10.5px] text-vx-ink-muted">巡检模式</span>
-                  <select
+                  <Select
+                    size="sm"
                     value={newMode}
                     onChange={(e) => setNewMode(e.target.value as NasTriggerMode)}
-                    className="h-[26px] px-2 rounded-[5px] border border-vx-line bg-vx-ground text-[11.5px] text-vx-ink outline-none"
+                    className="h-[26px] bg-vx-ground text-[11.5px]"
                   >
                     <option value="watch_notify">定时巡检通知</option>
                     <option value="auto_ingest">定时自动入库</option>
                     <option value="manual">仅手动扫描</option>
-                  </select>
+                  </Select>
                 </div>
                 <NumericField
                   prefix="周期(分)"
@@ -523,15 +539,11 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
               </div>
 
               <div className="flex items-center justify-between pt-1">
-                <label className="inline-flex items-center gap-2 text-[11.5px] text-vx-ink-soft cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={newInitialSnap}
-                    onChange={(e) => setNewInitialSnap(e.target.checked)}
-                    className="accent-vx-studio"
-                  />
-                  <span>绑定后立即创建初始快照基线 (r001)</span>
-                </label>
+                <Checkbox
+                  checked={newInitialSnap}
+                  onChange={setNewInitialSnap}
+                  label="绑定后立即创建初始快照基线 (r001)"
+                />
 
                 <div className="flex gap-2">
                   {nasList.length > 0 && (
@@ -570,7 +582,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
             return (
               <div
                 key={ws.id}
-                className="rounded-[9px] border border-vx-line-strong bg-vx-surface p-4 flex flex-col gap-3"
+                className="rounded-[8px] border border-vx-line-strong bg-vx-surface p-4 flex flex-col gap-3"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -597,7 +609,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                             title="保存新名称"
                             disabled={isBusy}
                             onClick={() => void handleConfirmRename(ws.id)}
-                            className="w-6 h-6 rounded-[5px] bg-vx-studio/20 text-vx-studio hover:bg-vx-studio/30 inline-flex items-center justify-center cursor-pointer"
+                            className="w-6 h-6 rounded-[6px] bg-vx-studio/20 text-vx-studio hover:bg-vx-studio/30 inline-flex items-center justify-center cursor-pointer transition-colors duration-120"
                           >
                             <Check className="w-3.5 h-3.5" />
                           </button>
@@ -608,7 +620,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                               setRenamingId(null);
                               setRenameDraft("");
                             }}
-                            className="w-6 h-6 rounded-[5px] bg-white/[0.05] text-vx-ink-muted hover:text-vx-ink inline-flex items-center justify-center cursor-pointer"
+                            className="w-6 h-6 rounded-[6px] bg-white/[0.05] text-vx-ink-muted hover:text-vx-ink inline-flex items-center justify-center cursor-pointer transition-colors duration-120"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -673,30 +685,8 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      icon={<History className="w-3 h-3" />}
-                      onClick={() => {
-                        ctx.host.workspaces.setActive(ws.id);
-                        ctx.host.focusView("versioning");
-                      }}
-                    >
-                      时间轴
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={<ClipboardCheck className="w-3 h-3" />}
-                      onClick={() => {
-                        ctx.host.workspaces.setActive(ws.id);
-                        ctx.host.focusView("workflow-review");
-                      }}
-                    >
-                      审核门禁
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="studio"
                       disabled={isBusy}
-                      icon={<Camera className="w-3 h-3" />}
+                      icon={<Camera className="w-3 h-3 text-vx-studio" />}
                       onClick={() => void handlePollOne(ws, true)}
                     >
                       入库快照
@@ -710,6 +700,29 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     >
                       巡检
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<History className="w-3 h-3" />}
+                      onClick={() => {
+                        ctx.host.workspaces.setActive(ws.id);
+                        ctx.host.focusView("versioning");
+                      }}
+                    >
+                      时间轴
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<ClipboardCheck className="w-3 h-3" />}
+                      onClick={() => {
+                        ctx.host.workspaces.setActive(ws.id);
+                        ctx.host.focusView("workflow-review");
+                      }}
+                    >
+                      审核门禁
+                    </Button>
+                    <span className="w-px h-4 bg-vx-line mx-0.5" />
                     <Button
                       size="sm"
                       variant="ghost"
@@ -755,7 +768,8 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 {isEditing && editDraft && (
                   <div className="pt-2 border-t border-vx-line flex flex-col gap-2.5">
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                      <select
+                      <Select
+                        size="sm"
                         value={editDraft.triggerMode}
                         onChange={(e) =>
                           setEditDraft({
@@ -763,12 +777,12 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                             triggerMode: e.target.value as NasTriggerMode,
                           })
                         }
-                        className="h-[26px] px-2 rounded-[5px] border border-vx-line bg-vx-ground text-[11px] text-vx-ink outline-none"
+                        className="h-[26px] bg-vx-ground text-[11px]"
                       >
                         <option value="watch_notify">定时巡检通知</option>
                         <option value="auto_ingest">定时自动入库</option>
                         <option value="manual">仅手动扫描</option>
-                      </select>
+                      </Select>
                       <NumericField
                         prefix="周期(分)"
                         value={editDraft.pollIntervalMinutes}

@@ -7,7 +7,7 @@ const workflowAgentPlugin: VexelPlugin = {
   activate(ctx) {
     ctx.registerActivityRail({
       id: "workflow-agent",
-      title: "AI Agent 联合审图",
+      title: "AI 审图",
       icon: <Bot className="w-4 h-4" />,
       order: 35,
       renderView: makeAgentWorkflowView(ctx),

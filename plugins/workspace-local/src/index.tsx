@@ -6,7 +6,7 @@ export const workspaceLocalPlugin: VexelPlugin = {
   activate(ctx) {
     ctx.registerActivityRail({
       id: "launchpad",
-      title: "资产画廊与工作区",
+      title: "资产画廊",
       icon: <FolderOpen className="w-4 h-4" />,
       order: 10,
       renderView: () => <LocalWorkspaceView ctx={ctx} />,

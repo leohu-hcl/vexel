@@ -10,7 +10,7 @@ const viewerSpinePlugin: VexelPlugin = {
     ctx.registerViewer({
       id: "spine-webgl",
       title: "Spine WebGL",
-      extensions: ["skel", "atlas"],
+      extensions: ["skel", "atlas", "skel.bytes", "atlas.txt"],
       priority: 100,
       Component: BoundSpineViewer,
     });
@@ -19,7 +19,7 @@ const viewerSpinePlugin: VexelPlugin = {
       id: "spine-webgl-json",
       title: "Spine WebGL",
       extensions: ["json"],
-      priority: 40,
+      priority: 70,
       Component: BoundSpineViewer,
     });
   },

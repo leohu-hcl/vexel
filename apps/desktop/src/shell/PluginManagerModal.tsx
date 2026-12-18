@@ -220,7 +220,7 @@ export function PluginManagerModal({
             <div className="flex items-center gap-2.5">
               <Blocks className="w-4 h-4 text-vx-studio" />
               <div>
-                <h2 className="text-[14px] font-semibold text-vx-ink">
+                <h2 className="vx-display text-[14px] font-semibold tracking-[-0.015em] text-vx-ink">
                   L3 插件管理器 · Plugin Ecosystem
                 </h2>
                 <p className="text-[11px] text-vx-ink-muted">
@@ -302,7 +302,7 @@ export function PluginManagerModal({
                                 await refreshSidecars();
                                 pushToast("info", `已手动休眠 ${id} 后端进程`);
                               }}
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white/[0.06] text-vx-ink-soft hover:text-vx-ink cursor-pointer"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[4px] bg-white/[0.06] text-vx-ink-soft hover:text-vx-ink cursor-pointer transition-colors duration-120"
                             >
                               <Square className="w-2.5 h-2.5" /> 停止进程
                             </button>

@@ -57,6 +57,14 @@ export interface CasStorageHealth {
   orphanFiles: number;
   orphanBytes: number;
   missingBlobs: number;
+  largeCacheFiles: number;
+  largeCacheBytes: number;
+}
+
+export interface LargeCacheEvictReport {
+  evictedEntries: number;
+  removedBlobs: number;
+  reclaimedBytes: number;
 }
 
 export interface CasVerifyReport {
@@ -178,11 +186,12 @@ let mockPlugins: InstalledPluginRecord[] = [
       author: "Vexel Core",
       description: "虚拟化资产网格、交互看图台与并排/卷帘/洋葱皮/像素差对比。",
       activationEvents: ["onStartup"],
-      capabilities: ["assets:read", "image:primitives", "clipboard:write", "storage:plugin-kv"],
+      capabilities: ["assets:read", "fs:workspace-read", "image:primitives", "clipboard:write", "storage:plugin-kv"],
     },
     enabled: true,
     approvedCapabilities: [
       "assets:read",
+      "fs:workspace-read",
       "image:primitives",
       "clipboard:write",
       "storage:plugin-kv",
@@ -275,7 +284,7 @@ let mockPlugins: InstalledPluginRecord[] = [
       apiVersion: VEXEL_PLUGIN_API_VERSION,
       tier: "built_in",
       author: "Vexel Core",
-      description: "通用 SHA-256 CAS 去重快照、基线锁定 📌、From→To 跨版本累积 Diff 与单文件演变历史。",
+      description: "通用 SHA-256 CAS 去重快照、基线锁定、From→To 跨版本累积 Diff 与单文件演变历史。",
       activationEvents: ["onStartup"],
       capabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
     },
@@ -599,6 +608,8 @@ export const hostApi = {
         orphanFiles: 0,
         orphanBytes: 0,
         missingBlobs: 0,
+        largeCacheFiles: 0,
+        largeCacheBytes: 0,
       },
       mediaCacheFiles: 0,
       mediaCacheBytes: 0,
@@ -629,6 +640,13 @@ export const hostApi = {
       return invoke<CasGcReport>("host_gc_cas");
     }
     throw new Error("CAS 孤立对象清理需在 Tauri 桌面端中运行");
+  },
+
+  async clearLargeCache(): Promise<LargeCacheEvictReport> {
+    if (isTauriEnv()) {
+      return invoke<LargeCacheEvictReport>("host_clear_large_cache");
+    }
+    return { evictedEntries: 0, removedBlobs: 0, reclaimedBytes: 0 };
   },
 
   async clearMediaCache(): Promise<ClearCacheReport> {
@@ -702,6 +720,10 @@ export const hostApi = {
         } as T;
       }
       throw new Error("本地目录读写需在 Tauri 桌面端（npm run v2:tauri:dev）中运行");
+    }
+    if (namespace === "asset") {
+      mockCheckCap(pluginId, "assets:read");
+      throw new Error("原文件导出与下载需在 Tauri 桌面端（npm run v2:tauri:dev）中运行");
     }
     if (namespace === "media") {
       mockCheckCap(pluginId, "image:primitives");

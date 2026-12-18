@@ -1,5 +1,10 @@
 import { create } from "zustand";
-import type { AssetEntry, ComparePair, WorkspaceConfig } from "@vexel/sdk";
+import type {
+  AssetEntry,
+  ComparePair,
+  StagePreviewOverride,
+  WorkspaceConfig,
+} from "@vexel/sdk";
 import { hostApi } from "./hostApi";
 
 interface WorkspaceRuntimeState {
@@ -10,6 +15,7 @@ interface WorkspaceRuntimeState {
   selectedAsset: AssetEntry | null;
   comparePair: ComparePair | null;
   inspectList: AssetEntry[];
+  previewOverride: StagePreviewOverride | null;
   storageModalOpen: boolean;
 
   refreshWorkspaces: () => Promise<WorkspaceConfig[]>;
@@ -24,6 +30,7 @@ interface WorkspaceRuntimeState {
   openInspect: (asset: AssetEntry, list?: AssetEntry[]) => void;
   openCompare: (pair: ComparePair) => void;
   stepInspect: (delta: -1 | 1) => boolean;
+  setPreviewOverride: (override: StagePreviewOverride | null) => void;
 }
 
 function sameAsset(a: AssetEntry, b: AssetEntry): boolean {
@@ -42,6 +49,7 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   selectedAsset: null,
   comparePair: null,
   inspectList: [],
+  previewOverride: null,
   storageModalOpen: false,
 
   refreshWorkspaces: async () => {
@@ -100,8 +108,23 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
       };
     }),
 
-  setSelectedAsset: (asset) => set({ selectedAsset: asset }),
-  setComparePair: (pair) => set({ comparePair: pair }),
+  setSelectedAsset: (asset) =>
+    set((s) => {
+      const keepOverride =
+        asset &&
+        s.previewOverride &&
+        s.previewOverride.workspaceId === asset.assetRef.workspaceId &&
+        s.previewOverride.relPath === asset.assetRef.relPath &&
+        (s.previewOverride.revisionId ?? null) === (asset.assetRef.revisionId ?? null);
+      return {
+        selectedAsset: asset,
+        previewOverride: keepOverride ? s.previewOverride : null,
+        inspectList: asset
+          ? s.inspectList.map((it) => (sameAsset(it, asset) ? asset : it))
+          : s.inspectList,
+      };
+    }),
+  setComparePair: (pair) => set({ comparePair: pair, previewOverride: null }),
 
   openInspect: (asset, list) =>
     set((s) => {
@@ -109,11 +132,12 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
         list !== undefined
           ? list
           : s.inspectList.some((it) => sameAsset(it, asset))
-            ? s.inspectList
+            ? s.inspectList.map((it) => (sameAsset(it, asset) ? asset : it))
             : [];
       return {
         selectedAsset: asset,
         comparePair: null,
+        previewOverride: null,
         inspectList: nextList,
         previousViewId:
           s.activeViewId !== "image-diff" ? s.activeViewId : s.previousViewId,
@@ -124,6 +148,7 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   openCompare: (pair) =>
     set((s) => ({
       comparePair: pair,
+      previewOverride: null,
       selectedAsset: pair.right ?? pair.left,
       previousViewId:
         s.activeViewId !== "image-diff" ? s.activeViewId : s.previousViewId,
@@ -137,7 +162,9 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
     if (idx < 0) return false;
     const nextIdx = idx + delta;
     if (nextIdx < 0 || nextIdx >= inspectList.length) return false;
-    set({ selectedAsset: inspectList[nextIdx], comparePair: null });
+    set({ selectedAsset: inspectList[nextIdx], comparePair: null, previewOverride: null });
     return true;
   },
+
+  setPreviewOverride: (override) => set({ previewOverride: override }),
 }));

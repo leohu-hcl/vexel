@@ -155,7 +155,7 @@ export function NineSliceOverlay({
       >
         <div
           className={`w-[1.5px] h-full ${
-            draggingEdge === "left" ? "bg-[#ff4d8d] shadow-[0_0_8px_#ff4d8d]" : "bg-[#ff4d8d]/85 group-hover:bg-[#ff4d8d]"
+            draggingEdge === "left" ? "bg-[#ff4d8d] w-[2px]" : "bg-[#ff4d8d]/85 group-hover:bg-[#ff4d8d]"
           }`}
         />
       </div>
@@ -168,7 +168,7 @@ export function NineSliceOverlay({
       >
         <div
           className={`w-[1.5px] h-full ${
-            draggingEdge === "right" ? "bg-[#ff4d8d] shadow-[0_0_8px_#ff4d8d]" : "bg-[#ff4d8d]/85 group-hover:bg-[#ff4d8d]"
+            draggingEdge === "right" ? "bg-[#ff4d8d] w-[2px]" : "bg-[#ff4d8d]/85 group-hover:bg-[#ff4d8d]"
           }`}
         />
       </div>
@@ -181,7 +181,7 @@ export function NineSliceOverlay({
       >
         <div
           className={`h-[1.5px] w-full ${
-            draggingEdge === "top" ? "bg-[#ff4d8d] shadow-[0_0_8px_#ff4d8d]" : "bg-[#ff4d8d]/85 group-hover:bg-[#ff4d8d]"
+            draggingEdge === "top" ? "bg-[#ff4d8d] h-[2px]" : "bg-[#ff4d8d]/85 group-hover:bg-[#ff4d8d]"
           }`}
         />
       </div>
@@ -194,7 +194,7 @@ export function NineSliceOverlay({
       >
         <div
           className={`h-[1.5px] w-full ${
-            draggingEdge === "bottom" ? "bg-[#ff4d8d] shadow-[0_0_8px_#ff4d8d]" : "bg-[#ff4d8d]/85 group-hover:bg-[#ff4d8d]"
+            draggingEdge === "bottom" ? "bg-[#ff4d8d] h-[2px]" : "bg-[#ff4d8d]/85 group-hover:bg-[#ff4d8d]"
           }`}
         />
       </div>

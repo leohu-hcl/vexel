@@ -9,7 +9,7 @@ const versioningPlugin: VexelPlugin = {
       id: "versioning",
       title: "版本时间轴",
       icon: <History className="w-4 h-4" />,
-      order: 20,
+      order: 25,
       renderView: () => <VersioningView ctx={ctx} />,
     });
 

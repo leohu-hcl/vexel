@@ -1,18 +1,25 @@
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from "./components/Button";
 export {
+  Checkbox,
   Input,
   Kbd,
   NumericField,
   SegmentedControl,
+  Select,
+  Slider,
+  Textarea,
   type SegmentedOption,
+  type SelectProps,
 } from "./components/Controls";
 export {
+  EmptyState,
   FloatingHud,
   HudButton,
   HudDivider,
   IconRailButton,
   InspectorSection,
   StatusPill,
+  ViewHeader,
   type StatusTone,
 } from "./components/StudioChrome";
 export { PermissionDialog, type PermissionItem } from "./components/PermissionDialog";

@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Copy, Download, Loader2, ScanText } from "lucide-react";
-import { Button, InspectorSection, StatusPill } from "@vexel/ui-kit";
+import { Button, InspectorSection, Select, StatusPill } from "@vexel/ui-kit";
 import type {
   CanvasToolOverlayProps,
   InspectorPanelProps,
@@ -56,7 +56,7 @@ export function OcrOverlay({
             className={`absolute pointer-events-auto cursor-pointer border transition-colors ${
               selected
                 ? "border-vx-studio bg-vx-studio/28 ring-1 ring-vx-studio"
-                : "border-amber-400/80 bg-amber-400/14 hover:bg-vx-studio/22 hover:border-vx-studio"
+                : "border-vx-warn/80 bg-vx-warn/14 hover:bg-vx-studio/22 hover:border-vx-studio"
             }`}
           />
         );
@@ -164,16 +164,17 @@ export function OcrInspector({
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2 text-[11px]">
           <span className="text-vx-ink-soft">PP-OCRv5 规格</span>
-          <select
+          <Select
+            size="sm"
             value={snap.ocrVariant}
             onChange={(e) =>
               canvasToolsStore.patch({ ocrVariant: e.target.value as OcrModelVariant })
             }
-            className="h-6 bg-vx-surface border border-vx-line rounded-[5px] px-1.5 vx-mono text-[10.5px] text-vx-ink outline-none cursor-pointer"
+            className="vx-mono text-[10.5px]"
           >
             <option value="mobile">Mobile (~21MB)</option>
             <option value="server">Server (~172MB)</option>
-          </select>
+          </Select>
         </div>
 
         <div className="flex gap-1.5">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ClipboardCheck } from "lucide-react";
-import { SegmentedControl } from "@vexel/ui-kit";
+import { EmptyState, SegmentedControl, ViewHeader } from "@vexel/ui-kit";
 import type { PluginContext, WorkspaceConfig, WorkspaceReviewConfig } from "@vexel/sdk";
 import { ReviewGateTab } from "./ReviewGateTab";
 import { LintGovernanceTab } from "./LintGovernanceTab";
@@ -93,52 +93,37 @@ export function makeReviewWorkflowView(ctx: PluginContext) {
 
     if (!effectiveWorkspace) {
       return (
-        <div className="flex-1 flex flex-col items-center justify-center gap-2 text-vx-ink-muted bg-vx-ground/90">
-          <ClipboardCheck className="w-8 h-8 opacity-40" />
-          <p className="text-[13px] text-vx-ink-soft">请先在顶部或左侧打开任意本地或 NAS 工作区</p>
-          <p className="text-[11.5px]">无需启用快照，普通本地美术目录也可以直接打标审核、规范体检与同步导出。</p>
-        </div>
+        <EmptyState
+          icon={<ClipboardCheck className="w-5 h-5" />}
+          title="审核门禁与交付管线"
+          description="请先在顶部或左侧打开任意本地或 NAS 工作区。无需启用快照，普通本地美术目录也可直接打标审核、规范体检与同步导出。"
+        />
       );
     }
 
     return (
-      <div className="flex-1 min-h-0 flex flex-col bg-vx-ground/92">
-        <div className="h-10 px-4 border-b border-vx-line bg-vx-rail flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <ClipboardCheck className="w-4 h-4 text-vx-studio shrink-0" />
-            {selectableWorkspaces.length > 0 ? (
-              <select
-                value={effectiveWorkspace.id}
-                onChange={(e) => ctx.host.workspaces.setActive(e.target.value)}
-                title="切换当前审核工作区"
-                className="h-7 px-2 max-w-[240px] rounded-[6px] border border-vx-line bg-vx-surface text-[12px] font-medium text-vx-ink outline-none cursor-pointer"
-              >
-                {selectableWorkspaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.sourceKind === "nas" ? "[NAS] " : "[Local] "}
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
+      <div className="flex-1 min-h-0 flex flex-col bg-vx-ground">
+        <ViewHeader
+          left={
+            <>
+              <ClipboardCheck className="w-4 h-4 text-vx-studio shrink-0" />
               <span className="text-[12.5px] font-semibold text-vx-ink truncate">
-                {effectiveWorkspace.name}
+                审核门禁与交付
               </span>
-            )}
-            <span className="text-[12px] text-vx-ink-muted truncate hidden sm:inline">
-              · 审核门禁与交付管线
-            </span>
-          </div>
-          <SegmentedControl
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: "gate", label: "审核门禁" },
-              { value: "lint", label: "切图体检与治理" },
-              { value: "sync", label: "Unity 同步 / 报告 / Webhook" },
-            ]}
-          />
-        </div>
+            </>
+          }
+          right={
+            <SegmentedControl
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: "gate", label: "门禁" },
+                { value: "lint", label: "切图体检" },
+                { value: "sync", label: "同步与报告" },
+              ]}
+            />
+          }
+        />
 
         {tab === "gate" && <ReviewGateTab ctx={ctx} workspace={effectiveWorkspace} />}
         {tab === "lint" && (

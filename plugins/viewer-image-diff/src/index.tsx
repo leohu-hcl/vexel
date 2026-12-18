@@ -6,7 +6,7 @@ export const viewerImageDiffPlugin: VexelPlugin = {
   activate(ctx) {
     ctx.registerActivityRail({
       id: "image-diff",
-      title: "视觉检视与 Diff 舞台",
+      title: "检视舞台",
       icon: <GitCompareArrows className="w-4 h-4" />,
       order: 20,
       renderView: () => <VisualDiffStageView ctx={ctx} />,

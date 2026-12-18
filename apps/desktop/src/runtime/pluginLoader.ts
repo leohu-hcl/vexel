@@ -104,6 +104,8 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
         openCompare: (p) => useWorkspaceStore.getState().openCompare(p),
         getInspectList: () => useWorkspaceStore.getState().inspectList,
         stepInspect: (delta) => useWorkspaceStore.getState().stepInspect(delta),
+        getPreviewOverride: () => useWorkspaceStore.getState().previewOverride,
+        setPreviewOverride: (ov) => useWorkspaceStore.getState().setPreviewOverride(ov),
         subscribe: (listener) => {
           const unsub = useWorkspaceStore.subscribe(listener);
           return { dispose: unsub };
@@ -115,13 +117,18 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
             .getState()
             .viewers.map((r) => ({ pluginId: r.pluginId, viewer: r.item })),
         matchViewers: (asset) => {
+          const lowerName = (asset.assetRef.relPath.split("/").pop() ?? asset.assetRef.relPath).toLowerCase();
           const ext = extensionOf(asset.assetRef.relPath);
           return useContributionRegistry
             .getState()
             .viewers.filter((r) =>
               r.item.extensions.some((pattern) => {
                 const norm = pattern.replace(/^\./, "").toLowerCase();
-                return norm === "*" || (ext !== "" && norm === ext);
+                if (norm === "*") return true;
+                if (norm.includes(".")) {
+                  return lowerName.endsWith(`.${norm}`);
+                }
+                return ext !== "" && norm === ext;
               }),
             )
             .map((r) => ({ pluginId: r.pluginId, viewer: r.item }));

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CheckCheck, ClipboardCheck, X } from "lucide-react";
-import { Button, InspectorSection, StatusPill, type StatusTone } from "@vexel/ui-kit";
+import { Button, InspectorSection, StatusPill, Textarea, type StatusTone } from "@vexel/ui-kit";
 import type {
   InspectorPanelProps,
   PluginContext,
@@ -141,12 +141,12 @@ export function makeReviewInspectorPanel(ctx: PluginContext) {
         right={<StatusPill tone={meta.tone}>{meta.label}</StatusPill>}
       >
         <div className="flex flex-col gap-2">
-          <textarea
+          <Textarea
             value={note}
             onChange={(e) => setNote(e.target.value)}
             rows={2}
             placeholder="审核/返修备注或九宫格参数…"
-            className="w-full rounded-[6px] border border-vx-line bg-vx-surface px-2 py-1.5 text-[11.5px] text-vx-ink placeholder:text-vx-ink-muted resize-none focus:outline-2 focus:outline-vx-studio"
+            className="text-[11.5px]"
           />
           <div className="grid grid-cols-3 gap-1.5">
             <Button

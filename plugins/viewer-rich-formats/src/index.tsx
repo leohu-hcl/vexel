@@ -26,7 +26,7 @@ const viewerRichFormatsPlugin: VexelPlugin = {
     ctx.registerViewer({
       id: "rich-video",
       title: "视频预览",
-      extensions: ["mp4", "webm"],
+      extensions: ["mp4", "webm", "mov"],
       priority: 90,
       Component: VideoViewer,
     });

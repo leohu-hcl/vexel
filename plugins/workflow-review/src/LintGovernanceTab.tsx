@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertTriangle, Copy, Play, Save, ShieldCheck } from "lucide-react";
-import { Button, Input, NumericField, StatusPill } from "@vexel/ui-kit";
+import { Button, Checkbox, Input, NumericField, StatusPill } from "@vexel/ui-kit";
 import type {
   LintGovernanceReport,
   LintRules,
@@ -157,7 +157,7 @@ export function LintGovernanceTab({
           />
         </div>
 
-        <div className="flex flex-wrap gap-4 text-[12px] text-vx-ink-soft">
+        <div className="flex flex-wrap gap-4">
           {(
             [
               ["requireEvenDimensions", "要求偶数尺寸 (2px)"],
@@ -166,15 +166,12 @@ export function LintGovernanceTab({
               ["forbidSpacesOrSpecialChars", "禁止空格与特殊符号"],
             ] as const
           ).map(([key, label]) => (
-            <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={rules[key]}
-                onChange={(e) => setRules((r) => ({ ...r, [key]: e.target.checked }))}
-                className="accent-vx-studio"
-              />
-              <span>{label}</span>
-            </label>
+            <Checkbox
+              key={key}
+              checked={rules[key]}
+              onChange={(checked) => setRules((r) => ({ ...r, [key]: checked }))}
+              label={label}
+            />
           ))}
         </div>
 

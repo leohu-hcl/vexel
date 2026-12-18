@@ -15,7 +15,8 @@ use vexel_kernel::{AssetKind, KernelError, KernelResult};
 
 pub mod psd;
 pub use psd::{
-    decode_psd_thumb, decode_psd_visual, inspect_psd_details, PsdInspectResult, PsdLayerInfo,
+    decode_psd_thumb, decode_psd_visual, inspect_psd_details, render_psd_layers, PsdInspectResult,
+    PsdLayerInfo, PsdRenderLayersResult,
 };
 
 /// Small Chromium-native image files under this threshold are served directly for thumbnails
@@ -68,6 +69,13 @@ pub fn extension_lower(path: &str) -> String {
 }
 
 pub fn classify_asset(rel_path: &str) -> (AssetKind, &'static str) {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.ends_with(".atlas.txt") {
+        return (AssetKind::Spine, "text/plain; charset=utf-8");
+    }
+    if lower.ends_with(".skel.bytes") {
+        return (AssetKind::Spine, "application/octet-stream");
+    }
     let ext = extension_lower(rel_path);
     match ext.as_str() {
         "png" => (AssetKind::Image, "image/png"),
@@ -90,6 +98,7 @@ pub fn classify_asset(rel_path: &str) -> (AssetKind, &'static str) {
         "ogg" => (AssetKind::Audio, "audio/ogg"),
         "mp4" => (AssetKind::Video, "video/mp4"),
         "webm" => (AssetKind::Video, "video/webm"),
+        "mov" => (AssetKind::Video, "video/quicktime"),
         "glb" | "gltf" | "fbx" | "obj" => (AssetKind::Model3d, "model/gltf-binary"),
         "json" | "txt" | "md" | "meta" | "yaml" | "yml" | "xml" | "mat" | "asset" => {
             (AssetKind::Text, "text/plain; charset=utf-8")
@@ -245,6 +254,7 @@ impl MediaCache {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let mut h = Sha256::new();
+        h.update(b"v2-psd-composite:");
         h.update(source_path.to_string_lossy().as_bytes());
         h.update(meta.len().to_le_bytes());
         h.update(mtime.to_le_bytes());

@@ -10,12 +10,12 @@ export function ToastHost() {
       {items.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto flex items-start gap-2.5 px-3 py-2.5 rounded-[8px] border bg-vx-rail shadow-[0_12px_32px_rgba(0,0,0,0.5)] text-[12px] leading-snug ${
+          className={`pointer-events-auto flex items-start gap-2.5 px-3 py-2.5 rounded-[8px] border bg-vx-hud shadow-[0_12px_32px_rgba(0,0,0,0.5)] text-[12px] leading-[17px] ${
             t.kind === "success"
               ? "border-vx-ok/40 text-vx-ink"
               : t.kind === "error"
                 ? "border-vx-danger/45 text-[#fca5a5]"
-                : "border-vx-line-strong text-vx-ink"
+                : "border-white/[0.11] text-vx-ink"
           }`}
         >
           <span
@@ -32,7 +32,7 @@ export function ToastHost() {
             type="button"
             onClick={() => dismiss(t.id)}
             aria-label="关闭通知"
-            className="text-vx-ink-muted hover:text-vx-ink cursor-pointer"
+            className="w-5 h-5 rounded-[4px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120"
           >
             <X className="w-3.5 h-3.5" />
           </button>

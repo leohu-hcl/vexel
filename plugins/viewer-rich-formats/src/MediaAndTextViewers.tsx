@@ -84,7 +84,7 @@ export function AudioViewer({ asset, streamUrl }: ViewerProps) {
 
   return (
     <div className="flex-1 flex items-center justify-center p-8 bg-vx-ground">
-      <div className="w-full max-w-[560px] rounded-[10px] border border-vx-line-strong bg-vx-rail p-6 flex flex-col gap-5 shadow-xl">
+      <div className="w-full max-w-[560px] rounded-[10px] border border-vx-line-strong bg-vx-rail p-6 flex flex-col gap-5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-[8px] bg-vx-accent/18 border border-vx-accent/40 flex items-center justify-center shrink-0">
@@ -101,7 +101,7 @@ export function AudioViewer({ asset, streamUrl }: ViewerProps) {
           <StatusPill tone="synced">AUDIO</StatusPill>
         </div>
 
-        <div className="h-28 rounded-[7px] border border-vx-line bg-vx-ground px-3 py-2 flex items-end overflow-hidden">
+        <div className="h-28 rounded-[6px] border border-vx-line bg-vx-ground px-3 py-2 flex items-end overflow-hidden">
           <canvas ref={canvasRef} width={500} height={96} className="w-full h-full block" />
         </div>
 
@@ -173,7 +173,7 @@ export function VideoViewer({ asset, streamUrl }: ViewerProps) {
               key={r}
               type="button"
               onClick={() => setPlaybackRate(r)}
-              className={`h-6 px-2 rounded-[5px] border vx-mono text-[10.5px] cursor-pointer ${
+              className={`h-6 px-2 rounded-[6px] border vx-mono text-[10.5px] cursor-pointer transition-colors ${
                 rate === r
                   ? "bg-vx-studio/20 border-vx-studio/50 text-[#8fd3ff]"
                   : "bg-vx-surface border-vx-line text-vx-ink-soft hover:text-vx-ink"
@@ -199,7 +199,7 @@ export function VideoViewer({ asset, streamUrl }: ViewerProps) {
               dur: e.currentTarget.duration,
             })
           }
-          className="max-w-full max-h-full rounded-[6px] border border-vx-line-strong shadow-2xl"
+          className="max-w-full max-h-full rounded-none border border-vx-line-strong"
         />
       </div>
     </div>

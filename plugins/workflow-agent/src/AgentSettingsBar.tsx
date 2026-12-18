@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CheckCircle2, PlugZap, RefreshCw, Save, Sparkles, XCircle } from "lucide-react";
-import { Button, Input, NumericField, StatusPill } from "@vexel/ui-kit";
+import { Button, Input, NumericField, Select, StatusPill } from "@vexel/ui-kit";
 import type {
   AgentGlobalConfig,
   AgentModelOption,
@@ -140,7 +140,7 @@ export function AgentSettingsBar({
                 setTestResult(null);
               }}
               title={t.resolvedPath ?? "未在 PATH 中检测到可执行文件"}
-              className={`p-2.5 rounded-[7px] border text-left cursor-pointer transition-colors ${
+              className={`p-2.5 rounded-[6px] border text-left cursor-pointer transition-colors ${
                 selected
                   ? "border-vx-studio bg-vx-studio/14"
                   : "border-vx-line bg-vx-surface hover:border-vx-line-strong"
@@ -196,30 +196,30 @@ export function AgentSettingsBar({
 
         <label className="flex flex-col gap-1">
           <span className="text-[11px] text-vx-ink-muted">推理深度（Reasoning Effort）</span>
-          <select
+          <Select
             value={activeProfile.reasoningEffort}
             onChange={(e) => updateProfile({ reasoningEffort: e.target.value })}
-            className="h-7 rounded-[6px] border border-vx-line bg-vx-surface px-2 text-[12px] text-vx-ink"
+            wrapperClassName="w-full"
           >
             <option value="">默认 (auto)</option>
             <option value="low">low</option>
             <option value="medium">medium</option>
             <option value="high">high</option>
             <option value="max">max</option>
-          </select>
+          </Select>
         </label>
 
         <label className="flex flex-col gap-1">
           <span className="text-[11px] text-vx-ink-muted">门禁自动回写策略</span>
-          <select
+          <Select
             value={config.writebackMode}
             onChange={(e) => onConfigChange({ ...config, writebackMode: e.target.value })}
-            className="h-7 rounded-[6px] border border-vx-line bg-vx-surface px-2 text-[12px] text-vx-ink"
+            wrapperClassName="w-full"
           >
             <option value="advisory">仅建议（人工手动采纳）</option>
             <option value="mark_rejected">AI 判 Reject 自动标为需返修</option>
             <option value="auto_approve_low_risk">低风险 Approve 自动放行 + Reject 标返修</option>
-          </select>
+          </Select>
         </label>
 
         <div className="flex flex-col gap-1">

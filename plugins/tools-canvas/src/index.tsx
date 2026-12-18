@@ -22,7 +22,7 @@ const toolsCanvasPlugin: VexelPlugin = {
       shortcut: "a",
       order: 20,
       layer: "image",
-      icon: <MapPin className="w-3.5 h-3.5 text-rose-400" />,
+      icon: <MapPin className="w-3.5 h-3.5 text-vx-danger" />,
       Overlay: (props: CanvasToolOverlayProps) => <AnnotationOverlay {...props} ctx={ctx} />,
     });
 
@@ -32,7 +32,7 @@ const toolsCanvasPlugin: VexelPlugin = {
       shortcut: "o",
       order: 30,
       layer: "image",
-      icon: <ScanText className="w-3.5 h-3.5 text-amber-300" />,
+      icon: <ScanText className="w-3.5 h-3.5 text-vx-warn" />,
       Overlay: (props: CanvasToolOverlayProps) => <OcrOverlay {...props} ctx={ctx} />,
     });
 

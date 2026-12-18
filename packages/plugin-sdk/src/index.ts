@@ -232,12 +232,52 @@ export interface ScopedDirEntry {
   modifiedMs: number;
 }
 
+export type LargeCacheState = "cached" | "stale" | "uncached";
+
+export interface LargeCacheProgressEvent {
+  transferId: string;
+  workspaceId: string;
+  relPath: string;
+  copiedBytes: number;
+  totalBytes: number;
+  percent: number;
+  bytesPerSec: number;
+  phase: "copying" | "finalizing" | "done" | "up_to_date" | "error" | string;
+}
+
+export interface LargeFileCacheResult {
+  status: "downloaded" | "updated" | "up_to_date" | string;
+  entry: AssetEntry;
+  oldShaRemoved: boolean;
+  freedBytes: number;
+  durationMs: number;
+}
+
+export interface LargeCacheEvictReport {
+  evictedEntries: number;
+  removedBlobs: number;
+  reclaimedBytes: number;
+}
+
+export interface StagePreviewOverride {
+  workspaceId: string;
+  relPath: string;
+  revisionId?: string | null;
+  url: string;
+  label?: string;
+}
+
 export interface PsdLayerInfo {
+  index: number;
   name: string;
   width: number;
   height: number;
   visible: boolean;
+  selfVisible?: boolean;
   opacity: number;
+  blendMode?: string;
+  groupPath?: string[];
+  clippingMask?: boolean;
 }
 
 export interface PsdInspectResult {
@@ -252,6 +292,17 @@ export interface PsdInspectResult {
   layerCount: number;
   layers: PsdLayerInfo[];
   previewSource: "composite" | "embedded_thumb" | "none" | string;
+  layersParsed?: boolean;
+  canToggleLayers?: boolean;
+  layersTruncated?: boolean;
+}
+
+export interface PsdRenderLayersResult {
+  width: number;
+  height: number;
+  renderedLayerCount: number;
+  durationMs: number;
+  dataUrl: string;
 }
 
 export type OcrModelVariant = "mobile" | "server";
@@ -769,6 +820,8 @@ export interface SelectionServices {
   openCompare(pair: ComparePair): void;
   getInspectList(): AssetEntry[];
   stepInspect(delta: -1 | 1): boolean;
+  getPreviewOverride(): StagePreviewOverride | null;
+  setPreviewOverride(override: StagePreviewOverride | null): void;
   subscribe(listener: () => void): Disposable;
 }
 

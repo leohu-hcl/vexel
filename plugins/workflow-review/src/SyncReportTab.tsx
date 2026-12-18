@@ -11,7 +11,7 @@ import {
   Send,
   Trash2,
 } from "lucide-react";
-import { Button, Input, StatusPill } from "@vexel/ui-kit";
+import { Button, Checkbox, Input, Select, StatusPill } from "@vexel/ui-kit";
 import type {
   ExportSyncConfig,
   PluginContext,
@@ -195,18 +195,18 @@ export function SyncReportTab({
           <Button size="sm" variant="secondary" icon={<FolderOpen className="w-3.5 h-3.5" />} onClick={() => void pickTargetDir()}>
             选择目录
           </Button>
-          <select
+          <Select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="h-7 rounded-[6px] border border-vx-line bg-vx-surface px-2 text-[12px] text-vx-ink"
+            wrapperClassName="shrink-0"
           >
             <option value="approved">仅同步：已放行</option>
             <option value="pending">仅同步：待审核</option>
             <option value="synced">重新同步：已同步</option>
-          </select>
+          </Select>
         </div>
 
-        <div className="flex flex-wrap gap-4 text-[12px] text-vx-ink-soft">
+        <div className="flex flex-wrap gap-4">
           {(
             [
               ["trimTransparent", "PNG 自动透明裁边"],
@@ -217,15 +217,12 @@ export function SyncReportTab({
               ["flat", "扁平导出（忽略子目录）"],
             ] as const
           ).map(([key, label]) => (
-            <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={syncCfg[key]}
-                onChange={(e) => setSyncCfg((c) => ({ ...c, [key]: e.target.checked }))}
-                className="accent-vx-studio"
-              />
-              <span>{label}</span>
-            </label>
+            <Checkbox
+              key={key}
+              checked={syncCfg[key]}
+              onChange={(checked) => setSyncCfg((c) => ({ ...c, [key]: checked }))}
+              label={label}
+            />
           ))}
         </div>
 
@@ -381,27 +378,23 @@ export function SyncReportTab({
               <Bell className="w-4 h-4 text-vx-studio" />
               Webhook 群机器人通知
             </h3>
-            <label className="inline-flex items-center gap-1.5 text-[12px] text-vx-ink-soft cursor-pointer">
-              <input
-                type="checkbox"
-                checked={webhookCfg.enabled}
-                onChange={(e) => setWebhookCfg((w) => ({ ...w, enabled: e.target.checked }))}
-                className="accent-vx-studio"
-              />
-              同步后自动推送
-            </label>
+            <Checkbox
+              checked={webhookCfg.enabled}
+              onChange={(checked) => setWebhookCfg((w) => ({ ...w, enabled: checked }))}
+              label="同步后自动推送"
+            />
           </div>
           <div className="flex items-center gap-2">
-            <select
+            <Select
               value={webhookCfg.kind}
               onChange={(e) => setWebhookCfg((w) => ({ ...w, kind: e.target.value as WebhookKind }))}
-              className="h-7 rounded-[6px] border border-vx-line bg-vx-surface px-2 text-[12px] text-vx-ink"
+              wrapperClassName="shrink-0"
             >
               <option value="feishu">飞书 / Lark</option>
               <option value="we_com">企业微信</option>
               <option value="ding_talk">钉钉</option>
               <option value="generic">通用 JSON</option>
-            </select>
+            </Select>
             <Input
               value={webhookCfg.url}
               onChange={(e) => setWebhookCfg((w) => ({ ...w, url: e.target.value }))}

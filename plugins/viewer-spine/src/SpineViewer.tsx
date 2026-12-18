@@ -10,7 +10,8 @@ import {
   RotateCcw,
   Sparkles,
 } from "lucide-react";
-import type { PluginContext, ScopedDirEntry, ViewerProps } from "@vexel/sdk";
+import { Button, Select, Slider } from "@vexel/ui-kit";
+import type { AssetEntry, PluginContext, ScopedDirEntry, ViewerProps } from "@vexel/sdk";
 import {
   detectSpineVersion,
   loadImageElement,
@@ -20,6 +21,7 @@ import {
   resolveSpineBundleFromSiblings,
   type SpineBundleSpec,
   type SpineRuntimeChannel,
+  type SpineSiblingItem,
 } from "./spineRuntime";
 
 type CanvasBg = "checker" | "studio" | "dark" | "light";
@@ -158,6 +160,7 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
 
   const [bundle, setBundle] = useState<SpineBundleSpec | null>(null);
   const [bundleError, setBundleError] = useState<string | null>(null);
+  const [plainJsonFallback, setPlainJsonFallback] = useState<string | null>(null);
   const [useAltSkeleton, setUseAltSkeleton] = useState(false);
 
   const [bg, setBg] = useState<CanvasBg>("checker");
@@ -196,34 +199,92 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
   const dragOriginRef = useRef({ x: 0, y: 0, px: 0, py: 0 });
 
   // Discover sibling .atlas / .skel / .json / .png in the same workspace folder
+  // Supports both CAS snapshot revisions (via snapshot.listEntries) and live disk folders (via fs.listDir)
   useEffect(() => {
     let alive = true;
     setBundle(null);
     setBundleError(null);
+    setPlainJsonFallback(null);
     setUseAltSkeleton(false);
     setZoom(1);
     setPan({ x: 0, y: 0 });
 
     const rel = asset.assetRef.relPath;
     const parentDir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+    const isJsonSelf = rel.toLowerCase().endsWith(".json");
 
-    ctx.host
-      .call<ScopedDirEntry[]>("fs", "listDir", {
-        workspaceId: asset.assetRef.workspaceId,
-        relPath: parentDir,
-      })
-      .then((siblings) => {
+    (async () => {
+      try {
+        let siblings: SpineSiblingItem[] = [];
+
+        // 1) If inspecting a CAS snapshot revision, resolve siblings from that exact revision
+        // so every sibling (.atlas, .skel/.json, .png) uses its own CAS sha256 (even if NAS is offline).
+        if (asset.assetRef.revisionId) {
+          try {
+            const revEntries = await ctx.host.call<AssetEntry[]>("snapshot", "listEntries", {
+              workspaceId: asset.assetRef.workspaceId,
+              revId: asset.assetRef.revisionId,
+            });
+            siblings = revEntries
+              .filter((e) => {
+                const r = e.assetRef.relPath;
+                const dir = r.includes("/") ? r.slice(0, r.lastIndexOf("/")) : "";
+                return dir === parentDir;
+              })
+              .map((e) => ({
+                name: e.assetRef.relPath.split("/").pop() ?? e.assetRef.relPath,
+                relPath: e.assetRef.relPath,
+                isDir: false,
+                assetRef: e.assetRef,
+              }));
+          } catch {
+            // Fall through to fs.listDir if snapshot.listEntries is unavailable
+          }
+        }
+
+        // 2) Live workspace folder or fallback when revisionId is absent
+        if (siblings.length === 0) {
+          const dirEntries = await ctx.host.call<ScopedDirEntry[]>("fs", "listDir", {
+            workspaceId: asset.assetRef.workspaceId,
+            relPath: parentDir,
+          });
+          siblings = dirEntries.map((d) => ({
+            name: d.name,
+            relPath: d.relPath,
+            isDir: d.isDir,
+          }));
+        }
+
         if (!alive) return;
         const resolved = resolveSpineBundleFromSiblings(asset, siblings, streamUrl);
         if (!resolved) {
-          setBundleError("同目录未找到成对的 .atlas 图集与 .skel / .json 骨骼文件");
+          // If the user opened a plain (non-Spine) .json file without any sibling .atlas,
+          // gracefully fall back to formatted JSON text view instead of showing an error.
+          if (isJsonSelf) {
+            try {
+              const resp = await fetch(streamUrl("raw", asset.assetRef));
+              if (resp.ok) {
+                const rawText = await resp.text();
+                if (!alive) return;
+                try {
+                  setPlainJsonFallback(JSON.stringify(JSON.parse(rawText), null, 2));
+                } catch {
+                  setPlainJsonFallback(rawText);
+                }
+                return;
+              }
+            } catch {
+              // ignore and show bundleError below
+            }
+          }
+          setBundleError("同目录未找到成对的 .atlas/.atlas.txt 图集与 .skel/.skel.bytes/.json 骨骼文件");
         } else {
           setBundle(resolved);
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         if (alive) setBundleError(`读取同目录 Spine 套件失败: ${String(err)}`);
-      });
+      }
+    })();
 
     return () => {
       alive = false;
@@ -574,6 +635,22 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
     }
   };
 
+  if (plainJsonFallback !== null) {
+    return (
+      <div className="flex-1 min-h-0 flex flex-col bg-vx-ground overflow-hidden">
+        <div className="h-10 px-4 bg-vx-rail border-b border-vx-line-strong flex items-center justify-between gap-2 shrink-0">
+          <span className="vx-mono text-[11.5px] text-vx-ink truncate">
+            {asset.assetRef.relPath.split("/").pop() ?? asset.assetRef.relPath}
+          </span>
+          <span className="text-[11px] text-vx-ink-muted">普通 JSON 源码（同目录无 Spine .atlas 图集）</span>
+        </div>
+        <pre className="flex-1 min-h-0 overflow-auto p-4 vx-mono text-[11.5px] leading-[1.6] text-vx-ink-soft select-text">
+          {plainJsonFallback}
+        </pre>
+      </div>
+    );
+  }
+
   if (bundleError) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-2.5 p-8 text-center bg-vx-ground">
@@ -589,44 +666,48 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
       {/* Top Studio Bar */}
       <div className="h-10 px-3 bg-vx-rail border-b border-vx-line-strong flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] bg-vx-accent/20 border border-vx-accent/45 text-[#b5bdf8] vx-mono text-[10.5px] shrink-0">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-vx-accent/20 border border-vx-accent/45 text-[#b5bdf8] vx-mono text-[10.5px] shrink-0">
             <Sparkles className="w-3 h-3" />
             Spine {detectedVersion ?? runtimeChannel ?? "..."}
           </span>
 
           {animations.length > 0 && (
-            <select
+            <Select
+              size="sm"
               value={activeAnim}
               onChange={(e) => handleSelectAnim(e.target.value)}
-              className="h-6 bg-vx-surface border border-vx-line rounded-[5px] px-2 vx-mono text-[11px] text-vx-ink max-w-[180px] outline-none cursor-pointer"
+              wrapperClassName="max-w-[180px]"
+              className="vx-mono"
             >
               {animations.map((a) => (
                 <option key={a.name} value={a.name}>
                   {a.name} ({a.duration.toFixed(2)}s)
                 </option>
               ))}
-            </select>
+            </Select>
           )}
 
           {skins.length > 1 && (
-            <select
+            <Select
+              size="sm"
               value={activeSkin}
               onChange={(e) => handleSelectSkin(e.target.value)}
-              className="h-6 bg-vx-surface border border-vx-line rounded-[5px] px-2 vx-mono text-[11px] text-[#8fd3ff] max-w-[130px] outline-none cursor-pointer"
+              wrapperClassName="max-w-[130px]"
+              className="vx-mono text-[#8fd3ff]"
             >
               {skins.map((s) => (
                 <option key={s} value={s}>
                   Skin: {s}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
 
           {bundle?.altSkeleton && (
             <button
               type="button"
               onClick={() => setUseAltSkeleton((v) => !v)}
-              className="h-6 px-2 rounded-[5px] bg-vx-surface hover:bg-vx-elevated border border-vx-line vx-mono text-[10.5px] text-vx-ink-soft cursor-pointer"
+              className="h-6 px-2 rounded-[6px] bg-vx-surface hover:bg-vx-elevated border border-vx-line vx-mono text-[10.5px] text-vx-ink-soft cursor-pointer transition-colors"
             >
               {activeSkeletonFormat === "binary" ? ".skel" : ".json"}
             </button>
@@ -637,7 +718,7 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
           <button
             type="button"
             onClick={() => setShowDebug((v) => !v)}
-            className={`h-6 px-2 rounded-[5px] border inline-flex items-center gap-1 text-[11px] cursor-pointer ${
+            className={`h-6 px-2 rounded-[6px] border inline-flex items-center gap-1 text-[11px] cursor-pointer transition-colors ${
               showDebug
                 ? "bg-vx-ok/18 border-vx-ok/50 text-[#6ee7b7]"
                 : "bg-vx-surface border-vx-line text-vx-ink-soft hover:text-vx-ink"
@@ -650,7 +731,7 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
           <button
             type="button"
             onClick={handleTogglePma}
-            className={`h-6 px-2 rounded-[5px] border vx-mono text-[10.5px] cursor-pointer ${
+            className={`h-6 px-2 rounded-[6px] border vx-mono text-[10.5px] cursor-pointer transition-colors ${
               pma
                 ? "bg-vx-studio/20 border-vx-studio/50 text-[#8fd3ff]"
                 : "bg-vx-surface border-vx-line text-vx-ink-soft hover:text-vx-ink"
@@ -663,7 +744,7 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
             type="button"
             onClick={handleCopyFrame}
             title="截取当前动画帧复制到剪贴板"
-            className="h-6 w-6 rounded-[5px] bg-vx-surface border border-vx-line text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center cursor-pointer"
+            className="h-6 w-6 rounded-[6px] bg-vx-surface border border-vx-line text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center cursor-pointer transition-colors"
           >
             <Camera className="w-3.5 h-3.5" />
           </button>
@@ -675,7 +756,7 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
               setPan({ x: 0, y: 0 });
             }}
             title="复位视角"
-            className="h-6 w-6 rounded-[5px] bg-vx-surface border border-vx-line text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center cursor-pointer"
+            className="h-6 w-6 rounded-[6px] bg-vx-surface border border-vx-line text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center cursor-pointer transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -727,7 +808,7 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
         <canvas ref={canvasRef} className="w-full h-full block" />
 
         {loading && (
-          <div className="absolute inset-0 bg-black/55 backdrop-blur-xs flex flex-col items-center justify-center gap-2 text-[12px] text-vx-ink">
+          <div className="absolute inset-0 bg-black/68 flex flex-col items-center justify-center gap-2 text-[12px] text-vx-ink">
             <Loader2 className="w-5 h-5 animate-spin text-vx-studio" />
             <span>正在按需加载 Spine {runtimeChannel ?? ""} WebGL 渲染引擎...</span>
           </div>
@@ -743,18 +824,20 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
       </div>
 
       {/* Bottom Transport Scrubber */}
-      <div className="h-11 px-3 bg-vx-rail border-t border-vx-line-strong flex items-center gap-3 shrink-0">
-        <button
-          type="button"
+      <div className="h-10 px-3 bg-vx-rail border-t border-vx-line-strong flex items-center gap-3 shrink-0">
+        <Button
+          size="sm"
+          variant="studio"
+          icon={playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
           onClick={() => setPlaying((p) => !p)}
-          className="h-7 px-2.5 rounded-[5px] bg-vx-studio hover:brightness-110 text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
         >
-          {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-          <span>{playing ? "暂停" : "播放"}</span>
-        </button>
+          {playing ? "暂停" : "播放"}
+        </Button>
 
-        <button
-          type="button"
+        <Button
+          size="sm"
+          variant={loop ? "secondary" : "ghost"}
+          icon={<Repeat className={`w-3 h-3 ${loop ? "text-vx-studio" : ""}`} />}
           onClick={() =>
             setLoop((prev) => {
               const next = !prev;
@@ -763,41 +846,35 @@ export function SpineViewer({ ctx, asset, streamUrl }: ViewerProps & { ctx: Plug
               return next;
             })
           }
-          className={`h-7 px-2 rounded-[5px] border text-[11px] inline-flex items-center gap-1 cursor-pointer ${
-            loop
-              ? "bg-vx-studio/18 border-vx-studio/45 text-[#8fd3ff]"
-              : "bg-vx-surface border-vx-line text-vx-ink-muted"
-          }`}
         >
-          <Repeat className="w-3 h-3" />
-          <span>循环</span>
-        </button>
+          循环
+        </Button>
 
-        <input
-          type="range"
+        <Slider
           min={0}
           max={Math.max(0.01, duration)}
           step={0.01}
           value={Math.min(curTime, Math.max(0.01, duration))}
           onChange={(e) => handleScrub(Number(e.target.value))}
-          className="flex-1 accent-vx-studio cursor-pointer"
+          className="flex-1"
         />
 
         <span className="vx-mono text-[11px] text-vx-ink-soft w-24 text-right">
           {curTime.toFixed(2)}s / {duration.toFixed(2)}s
         </span>
 
-        <select
+        <Select
+          size="sm"
           value={speed}
           onChange={(e) => setSpeed(Number(e.target.value))}
-          className="h-7 bg-vx-surface border border-vx-line rounded-[5px] px-1.5 vx-mono text-[11px] text-vx-ink outline-none cursor-pointer"
+          className="vx-mono"
         >
           {[0.25, 0.5, 1, 1.5, 2].map((s) => (
             <option key={s} value={s}>
               {s}x
             </option>
           ))}
-        </select>
+        </Select>
       </div>
     </div>
   );

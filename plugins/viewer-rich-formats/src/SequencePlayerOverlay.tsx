@@ -10,16 +10,23 @@ import {
   SkipForward,
   X,
 } from "lucide-react";
-import { Button, NumericField } from "@vexel/ui-kit";
-import type { CanvasToolOverlayProps, PluginContext, ScopedDirEntry } from "@vexel/sdk";
+import { Button, NumericField, Select, Slider } from "@vexel/ui-kit";
+import type { AssetEntry, AssetRef, CanvasToolOverlayProps, PluginContext, ScopedDirEntry } from "@vexel/sdk";
 
 type PlayerMode = "frames" | "sheet";
+
+interface SiblingFileItem {
+  name: string;
+  relPath: string;
+  isDir?: boolean;
+  assetRef?: AssetRef;
+}
 
 function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 
-function findNumberedSiblings(targetFileName: string, siblings: ScopedDirEntry[]): ScopedDirEntry[] {
+function findNumberedSiblings(targetFileName: string, siblings: SiblingFileItem[]): SiblingFileItem[] {
   const m = targetFileName.match(/^(.+?)(\d+)(\.[^.]+)$/);
   if (!m) return [];
   const lowerPrefix = m[1].toLowerCase();
@@ -75,32 +82,71 @@ export function SequencePlayerOverlay({
     };
     img.src = sheetUrl;
 
-    ctx.host
-      .call<ScopedDirEntry[]>("fs", "listDir", {
-        workspaceId: asset.assetRef.workspaceId,
-        relPath: parentDir,
-      })
-      .then((siblings) => {
+    (async () => {
+      try {
+        let siblings: SiblingFileItem[] = [];
+
+        if (asset.assetRef.revisionId) {
+          try {
+            const revEntries = await ctx.host.call<AssetEntry[]>("snapshot", "listEntries", {
+              workspaceId: asset.assetRef.workspaceId,
+              revId: asset.assetRef.revisionId,
+            });
+            siblings = revEntries
+              .filter((e) => {
+                const r = e.assetRef.relPath;
+                const dir = r.includes("/") ? r.slice(0, r.lastIndexOf("/")) : "";
+                return dir === parentDir;
+              })
+              .map((e) => ({
+                name: e.assetRef.relPath.split("/").pop() ?? e.assetRef.relPath,
+                relPath: e.assetRef.relPath,
+                isDir: false,
+                assetRef: e.assetRef,
+              }));
+          } catch {
+            // Fall through to fs.listDir
+          }
+        }
+
+        if (siblings.length === 0) {
+          const dirEntries = await ctx.host.call<ScopedDirEntry[]>("fs", "listDir", {
+            workspaceId: asset.assetRef.workspaceId,
+            relPath: parentDir,
+          });
+          siblings = dirEntries.map((d) => ({
+            name: d.name,
+            relPath: d.relPath,
+            isDir: d.isDir,
+          }));
+        }
+
         if (!alive) return;
         const matched = findNumberedSiblings(fileName, siblings);
         const list = matched.map((s) => ({
           label: s.name,
-          url: streamUrl("preview", {
-            workspaceId: asset.assetRef.workspaceId,
-            relPath: s.relPath,
-            locator: asset.assetRef.locator,
-          }),
+          url: streamUrl(
+            "preview",
+            s.assetRef ??
+              (s.relPath === asset.assetRef.relPath
+                ? asset.assetRef
+                : {
+                    workspaceId: asset.assetRef.workspaceId,
+                    relPath: s.relPath,
+                    locator: { kind: "disk", absPath: "" },
+                  }),
+          ),
         }));
         setSiblingFrames(list);
         setMode(list.length >= 2 ? "frames" : "sheet");
         setFrameIdx(0);
-      })
-      .catch(() => {
+      } catch {
         if (alive) {
           setSiblingFrames([]);
           setMode("sheet");
         }
-      });
+      }
+    })();
 
     return () => {
       alive = false;
@@ -235,11 +281,11 @@ export function SequencePlayerOverlay({
   return (
     <div
       onClick={onClose}
-      className="absolute inset-0 z-30 bg-black/70 backdrop-blur-xs flex items-center justify-center p-6"
+      className="absolute inset-0 z-30 bg-black/72 flex items-center justify-center p-6"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[740px] rounded-[10px] border border-vx-line-strong bg-vx-rail shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-[740px] rounded-[10px] border border-vx-line-strong bg-vx-rail shadow-[0_20px_52px_rgba(0,0,0,0.58)] overflow-hidden flex flex-col"
       >
         <div className="h-10 px-4 border-b border-vx-line flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -275,7 +321,7 @@ export function SequencePlayerOverlay({
             <button
               type="button"
               onClick={onClose}
-              className="w-6 h-6 rounded-[5px] text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer"
+              className="w-6 h-6 rounded-[6px] text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -321,7 +367,7 @@ export function SequencePlayerOverlay({
         <div className="relative h-[340px] bg-[#08090a] flex items-center justify-center overflow-hidden p-4">
           <div
             style={{ transform: `scale(${zoom})` }}
-            className="relative inline-flex items-center justify-center vx-checkerboard ring-1 ring-vx-studio/60 shadow-2xl"
+            className="relative inline-flex items-center justify-center vx-checkerboard outline outline-1 outline-vx-studio/60"
           >
             <canvas
               ref={canvasRef}
@@ -353,8 +399,7 @@ export function SequencePlayerOverlay({
         </div>
 
         <div className="p-3 border-t border-vx-line bg-vx-rail flex flex-col gap-2.5">
-          <input
-            type="range"
+          <Slider
             min={0}
             max={Math.max(0, totalFrames - 1)}
             value={Math.min(frameIdx, Math.max(0, totalFrames - 1))}
@@ -362,7 +407,7 @@ export function SequencePlayerOverlay({
               setPlaying(false);
               setFrameIdx(Number(e.target.value));
             }}
-            className="w-full accent-vx-studio cursor-pointer"
+            className="w-full"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -393,17 +438,18 @@ export function SequencePlayerOverlay({
                   setFrameIdx((i) => (i + 1) % Math.max(1, totalFrames));
                 }}
               />
-              <select
+              <Select
+                size="sm"
                 value={fps}
                 onChange={(e) => setFps(Number(e.target.value))}
-                className="h-6 bg-vx-surface border border-vx-line rounded-[5px] px-2 vx-mono text-[11px] text-vx-ink outline-none cursor-pointer"
+                className="vx-mono"
               >
                 {[6, 8, 12, 15, 24, 30, 60].map((v) => (
                   <option key={v} value={v}>
                     {v} FPS
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -431,17 +477,18 @@ export function SequencePlayerOverlay({
               >
                 准星
               </Button>
-              <select
+              <Select
+                size="sm"
                 value={zoom}
                 onChange={(e) => setZoom(Number(e.target.value))}
-                className="h-6 bg-vx-surface border border-vx-line rounded-[5px] px-2 vx-mono text-[11px] text-vx-ink outline-none cursor-pointer"
+                className="vx-mono"
               >
                 {[0.5, 1, 1.5, 2, 3, 4].map((z) => (
                   <option key={z} value={z}>
                     {Math.round(z * 100)}%
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
           </div>
         </div>

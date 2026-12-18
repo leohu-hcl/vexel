@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Button, ConfirmDialog, Input, StatusPill } from "@vexel/ui-kit";
+import { Button, Checkbox, ConfirmDialog, Input, StatusPill } from "@vexel/ui-kit";
 import {
   hostApi,
   type CasGcReport,
@@ -48,6 +48,7 @@ export function StorageSettingsModal({
   const [gcReport, setGcReport] = useState<CasGcReport | null>(null);
   const [confirmGcOpen, setConfirmGcOpen] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
+  const [clearingLargeCache, setClearingLargeCache] = useState(false);
 
   const loadInfo = useCallback(async () => {
     setLoading(true);
@@ -84,7 +85,7 @@ export function StorageSettingsModal({
 
   if (!open) return null;
 
-  const busy = savingDir || verifying || gcRunning || clearingCache;
+  const busy = savingDir || verifying || gcRunning || clearingCache || clearingLargeCache;
 
   const handlePickDir = async () => {
     const picked = await hostApi.pickFolder("选择 Vexel 本地快照与数据存储根目录（推荐 D 盘）");
@@ -182,6 +183,22 @@ export function StorageSettingsModal({
     }
   };
 
+  const handleClearLargeCache = async () => {
+    setClearingLargeCache(true);
+    try {
+      const rep = await hostApi.clearLargeCache();
+      pushToast(
+        "success",
+        `已清理 ${rep.evictedEntries} 项大文件单槽缓存（删除 ${rep.removedBlobs} 个未引用对象，释放 ${formatBytes(rep.reclaimedBytes)}）`,
+      );
+      await loadInfo();
+    } catch (err) {
+      pushToast("error", `清理大文件缓存失败: ${String(err)}`);
+    } finally {
+      setClearingLargeCache(false);
+    }
+  };
+
   return (
     <>
       <div
@@ -201,7 +218,7 @@ export function StorageSettingsModal({
             <div className="flex items-center gap-2.5 min-w-0">
               <HardDrive className="w-4 h-4 text-vx-studio shrink-0" />
               <div className="min-w-0">
-                <h2 className="text-[14px] font-semibold text-vx-ink">
+                <h2 className="vx-display text-[14px] font-semibold tracking-[-0.015em] text-vx-ink">
                   本地存储仓与 CAS 空间治理
                 </h2>
                 <p className="text-[11px] text-vx-ink-muted">
@@ -318,16 +335,12 @@ export function StorageSettingsModal({
               </div>
 
               <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
-                <label className="inline-flex items-center gap-2 text-[11.5px] text-vx-ink-soft cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={migrateExisting}
-                    onChange={(e) => setMigrateExisting(e.target.checked)}
-                    disabled={busy}
-                    className="accent-vx-studio"
-                  />
-                  <span>保存时自动将现有快照、审核与配置平滑复制到新目录（保留旧目录不删除）</span>
-                </label>
+                <Checkbox
+                  checked={migrateExisting}
+                  onChange={setMigrateExisting}
+                  disabled={busy}
+                  label="保存时自动将现有快照、审核与配置平滑复制到新目录（保留旧目录不删除）"
+                />
                 <Button
                   size="sm"
                   variant="primary"
@@ -355,7 +368,7 @@ export function StorageSettingsModal({
                 </div>
                 <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
                   {info
-                    ? `${info.casHealth.referencedBlobs} 有效 / ${info.casHealth.diskFiles} 文件`
+                    ? `${info.casHealth.referencedBlobs} 有效 / 含大文件缓存 ${info.casHealth.largeCacheFiles} 项 (${formatBytes(info.casHealth.largeCacheBytes)})`
                     : "读取中…"}
                 </div>
               </div>
@@ -455,6 +468,16 @@ export function StorageSettingsModal({
                   onClick={() => setConfirmGcOpen(true)}
                 >
                   清理孤立 CAS 对象 ({info?.casHealth.orphanFiles ?? 0})
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || (info?.casHealth.largeCacheFiles ?? 0) === 0}
+                  onClick={() => void handleClearLargeCache()}
+                >
+                  {clearingLargeCache
+                    ? "清理大文件缓存中…"
+                    : `清理大文件缓存 (${info?.casHealth.largeCacheFiles ?? 0})`}
                 </Button>
                 <Button
                   size="sm"

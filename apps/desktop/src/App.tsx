@@ -1,6 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { Blocks, HardDrive, Search } from "lucide-react";
+import {
+  Blocks,
+  HardDrive,
+  PanelRight,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react";
 import { Button, IconRailButton, Kbd } from "@vexel/ui-kit";
 import type { CommandRegistration } from "@vexel/sdk";
 import { BUILTIN_PLUGINS } from "./builtins/m1Plugins";
@@ -16,6 +22,19 @@ import { PluginManagerModal } from "./shell/PluginManagerModal";
 import { StorageSettingsModal } from "./shell/StorageSettingsModal";
 import { ToastHost } from "./shell/ToastHost";
 import { useToastStore } from "./shell/toastStore";
+import { WorkspaceSwitcher } from "./shell/WorkspaceSwitcher";
+
+const INSPECTOR_STORAGE_KEY = "vexel.ui.inspectorOpen";
+
+const RAIL_SHORT_LABELS: Record<string, string> = {
+  launchpad: "画廊",
+  "image-diff": "舞台",
+  versioning: "版本",
+  "workflow-review": "审核",
+  "workflow-agent": "AI",
+  "nas-sync": "NAS",
+  diagnostics: "自检",
+};
 
 const InspectorSidebar = memo(function InspectorSidebar({
   onDisablePlugin,
@@ -37,16 +56,19 @@ const InspectorSidebar = memo(function InspectorSidebar({
   );
 
   return (
-    <aside className="w-[260px] shrink-0 bg-vx-rail border-l border-vx-line-strong flex flex-col overflow-y-auto">
-      <div className="h-8 px-3 border-b border-vx-line flex items-center justify-between shrink-0">
-        <span className="text-[11px] font-semibold text-vx-ink">Inspector</span>
-        <span className="vx-mono text-[10px] text-vx-ink-muted">
-          {visibleInspectorPanels.length} panels
-        </span>
+    <aside className="w-[244px] shrink-0 bg-vx-rail border-l border-vx-line-strong flex flex-col overflow-y-auto">
+      <div className="h-9 px-3 border-b border-vx-line-strong flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="vx-eyebrow text-vx-ink-soft">检视器</span>
+          <span className="vx-mono text-[10px] px-1.5 py-0.5 rounded-[4px] border border-vx-line bg-vx-surface text-vx-ink-muted leading-none">
+            {visibleInspectorPanels.length}
+          </span>
+        </div>
       </div>
       {visibleInspectorPanels.length === 0 ? (
-        <div className="p-4 text-[11.5px] text-vx-ink-muted">
-          暂无已激活的检视器插件面板
+        <div className="p-4 flex flex-col items-center justify-center text-center gap-2 text-[11.5px] text-vx-ink-muted">
+          <SlidersHorizontal className="w-4 h-4 opacity-50" />
+          <span>暂无已激活的检视器面板</span>
         </div>
       ) : (
         visibleInspectorPanels.map((entry) => (
@@ -84,9 +106,32 @@ export default function App() {
   const [mountedViewIds, setMountedViewIds] = useState<string[]>(() => [activeViewId]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(INSPECTOR_STORAGE_KEY);
+      if (saved === "0") return false;
+      if (saved === "1") return true;
+    } catch {
+      // ignore storage errors
+    }
+    return typeof window === "undefined" ? true : window.innerWidth >= 1340;
+  });
   const storageModalOpen = useWorkspaceStore((s) => s.storageModalOpen);
   const setStorageModalOpen = useWorkspaceStore((s) => s.setStorageModalOpen);
   const [droppedVpkgPath, setDroppedVpkgPath] = useState<string | null>(null);
+
+  const toggleInspector = useCallback(() => {
+    setInspectorOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(INSPECTOR_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
   const handleDisablePlugin = useCallback(
     (pid: string) => {
       void togglePlugin(pid, false);
@@ -128,9 +173,22 @@ export default function App() {
     if (!activityRail.some((r) => r.item.id === activeViewId)) {
       setActiveViewId(activityRail[0].item.id);
     }
-  }, [activityRail, activeViewId]);
+  }, [activityRail, activeViewId, setActiveViewId]);
 
   const activeEntry = activityRail.find((r) => r.item.id === activeViewId) ?? activityRail[0];
+
+  const primaryRail = useMemo(
+    () => activityRail.filter((r) => (r.item.order ?? 100) < 80),
+    [activityRail],
+  );
+  // Keep developer diagnostics out of the permanent rail (still reachable via Ctrl+K command palette)
+  const utilityRail = useMemo(
+    () =>
+      activityRail.filter(
+        (r) => (r.item.order ?? 100) >= 80 && r.item.id !== "diagnostics",
+      ),
+    [activityRail],
+  );
 
   // Keep visited views mounted (preserve gallery scroll/tree/filters & review selection across tab switches)
   useEffect(() => {
@@ -146,7 +204,7 @@ export default function App() {
     return activityRail.filter((r) => wanted.has(r.item.id));
   }, [activityRail, mountedViewIds, activeEntry]);
 
-  // Global Ctrl+K Command Palette & registered command shortcuts (e.g. Ctrl+O)
+  // Global Ctrl+K Command Palette, Ctrl+\ Inspector Toggle, & registered command shortcuts
   useEffect(() => {
     const matchesShortcut = (e: KeyboardEvent, shortcut: string): boolean => {
       const tokens = shortcut
@@ -176,6 +234,11 @@ export default function App() {
         setPaletteOpen((v) => !v);
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "\\") {
+        e.preventDefault();
+        toggleInspector();
+        return;
+      }
       if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
       if (paletteOpen || managerOpen || storageModalOpen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -190,10 +253,17 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pluginCommands, paletteOpen, managerOpen, storageModalOpen]);
+  }, [pluginCommands, paletteOpen, managerOpen, storageModalOpen, toggleInspector]);
 
   const hostCommands = useMemo<CommandRegistration[]>(
     () => [
+      {
+        id: "host.toggleInspector",
+        title: inspectorOpen ? "收起右侧检视器面板（扩大画布空间）" : "展开右侧检视器面板",
+        category: "View",
+        shortcut: "Ctrl \\",
+        run: toggleInspector,
+      },
       {
         id: "host.openStorageSettings",
         title: "本地存储仓设置（更改快照目录 / 迁移 / CAS 校验与 GC）",
@@ -213,7 +283,7 @@ export default function App() {
         run: () => setActiveViewId(r.item.id),
       })),
     ],
-    [activityRail, setStorageModalOpen],
+    [activityRail, inspectorOpen, toggleInspector, setStorageModalOpen, setActiveViewId],
   );
 
   return (
@@ -224,12 +294,18 @@ export default function App() {
         if (tag === "INPUT" || tag === "TEXTAREA") return;
         e.preventDefault();
         showContextMenu(e.clientX, e.clientY, [
-          { type: "header", label: "Vexel Host Shell" },
+          { type: "header", label: "Vexel Studio Shell" },
           {
             label: "打开命令面板",
             shortcut: "Ctrl K",
             onClick: () => setPaletteOpen(true),
           },
+          {
+            label: inspectorOpen ? "收起右侧检视器" : "展开右侧检视器",
+            shortcut: "Ctrl \\",
+            onClick: toggleInspector,
+          },
+          { type: "separator" },
           {
             label: "本地存储仓与 CAS 治理",
             onClick: () => setStorageModalOpen(true),
@@ -241,79 +317,92 @@ export default function App() {
         ]);
       }}
     >
-      {/* Top Figma×Linear Workspace Tab Bar */}
-      <header className="h-[38px] shrink-0 bg-vx-rail border-b border-vx-line-strong flex items-stretch justify-between pr-3 overflow-hidden">
-        <div className="flex items-stretch flex-1 min-w-0 overflow-x-auto">
-          <div className="w-[44px] shrink-0 border-r border-vx-line-strong flex items-center justify-center vx-mono font-bold text-[12px] tracking-[0.04em] text-vx-studio">
+      {/* Top Global Studio Context Bar (38px — Single Workspace Context + Command Palette + Inspector Toggle) */}
+      <header className="h-[38px] shrink-0 bg-vx-rail border-b border-vx-line-strong flex items-center justify-between pr-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-[56px] h-[38px] shrink-0 border-r border-vx-line-strong flex items-center justify-center vx-mono font-bold text-[12px] tracking-[0.06em] text-vx-studio">
             VX
           </div>
-          {activityRail.map((entry) => {
-            const active = entry.item.id === activeEntry?.item.id;
-            return (
-              <button
-                key={`${entry.pluginId}:${entry.item.id}`}
-                type="button"
-                onClick={() => setActiveViewId(entry.item.id)}
-                className={`px-3 shrink-0 whitespace-nowrap text-[11.5px] border-r border-vx-line flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  active
-                    ? "bg-vx-ground text-vx-ink shadow-[inset_0_2px_0_var(--vx-studio)] font-medium"
-                    : "text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.03]"
-                }`}
-              >
-                <span className={active ? "text-vx-studio" : "text-vx-ink-muted"}>
-                  {entry.item.icon}
-                </span>
-                <span>{entry.item.title}</span>
-              </button>
-            );
-          })}
+
+          <WorkspaceSwitcher />
+
+          {activeEntry && (
+            <>
+              <span className="text-vx-line-strong select-none hidden sm:inline">/</span>
+              <span className="text-[12px] font-medium text-vx-ink-soft truncate hidden sm:inline">
+                {activeEntry.item.title}
+              </span>
+            </>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 pl-2">
+        <div className="flex items-center gap-1.5 shrink-0 pl-2">
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="h-6 px-2.5 rounded-[6px] border border-vx-line bg-vx-surface text-[11px] text-vx-ink-muted hover:text-vx-ink-soft inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            className="h-[26px] px-2.5 rounded-[6px] border border-vx-line bg-vx-surface text-[11px] text-vx-ink-muted hover:text-vx-ink-soft hover:border-white/[0.14] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)]"
           >
             <Search className="w-3 h-3" />
-            <span>搜索…</span>
+            <span>搜索命令…</span>
             <Kbd>Ctrl K</Kbd>
           </button>
-          <Button
-            variant="secondary"
-            size="sm"
-            title="本地快照仓库目录配置、迁移与 CAS 空间治理"
-            icon={<HardDrive className="w-3.5 h-3.5 text-vx-studio" />}
-            onClick={() => setStorageModalOpen(true)}
+
+          <button
+            type="button"
+            onClick={toggleInspector}
+            title={inspectorOpen ? "收起右侧检视器 (Ctrl+\\)" : "展开右侧检视器 (Ctrl+\\)"}
+            aria-label={inspectorOpen ? "收起右侧检视器" : "展开右侧检视器"}
+            className={`w-[26px] h-[26px] rounded-[6px] border inline-flex items-center justify-center cursor-pointer transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] ${
+              inspectorOpen
+                ? "border-vx-studio/40 bg-vx-studio/16 text-[#67c2ff]"
+                : "border-transparent text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06]"
+            }`}
           >
-            存储仓
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={<Blocks className="w-3.5 h-3.5 text-vx-studio" />}
-            onClick={() => setManagerOpen(true)}
-          >
-            插件 {activeCount}/{pluginCount}
-          </Button>
+            <PanelRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       </header>
 
-      {/* Main 3-Pane Studio Shell — 100% driven by ContributionRegistry */}
+      {/* Main 3-Pane Studio Shell — Single Left Navigation Rail (56px, Icon + Label) */}
       <div className="flex-1 min-h-0 flex">
-        <nav className="w-[44px] shrink-0 bg-vx-rail border-r border-vx-line-strong py-2.5 flex flex-col items-center gap-1.5">
-          {activityRail.map((entry) => (
+        <nav className="w-[56px] shrink-0 bg-vx-rail border-r border-vx-line-strong py-2 flex flex-col items-center gap-1">
+          {primaryRail.map((entry) => (
             <IconRailButton
               key={`${entry.pluginId}:${entry.item.id}`}
               active={entry.item.id === activeEntry?.item.id}
               title={entry.item.title}
+              label={RAIL_SHORT_LABELS[entry.item.id] ?? entry.item.title.slice(0, 2)}
               onClick={() => setActiveViewId(entry.item.id)}
             >
               {entry.item.icon}
             </IconRailButton>
           ))}
-          <div className="mt-auto">
-            <IconRailButton title="L3 插件管理器" onClick={() => setManagerOpen(true)}>
+
+          <div className="mt-auto flex flex-col items-center gap-1 pt-2 border-t border-vx-line w-10">
+            {utilityRail.map((entry) => (
+              <IconRailButton
+                key={`${entry.pluginId}:${entry.item.id}`}
+                active={entry.item.id === activeEntry?.item.id}
+                title={entry.item.title}
+                label={RAIL_SHORT_LABELS[entry.item.id] ?? entry.item.title.slice(0, 3)}
+                onClick={() => setActiveViewId(entry.item.id)}
+              >
+                {entry.item.icon}
+              </IconRailButton>
+            ))}
+            <IconRailButton
+              title="本地快照存储仓与 CAS 空间治理"
+              label="存储"
+              onClick={() => setStorageModalOpen(true)}
+            >
+              <HardDrive className="w-4 h-4" />
+            </IconRailButton>
+            <IconRailButton
+              title={`L3 插件管理器 (${activeCount}/${pluginCount} 已启用)`}
+              label="插件"
+              badgeDot={activeCount > 0 ? "ok" : undefined}
+              onClick={() => setManagerOpen(true)}
+            >
               <Blocks className="w-4 h-4" />
             </IconRailButton>
           </div>
@@ -339,7 +428,7 @@ export default function App() {
               );
             })
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground/94 text-vx-ink-soft text-[12.5px]">
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground text-vx-ink-soft text-[12.5px]">
               <span>当前没有已启用的工作台视图插件</span>
               <Button variant="primary" size="sm" onClick={() => setManagerOpen(true)}>
                 打开插件管理器启用模块
@@ -348,7 +437,7 @@ export default function App() {
           )}
         </main>
 
-        <InspectorSidebar onDisablePlugin={handleDisablePlugin} />
+        {inspectorOpen && <InspectorSidebar onDisablePlugin={handleDisablePlugin} />}
       </div>
 
       <CommandPalette

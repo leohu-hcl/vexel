@@ -8,12 +8,13 @@ import {
   GitCompareArrows,
   History,
   Loader2,
+  PanelLeft,
   Pin,
   RefreshCw,
   Search,
   Sparkles,
 } from "lucide-react";
-import { Button, Input, StatusPill } from "@vexel/ui-kit";
+import { Button, EmptyState, Input, Select, StatusPill, ViewHeader } from "@vexel/ui-kit";
 import type {
   DiffEntry,
   PluginContext,
@@ -68,6 +69,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
   const [loading, setLoading] = useState(false);
   const [working, setWorking] = useState(false);
   const [hydratingPath, setHydratingPath] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   useEffect(() => {
     const sync = () => {
@@ -214,7 +216,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
     if (!activeWs) return;
     try {
       await ctx.host.call("snapshot", "setBaseline", { workspaceId: activeWs.id, revId });
-      ctx.host.toast("success", `已将 ${revId} 锁定为当前基线 📌`);
+      ctx.host.toast("success", `已将 ${revId} 锁定为当前基线`);
       await reloadAll(activeWs.id, fromSel, toSel);
     } catch (err) {
       ctx.host.toast("error", `设置基线失败: ${String(err)}`);
@@ -272,47 +274,43 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
 
   if (!activeWs) {
     return (
-      <div className="flex-1 h-full flex flex-col items-center justify-center gap-3 bg-vx-ground p-8 text-center">
-        <History className="w-8 h-8 text-vx-studio" />
-        <div className="text-[14px] font-semibold text-vx-ink">CAS 快照与版本时间轴</div>
-        <p className="text-[12px] text-vx-ink-soft max-w-md leading-relaxed">
-          先在「本地工作区」打开任意目录或在「NAS 同步源」绑定共享目录，即可启用 SHA-256 去重快照、基线锁定与跨版本视觉 Diff。
-        </p>
-        <Button variant="primary" size="sm" onClick={() => ctx.host.focusView("launchpad")}>
-          前往挂载工作区
-        </Button>
-      </div>
+      <EmptyState
+        icon={<History className="w-5 h-5" />}
+        title="CAS 快照与版本时间轴"
+        description="先在「资产画廊」打开任意目录或在「NAS 源」绑定共享目录，即可启用 SHA-256 去重快照、基线锁定与跨版本视觉 Diff。"
+        action={
+          <Button variant="primary" size="md" onClick={() => ctx.host.focusView("launchpad")}>
+            前往挂载工作区
+          </Button>
+        }
+      />
     );
   }
 
   return (
     <div className="flex-1 h-full flex min-h-0 bg-vx-ground overflow-hidden">
-      {/* Left Sidebar: Workspace Switcher + Snapshot Actions + Revision Timeline */}
-      <aside className="w-[272px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col overflow-hidden">
-        <div className="p-3 border-b border-vx-line flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-vx-ink-muted">
-              Versioned Workspace
-            </span>
+      {/* Left Sidebar: Snapshot Actions + Revision Timeline (collapsible 248px; workspace switching lives in global top bar) */}
+      {sidebarOpen && (
+      <aside className="w-[248px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col overflow-hidden">
+        <div className="h-10 px-3 border-b border-vx-line-strong flex items-center justify-between gap-2 shrink-0">
+          <span className="vx-eyebrow truncate">
+            版本快照
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
             {stats && isVersioned && (
               <span className="vx-mono text-[10px] text-vx-ink-muted">
                 CAS {formatBytes(stats.casTotalBytes)}
               </span>
             )}
+            <button
+              type="button"
+              title="收起时间轴侧栏"
+              onClick={() => setSidebarOpen(false)}
+              className="w-5 h-5 rounded-[4px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120"
+            >
+              <PanelLeft className="w-3 h-3" />
+            </button>
           </div>
-          <select
-            value={activeWs.id}
-            onChange={(e) => ctx.host.workspaces.setActive(e.target.value)}
-            className="h-7 px-2 rounded-[6px] border border-vx-line bg-vx-surface text-[11.5px] text-vx-ink outline-none cursor-pointer"
-          >
-            {candidateWorkspaces.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.sourceKind === "nas" ? "[NAS] " : "[Local] "}
-                {w.name}
-                {w.versionProvider === "snapshot" ? " · CAS" : ""}
-              </option>
-            ))}
-          </select>
         </div>
 
         {!isVersioned ? (
@@ -452,69 +450,84 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
           </>
         )}
       </aside>
+      )}
 
       {/* Main Content: From -> To Cumulative Diff Queue */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {/* Top From -> To Selector & Filter Bar */}
-        <div className="h-11 px-4 border-b border-vx-line-strong bg-vx-rail flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <select
-              value={fromSel}
-              onChange={(e) => setFromSel(e.target.value)}
-              disabled={!isVersioned || revisions.length === 0}
-              className="h-7 px-2 rounded-[5px] border border-vx-line bg-vx-surface vx-mono text-[11px] text-vx-ink outline-none cursor-pointer"
-            >
-              <option value="baseline">📌 基线</option>
-              <option value="prev">上一版</option>
-              <option value="empty">空 (全部文件)</option>
-              {revisions.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.label}
-                  {r.isBaseline ? " 📌" : ""}
-                </option>
-              ))}
-            </select>
-            <ArrowRight className="w-3.5 h-3.5 text-vx-ink-muted shrink-0" />
-            <select
-              value={toSel}
-              onChange={(e) => setToSel(e.target.value)}
-              disabled={!isVersioned || revisions.length === 0}
-              className="h-7 px-2 rounded-[5px] border border-vx-line bg-vx-surface vx-mono text-[11px] text-vx-ink outline-none cursor-pointer"
-            >
-              <option value="latest">最新</option>
-              {revisions.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.label}
-                  {r.isBaseline ? " 📌" : ""}
-                </option>
-              ))}
-            </select>
+        {/* Unified 40px From -> To Selector & Filter Bar */}
+        <ViewHeader
+          left={
+            <>
+              {!sidebarOpen && (
+                <button
+                  type="button"
+                  title="展开时间轴侧栏"
+                  onClick={() => setSidebarOpen(true)}
+                  className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120 shrink-0"
+                >
+                  <PanelLeft className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <Select
+                size="sm"
+                value={fromSel}
+                onChange={(e) => setFromSel(e.target.value)}
+                disabled={!isVersioned || revisions.length === 0}
+                className="vx-mono h-7"
+              >
+                <option value="baseline">[基线] Baseline</option>
+                <option value="prev">上一版</option>
+                <option value="empty">空 (全部文件)</option>
+                {revisions.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                    {r.isBaseline ? " [基线]" : ""}
+                  </option>
+                ))}
+              </Select>
+              <ArrowRight className="w-3.5 h-3.5 text-vx-ink-muted shrink-0" />
+              <Select
+                size="sm"
+                value={toSel}
+                onChange={(e) => setToSel(e.target.value)}
+                disabled={!isVersioned || revisions.length === 0}
+                className="vx-mono h-7"
+              >
+                <option value="latest">最新</option>
+                {revisions.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                    {r.isBaseline ? " [基线]" : ""}
+                  </option>
+                ))}
+              </Select>
 
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={!isVersioned || revisions.length === 0}
-              onClick={() => {
-                setFromSel("baseline");
-                setToSel("latest");
-              }}
-            >
-              📌 基线 → 最新
-            </Button>
-          </div>
-
-          <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!isVersioned || revisions.length === 0}
+                icon={<Pin className="w-3 h-3 text-vx-accent" />}
+                onClick={() => {
+                  setFromSel("baseline");
+                  setToSel("latest");
+                }}
+              >
+                基线 → 最新
+              </Button>
+            </>
+          }
+          right={
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-vx-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <Input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="筛选变更路径..."
+                placeholder="筛选变更路径…"
                 className="h-7 pl-8 w-48 text-[11.5px]"
               />
             </div>
-          </div>
-        </div>
+          }
+        />
 
         {/* Uncommitted Source Changes Preview Banner */}
         {preview && preview.hasChanges && (
@@ -550,7 +563,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                   key={k}
                   type="button"
                   onClick={() => setFilterKind(k)}
-                  className={`h-6 px-2 rounded-[5px] text-[11px] cursor-pointer transition-colors ${
+                  className={`h-6 px-2 rounded-[6px] text-[11px] cursor-pointer transition-colors duration-120 ${
                     filterKind === k
                       ? "bg-vx-elevated text-vx-ink font-medium"
                       : "text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.04]"

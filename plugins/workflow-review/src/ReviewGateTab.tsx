@@ -8,13 +8,25 @@ import {
   Eye,
   Folder,
   GitCompare,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   RotateCcw,
   Search,
   Square,
   X,
 } from "lucide-react";
-import { Button, Input, Kbd, SegmentedControl, StatusPill, type StatusTone } from "@vexel/ui-kit";
+import {
+  Button,
+  Checkbox,
+  Input,
+  Kbd,
+  SegmentedControl,
+  Select,
+  StatusPill,
+  Textarea,
+  type StatusTone,
+} from "@vexel/ui-kit";
 import type {
   PluginContext,
   ReviewListResult,
@@ -178,7 +190,7 @@ const QueueRow = memo(function QueueRow({
         {checked ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
       </button>
 
-      <div className="w-9 h-9 rounded-[5px] border border-vx-line bg-vx-surface overflow-hidden shrink-0 flex items-center justify-center">
+      <div className="w-9 h-9 rounded-[4px] border border-vx-line bg-vx-surface overflow-hidden shrink-0 flex items-center justify-center">
         {thumbUrl ? (
           <img
             src={thumbUrl}
@@ -244,6 +256,7 @@ export function ReviewGateTab({
   const [saving, setSaving] = useState(false);
   const [undoStack, setUndoStack] = useState<UndoEntry[][]>([]);
   const [lastExternalSync, setLastExternalSync] = useState<string | null>(null);
+  const [queueOpen, setQueueOpen] = useState(true);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
@@ -734,6 +747,19 @@ export function ReviewGateTab({
       {/* Top toolbar */}
       <div className="px-4 py-2 border-b border-vx-line bg-vx-rail/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            size="sm"
+            variant="ghost"
+            title={queueOpen ? "折叠审核队列" : "展开审核队列"}
+            icon={
+              queueOpen ? (
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              ) : (
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+              )
+            }
+            onClick={() => setQueueOpen((v) => !v)}
+          />
           {hasSnapshots && (
             <SegmentedControl
               value={sourceMode}
@@ -768,7 +794,7 @@ export function ReviewGateTab({
                   setStatusFilter(key);
                   setSelectedIdx(0);
                 }}
-                className={`h-6 px-2 rounded-[5px] text-[11px] vx-mono whitespace-nowrap cursor-pointer transition-colors ${
+                className={`h-6 px-2 rounded-[6px] text-[11px] vx-mono whitespace-nowrap cursor-pointer transition-colors ${
                   statusFilter === key
                     ? "bg-vx-studio/20 text-vx-ink border border-vx-studio/45"
                     : "text-vx-ink-soft hover:bg-white/[0.05] border border-transparent"
@@ -789,28 +815,27 @@ export function ReviewGateTab({
 
           {/* Directory prefix filter */}
           {folderOptions.folders.length > 0 && (
-            <div className="relative flex items-center">
-              <Folder className="w-3.5 h-3.5 text-vx-ink-muted absolute left-2 pointer-events-none" />
-              <select
-                value={dirFilter}
-                onChange={(e) => {
-                  setDirFilter(e.target.value);
-                  setSelectedIdx(0);
-                }}
-                title="按目录筛选后可一键全选并批量审核"
-                className="h-7 pl-7 pr-2 max-w-[200px] rounded-[6px] border border-vx-line bg-vx-surface text-[11.5px] text-vx-ink outline-none cursor-pointer"
-              >
-                <option value="__all__">全部目录 ({folderOptions.total})</option>
-                {folderOptions.rootCount > 0 && (
-                  <option value="__root__">/ 根目录 ({folderOptions.rootCount})</option>
-                )}
-                {folderOptions.folders.map(([dir, count]) => (
-                  <option key={dir} value={dir}>
-                    {dir} ({count})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Select
+              value={dirFilter}
+              onChange={(e) => {
+                setDirFilter(e.target.value);
+                setSelectedIdx(0);
+              }}
+              leadingIcon={<Folder className="w-3.5 h-3.5" />}
+              title="按目录筛选后可一键全选并批量审核"
+              wrapperClassName="max-w-[200px]"
+              className="text-[11.5px]"
+            >
+              <option value="__all__">全部目录 ({folderOptions.total})</option>
+              {folderOptions.rootCount > 0 && (
+                <option value="__root__">/ 根目录 ({folderOptions.rootCount})</option>
+              )}
+              {folderOptions.folders.map(([dir, count]) => (
+                <option key={dir} value={dir}>
+                  {dir} ({count})
+                </option>
+              ))}
+            </Select>
           )}
 
           <div className="relative">
@@ -922,7 +947,8 @@ export function ReviewGateTab({
       {/* Main split pane */}
       <div className="flex-1 min-h-0 flex">
         {/* Left virtualized queue list */}
-        <div className="w-[392px] shrink-0 border-r border-vx-line flex flex-col min-h-0 bg-vx-ground/60">
+        {queueOpen && (
+        <div className="w-[336px] shrink-0 border-r border-vx-line flex flex-col min-h-0 bg-vx-rail/45">
           {/* Batch selection sub-header */}
           <div className="px-2.5 py-1.5 border-b border-vx-line bg-vx-rail/50 flex items-center justify-between gap-2 shrink-0 text-[11px]">
             <div className="flex items-center gap-2">
@@ -1023,6 +1049,7 @@ export function ReviewGateTab({
             )}
           </div>
         </div>
+        )}
 
         {/* Right focus preview & keyboard gate controls */}
         <div className="flex-1 min-w-0 flex flex-col bg-vx-ground/90">
@@ -1077,7 +1104,7 @@ export function ReviewGateTab({
                     src={ctx.host.assetUrl("preview", current.asset.assetRef)}
                     alt={current.relPath}
                     decoding="async"
-                    className="max-w-full max-h-full object-contain rounded-[4px] border border-vx-line shadow-lg"
+                    className="max-w-full max-h-full object-contain rounded-none border border-vx-line-strong"
                   />
                 ) : (
                   <div className="px-5 py-4 rounded-[8px] border border-vx-line bg-vx-rail text-[12px] text-vx-ink-soft">
@@ -1089,13 +1116,13 @@ export function ReviewGateTab({
               {/* Gate action & note bar */}
               <div className="p-3.5 border-t border-vx-line bg-vx-rail flex flex-col gap-2.5 shrink-0">
                 <div className="flex items-start gap-2">
-                  <textarea
+                  <Textarea
                     ref={noteRef}
                     value={noteDraft}
                     onChange={(e) => setNoteDraft(e.target.value)}
                     rows={2}
                     placeholder="填写审核意见、返修要求或九宫格备注（例如 [9-Slice Unity L=12 B=14 R=12 T=16]）…"
-                    className="flex-1 rounded-[6px] border border-vx-line bg-vx-surface px-2.5 py-1.5 text-[12px] text-vx-ink placeholder:text-vx-ink-muted resize-none focus:outline-2 focus:outline-vx-studio"
+                    className="flex-1"
                   />
                   <Button
                     size="sm"
@@ -1147,15 +1174,12 @@ export function ReviewGateTab({
                   </div>
 
                   <div className="flex items-center gap-3 text-[11px] text-vx-ink-muted">
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-vx-ink-soft whitespace-nowrap">
-                      <input
-                        type="checkbox"
-                        checked={autoAdvance}
-                        onChange={(e) => setAutoAdvance(e.target.checked)}
-                        className="accent-vx-studio"
-                      />
-                      <span>审后自动下一条</span>
-                    </label>
+                    <Checkbox
+                      checked={autoAdvance}
+                      onChange={setAutoAdvance}
+                      label="审后自动下一条"
+                      className="whitespace-nowrap"
+                    />
                     <span className="whitespace-nowrap">
                       <Kbd>J</Kbd>/<Kbd>K</Kbd> 切换 · <Kbd>Ctrl+Z</Kbd> 撤销 ·{" "}
                       <span className="vx-mono">

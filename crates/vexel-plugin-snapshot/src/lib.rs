@@ -47,6 +47,40 @@ pub struct CasStorageHealth {
     pub orphan_files: usize,
     pub orphan_bytes: u64,
     pub missing_blobs: usize,
+    #[serde(default)]
+    pub large_cache_files: usize,
+    #[serde(default)]
+    pub large_cache_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LargeFileCacheRecord {
+    pub workspace_id: String,
+    pub rel_path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub modified_ms: i64,
+    pub cached_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LargeFileCacheResult {
+    /// "downloaded" | "updated" | "up_to_date"
+    pub status: String,
+    pub entry: AssetEntry,
+    pub old_sha_removed: bool,
+    pub freed_bytes: u64,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LargeCacheEvictReport {
+    pub evicted_entries: usize,
+    pub removed_blobs: usize,
+    pub reclaimed_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,7 +305,20 @@ impl SnapshotEngine {
              CREATE INDEX IF NOT EXISTS idx_rev_entries_sha
                  ON revision_entries(sha256);
              CREATE INDEX IF NOT EXISTS idx_revisions_ws_seq
-                 ON revisions(workspace_id, seq_no DESC);",
+                 ON revisions(workspace_id, seq_no DESC);
+
+             CREATE TABLE IF NOT EXISTS large_file_cache (
+                 workspace_id TEXT NOT NULL,
+                 rel_path TEXT NOT NULL,
+                 sha256 TEXT NOT NULL,
+                 size_bytes INTEGER NOT NULL,
+                 modified_ms INTEGER NOT NULL,
+                 cached_ms INTEGER NOT NULL,
+                 PRIMARY KEY(workspace_id, rel_path)
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_large_cache_sha
+                 ON large_file_cache(sha256);",
         )
         .map_err(|e| KernelError::Internal(format!("init snapshots schema failed: {e}")))?;
 
@@ -306,6 +353,11 @@ impl SnapshotEngine {
         .map_err(|e| KernelError::Internal(e.to_string()))?;
         tx.execute(
             "DELETE FROM snapshot_workspaces WHERE workspace_id = ?1",
+            params![workspace_id],
+        )
+        .map_err(|e| KernelError::Internal(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM large_file_cache WHERE workspace_id = ?1",
             params![workspace_id],
         )
         .map_err(|e| KernelError::Internal(e.to_string()))?;
@@ -1071,6 +1123,420 @@ impl SnapshotEngine {
         })
     }
 
+    /// Lists single-slot CAS large-file cache records for a workspace keyed by normalized `rel_path`.
+    pub fn list_large_cache_map(
+        &self,
+        workspace_id: &str,
+    ) -> KernelResult<HashMap<String, LargeFileCacheRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT rel_path, sha256, size_bytes, modified_ms, cached_ms
+                 FROM large_file_cache
+                 WHERE workspace_id = ?1",
+            )
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![workspace_id], |r| {
+                Ok(LargeFileCacheRecord {
+                    workspace_id: workspace_id.to_string(),
+                    rel_path: r.get(0)?,
+                    sha256: r.get(1)?,
+                    size_bytes: r.get::<_, i64>(2)?.max(0) as u64,
+                    modified_ms: r.get(3)?,
+                    cached_ms: r.get(4)?,
+                })
+            })
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let rec = row.map_err(|e| KernelError::Internal(e.to_string()))?;
+            map.insert(rec.rel_path.clone(), rec);
+        }
+        Ok(map)
+    }
+
+    fn is_sha_referenced_locked(conn: &Connection, sha256: &str) -> KernelResult<bool> {
+        let in_rev: bool = conn
+            .query_row(
+                "SELECT 1 FROM revision_entries WHERE metadata_only = 0 AND sha256 = ?1 LIMIT 1",
+                params![sha256],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(|e| KernelError::Internal(e.to_string()))?
+            .unwrap_or(false);
+        if in_rev {
+            return Ok(true);
+        }
+        let in_large: bool = conn
+            .query_row(
+                "SELECT 1 FROM large_file_cache WHERE sha256 = ?1 LIMIT 1",
+                params![sha256],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(|e| KernelError::Internal(e.to_string()))?
+            .unwrap_or(false);
+        Ok(in_large)
+    }
+
+    /// Downloads or refreshes a large file into the single-slot CAS cache without creating historical versions.
+    ///
+    /// - If the source file's `(size_bytes, modified_ms)` matches the cached record and the CAS blob is present
+    ///   (and `force == false`), returns immediately with `status = "up_to_date"` and zero copy.
+    /// - Otherwise streams the source file into `objects/` while computing SHA-256 and emitting progress callbacks,
+    ///   atomically updates the single slot for `(workspace_id, rel_path)`, and immediately deletes the previous
+    ///   blob if no snapshot or other workspace still references it.
+    pub fn cache_large_file_with_progress<F>(
+        &self,
+        workspace_id: &str,
+        rel_path: &str,
+        source_root: &Path,
+        threshold_mb: u64,
+        force: bool,
+        mut on_progress: F,
+    ) -> KernelResult<LargeFileCacheResult>
+    where
+        F: FnMut(u64, u64, &str),
+    {
+        let start = Instant::now();
+        let norm = rel_path.replace('\\', "/");
+        let full = source_root.join(&norm);
+        if !full.is_file() {
+            return Err(KernelError::AssetNotFound(format!(
+                "源文件不存在或无法访问（如 NAS 离线）: {}",
+                full.display()
+            )));
+        }
+
+        let meta = fs::metadata(&full)?;
+        let size_bytes = meta.len();
+        let modified_ms = meta.modified().map(system_time_to_ms).unwrap_or(0);
+        let ext = extension_lower(&norm);
+        let (kind, mime_type) = classify_asset(&norm);
+
+        let existing: Option<LargeFileCacheRecord> = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+            conn.query_row(
+                "SELECT sha256, size_bytes, modified_ms, cached_ms
+                 FROM large_file_cache
+                 WHERE workspace_id = ?1 AND rel_path = ?2",
+                params![workspace_id, norm],
+                |r| {
+                    Ok(LargeFileCacheRecord {
+                        workspace_id: workspace_id.to_string(),
+                        rel_path: norm.clone(),
+                        sha256: r.get(0)?,
+                        size_bytes: r.get::<_, i64>(1)?.max(0) as u64,
+                        modified_ms: r.get(2)?,
+                        cached_ms: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| KernelError::Internal(e.to_string()))?
+        };
+
+        if !force {
+            if let Some(ref cur) = existing {
+                if cur.size_bytes == size_bytes && cur.modified_ms == modified_ms {
+                    if let Ok(blob) = self.resolve_cas_blob(&cur.sha256) {
+                        on_progress(size_bytes, size_bytes, "up_to_date");
+                        let dims = probe_dimensions_fast(&blob, &ext);
+                        let mut extra = BTreeMap::new();
+                        extra.insert("largeCacheState".into(), serde_json::json!("cached"));
+                        extra.insert("largeCacheSha256".into(), serde_json::json!(cur.sha256));
+                        extra.insert("largeCacheThresholdMb".into(), serde_json::json!(threshold_mb));
+                        extra.insert("largeCacheCachedMs".into(), serde_json::json!(cur.cached_ms));
+                        return Ok(LargeFileCacheResult {
+                            status: "up_to_date".into(),
+                            entry: AssetEntry {
+                                asset_ref: AssetRef {
+                                    workspace_id: workspace_id.to_string(),
+                                    rel_path: norm,
+                                    revision_id: None,
+                                    content_hash: Some(cur.sha256.clone()),
+                                    locator: AssetLocator::Cas {
+                                        vault_id: workspace_id.to_string(),
+                                        sha256: cur.sha256.clone(),
+                                    },
+                                },
+                                kind,
+                                mime_type: mime_type.to_string(),
+                                size_bytes,
+                                modified_ms,
+                                width: dims.map(|d| d.0),
+                                height: dims.map(|d| d.1),
+                                metadata_only: false,
+                                extra,
+                            },
+                            old_sha_removed: false,
+                            freed_bytes: 0,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Stream source -> temp file inside objects/ while hashing SHA-256 and reporting progress
+        on_progress(0, size_bytes, "copying");
+        fs::create_dir_all(&self.objects_dir)?;
+        let tmp_path = self
+            .objects_dir
+            .join(format!("large_cache_{}.tmp", Uuid::new_v4().simple()));
+
+        let copy_res: KernelResult<String> = (|| {
+            let mut reader = BufReader::with_capacity(512 * 1024, File::open(&full)?);
+            let out_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            let mut writer = BufWriter::with_capacity(512 * 1024, out_file);
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 512 * 1024];
+            let mut copied: u64 = 0;
+            let mut last_emit = Instant::now();
+
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                let slice = &buf[..n];
+                hasher.update(slice);
+                writer.write_all(slice)?;
+                copied = copied.saturating_add(n as u64);
+                if last_emit.elapsed() >= Duration::from_millis(75) || copied >= size_bytes {
+                    on_progress(copied.min(size_bytes.max(copied)), size_bytes.max(copied), "copying");
+                    last_emit = Instant::now();
+                }
+            }
+            writer.flush()?;
+            Ok(hex::encode(hasher.finalize()))
+        })();
+
+        let sha256 = match copy_res {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                on_progress(0, size_bytes, "error");
+                return Err(e);
+            }
+        };
+
+        on_progress(size_bytes, size_bytes, "finalizing");
+
+        let dest = self.blob_path(&sha256)?;
+        if dest.is_file() {
+            let _ = fs::remove_file(&tmp_path);
+        } else {
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if let Err(e) = fs::rename(&tmp_path, &dest) {
+                let _ = fs::remove_file(&tmp_path);
+                if !dest.is_file() {
+                    return Err(e.into());
+                }
+            }
+        }
+
+        let now = Utc::now().timestamp_millis();
+        let (prev_sha_to_maybe_remove, status): (Option<(String, u64)>, String) = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+            let prev: Option<(String, i64)> = conn
+                .query_row(
+                    "SELECT sha256, size_bytes FROM large_file_cache WHERE workspace_id = ?1 AND rel_path = ?2",
+                    params![workspace_id, norm],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+            conn.execute(
+                "INSERT INTO large_file_cache
+                    (workspace_id, rel_path, sha256, size_bytes, modified_ms, cached_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(workspace_id, rel_path) DO UPDATE SET
+                    sha256 = excluded.sha256,
+                    size_bytes = excluded.size_bytes,
+                    modified_ms = excluded.modified_ms,
+                    cached_ms = excluded.cached_ms",
+                params![workspace_id, norm, sha256, size_bytes as i64, modified_ms, now],
+            )
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+            let st = if prev.is_some() {
+                "updated".to_string()
+            } else {
+                "downloaded".to_string()
+            };
+
+            let candidate = match prev {
+                Some((old_sha, old_sz)) if old_sha != sha256 => {
+                    if !Self::is_sha_referenced_locked(&conn, &old_sha)? {
+                        Some((old_sha, old_sz.max(0) as u64))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            (candidate, st)
+        };
+
+        let mut old_sha_removed = false;
+        let mut freed_bytes = 0u64;
+        if let Some((old_sha, old_sz)) = prev_sha_to_maybe_remove {
+            if let Ok(old_path) = self.blob_path(&old_sha) {
+                if old_path.is_file() && fs::remove_file(&old_path).is_ok() {
+                    old_sha_removed = true;
+                    freed_bytes = old_sz;
+                }
+            }
+        }
+
+        let dims = probe_dimensions_fast(&dest, &ext);
+        let mut extra = BTreeMap::new();
+        extra.insert("largeCacheState".into(), serde_json::json!("cached"));
+        extra.insert("largeCacheSha256".into(), serde_json::json!(sha256));
+        extra.insert("largeCacheThresholdMb".into(), serde_json::json!(threshold_mb));
+        extra.insert("largeCacheCachedMs".into(), serde_json::json!(now));
+
+        on_progress(size_bytes, size_bytes, "done");
+
+        Ok(LargeFileCacheResult {
+            status,
+            entry: AssetEntry {
+                asset_ref: AssetRef {
+                    workspace_id: workspace_id.to_string(),
+                    rel_path: norm,
+                    revision_id: None,
+                    content_hash: Some(sha256.clone()),
+                    locator: AssetLocator::Cas {
+                        vault_id: workspace_id.to_string(),
+                        sha256,
+                    },
+                },
+                kind,
+                mime_type: mime_type.to_string(),
+                size_bytes,
+                modified_ms,
+                width: dims.map(|d| d.0),
+                height: dims.map(|d| d.1),
+                metadata_only: false,
+                extra,
+            },
+            old_sha_removed,
+            freed_bytes,
+            duration_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
+    /// Removes entries from `large_file_cache` (single file, whole workspace, or all workspaces)
+    /// and immediately deletes any CAS blobs that are no longer referenced by any snapshot or cache entry.
+    pub fn evict_large_cache(
+        &self,
+        workspace_id: Option<&str>,
+        rel_path: Option<&str>,
+    ) -> KernelResult<LargeCacheEvictReport> {
+        let (evicted_entries, unreferenced_shas): (usize, Vec<String>) = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+            let candidates: Vec<String> = match (workspace_id, rel_path) {
+                (Some(ws), Some(rel)) => {
+                    let norm = rel.replace('\\', "/");
+                    let mut stmt = conn
+                        .prepare("SELECT sha256 FROM large_file_cache WHERE workspace_id = ?1 AND rel_path = ?2")
+                        .map_err(|e| KernelError::Internal(e.to_string()))?;
+                    let rows = stmt
+                        .query_map(params![ws, norm], |r| r.get::<_, String>(0))
+                        .map_err(|e| KernelError::Internal(e.to_string()))?;
+                    rows.filter_map(|r| r.ok()).collect()
+                }
+                (Some(ws), None) => {
+                    let mut stmt = conn
+                        .prepare("SELECT DISTINCT sha256 FROM large_file_cache WHERE workspace_id = ?1")
+                        .map_err(|e| KernelError::Internal(e.to_string()))?;
+                    let rows = stmt
+                        .query_map(params![ws], |r| r.get::<_, String>(0))
+                        .map_err(|e| KernelError::Internal(e.to_string()))?;
+                    rows.filter_map(|r| r.ok()).collect()
+                }
+                (None, _) => {
+                    let mut stmt = conn
+                        .prepare("SELECT DISTINCT sha256 FROM large_file_cache")
+                        .map_err(|e| KernelError::Internal(e.to_string()))?;
+                    let rows = stmt
+                        .query_map([], |r| r.get::<_, String>(0))
+                        .map_err(|e| KernelError::Internal(e.to_string()))?;
+                    rows.filter_map(|r| r.ok()).collect()
+                }
+            };
+
+            let evicted = match (workspace_id, rel_path) {
+                (Some(ws), Some(rel)) => {
+                    let norm = rel.replace('\\', "/");
+                    conn.execute(
+                        "DELETE FROM large_file_cache WHERE workspace_id = ?1 AND rel_path = ?2",
+                        params![ws, norm],
+                    )
+                    .map_err(|e| KernelError::Internal(e.to_string()))?
+                }
+                (Some(ws), None) => conn
+                    .execute(
+                        "DELETE FROM large_file_cache WHERE workspace_id = ?1",
+                        params![ws],
+                    )
+                    .map_err(|e| KernelError::Internal(e.to_string()))?,
+                (None, _) => conn
+                    .execute("DELETE FROM large_file_cache", [])
+                    .map_err(|e| KernelError::Internal(e.to_string()))?,
+            };
+
+            let mut to_remove = Vec::new();
+            for sha in candidates {
+                if !Self::is_sha_referenced_locked(&conn, &sha)? {
+                    to_remove.push(sha);
+                }
+            }
+            (evicted, to_remove)
+        };
+
+        let mut removed_blobs = 0usize;
+        let mut reclaimed_bytes = 0u64;
+        for sha in unreferenced_shas {
+            if let Ok(p) = self.blob_path(&sha) {
+                if p.is_file() {
+                    let sz = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                    if fs::remove_file(&p).is_ok() {
+                        removed_blobs += 1;
+                        reclaimed_bytes += sz;
+                    }
+                }
+            }
+        }
+
+        Ok(LargeCacheEvictReport {
+            evicted_entries,
+            removed_blobs,
+            reclaimed_bytes,
+        })
+    }
+
     pub fn storage_stats(&self, workspace_id: &str) -> KernelResult<SnapshotStats> {
         let revs = self.list_revisions_sync(workspace_id)?;
         let baseline_rev_id = self.get_baseline_sync(workspace_id)?;
@@ -1115,9 +1581,15 @@ impl SnapshotEngine {
             .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT sha256, MAX(size_bytes)
-                 FROM revision_entries
-                 WHERE metadata_only = 0 AND sha256 NOT LIKE 'meta:%' AND length(sha256) >= 4
+                "SELECT sha256, MAX(size_bytes) FROM (
+                     SELECT sha256, size_bytes
+                     FROM revision_entries
+                     WHERE metadata_only = 0 AND sha256 NOT LIKE 'meta:%' AND length(sha256) >= 4
+                     UNION ALL
+                     SELECT sha256, size_bytes
+                     FROM large_file_cache
+                     WHERE sha256 NOT LIKE 'meta:%' AND length(sha256) >= 4
+                 )
                  GROUP BY sha256",
             )
             .map_err(|e| KernelError::Internal(e.to_string()))?;
@@ -1136,9 +1608,23 @@ impl SnapshotEngine {
         Ok(map)
     }
 
-    /// Scans `objects/` on disk vs referenced `revision_entries` across all workspaces.
+    /// Scans `objects/` on disk vs referenced `revision_entries` and `large_file_cache` across all workspaces.
     pub fn inspect_storage_health(&self) -> KernelResult<CasStorageHealth> {
         let referenced = self.referenced_blobs_map()?;
+        let (large_cache_files, large_cache_bytes): (usize, u64) = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+            let (cnt, bytes): (i64, i64) = conn
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM large_file_cache",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap_or((0, 0));
+            (cnt.max(0) as usize, bytes.max(0) as u64)
+        };
         let referenced_blobs = referenced.len();
         let referenced_bytes: u64 = referenced.values().copied().sum();
 
@@ -1180,6 +1666,8 @@ impl SnapshotEngine {
             orphan_files,
             orphan_bytes,
             missing_blobs,
+            large_cache_files,
+            large_cache_bytes,
         })
     }
 
@@ -2173,6 +2661,73 @@ mod tests {
         fs::write(&blob_path, b"corrupted-payload").unwrap(); // same 17-byte length, different hash
         let verify_bad = engine.verify_cas(true).unwrap();
         assert_eq!(verify_bad.corrupted_blobs, vec![sha]);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn large_file_single_slot_cache_replaces_and_cleans_old_blob() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexel_large_cache_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let src = tmp.join("nas");
+        let snap_root = tmp.join("snapshots");
+        fs::create_dir_all(&src).unwrap();
+        let psd_path = src.join("hero.psd");
+        fs::write(&psd_path, b"version-1-large-psd-payload-0001").unwrap();
+
+        let engine = SnapshotEngine::open(&snap_root).unwrap();
+
+        // 1. Initial download into single-slot CAS cache
+        let mut ticks = 0usize;
+        let r1 = engine
+            .cache_large_file_with_progress("ws_nas", "hero.psd", &src, 50, false, |_, _, _| {
+                ticks += 1;
+            })
+            .unwrap();
+        assert_eq!(r1.status, "downloaded");
+        assert!(!r1.old_sha_removed);
+        assert!(ticks >= 2);
+        let sha1 = r1.entry.asset_ref.content_hash.clone().unwrap();
+        let blob1 = engine.resolve_cas_blob(&sha1).unwrap();
+        assert!(blob1.is_file());
+
+        // 2. Unchanged source -> instant up_to_date
+        let r2 = engine
+            .cache_large_file_with_progress("ws_nas", "hero.psd", &src, 50, false, |_, _, _| {})
+            .unwrap();
+        assert_eq!(r2.status, "up_to_date");
+        assert_eq!(r2.entry.asset_ref.content_hash.as_deref(), Some(sha1.as_str()));
+
+        // 3. GC must keep the cached large blob
+        let gc = engine.gc_orphans().unwrap();
+        assert_eq!(gc.removed_files, 0);
+        assert!(blob1.is_file());
+
+        // 4. Modify source -> updates slot and immediately removes unreferenced old blob
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&psd_path, b"version-2-updated-large-psd-payload-0002-extra").unwrap();
+        let r3 = engine
+            .cache_large_file_with_progress("ws_nas", "hero.psd", &src, 50, false, |_, _, _| {})
+            .unwrap();
+        assert_eq!(r3.status, "updated");
+        assert!(r3.old_sha_removed);
+        assert!(!blob1.exists());
+        let sha2 = r3.entry.asset_ref.content_hash.clone().unwrap();
+        assert_ne!(sha1, sha2);
+        assert!(engine.resolve_cas_blob(&sha2).unwrap().is_file());
+
+        let health = engine.inspect_storage_health().unwrap();
+        assert_eq!(health.large_cache_files, 1);
+        assert_eq!(health.referenced_blobs, 1);
+        assert_eq!(health.orphan_files, 0);
+
+        // 5. Evict removes entry and deletes blob
+        let evict = engine.evict_large_cache(Some("ws_nas"), Some("hero.psd")).unwrap();
+        assert_eq!(evict.evicted_entries, 1);
+        assert_eq!(evict.removed_blobs, 1);
+        assert!(!engine.blob_path(&sha2).unwrap().exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }
