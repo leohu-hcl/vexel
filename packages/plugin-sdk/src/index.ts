@@ -92,6 +92,9 @@ export interface PluginManifest {
     inspectorPanels?: { id: string; title: string; when?: string; order?: number }[];
     commands?: { id: string; title: string; shortcut?: string }[];
     settingsSections?: { id: string; title: string; scope: SettingsSectionScope; order?: number }[];
+    workspaceActions?: { id: string; title: string; order?: number }[];
+    toolbarActions?: { id: string; scope: WorkspaceToolbarScope; order?: number }[];
+    assetActions?: { id: string; title: string; order?: number }[];
   };
 }
 
@@ -231,6 +234,48 @@ export interface SettingsSectionRegistration {
   handles?: string[];
   when?: (storageInfo: StorageInfo | null) => boolean;
   Component: ComponentType<SettingsSectionProps>;
+}
+
+export interface WorkspaceActionRegistration {
+  id: string;
+  title: string;
+  icon?: ReactNode;
+  order?: number;
+  /** Mark true to surface as a quick primary action in the workspace switcher header. */
+  primary?: boolean;
+  when?: () => boolean;
+  run: () => void | Promise<void>;
+}
+
+export type WorkspaceToolbarScope = "gallery";
+
+export interface WorkspaceToolbarActionProps {
+  workspace: WorkspaceConfig;
+  refreshWorkspace: () => Promise<void>;
+}
+
+export interface WorkspaceToolbarActionRegistration {
+  id: string;
+  scope: WorkspaceToolbarScope;
+  order?: number;
+  when?: (workspace: WorkspaceConfig) => boolean;
+  Component: ComponentType<WorkspaceToolbarActionProps>;
+}
+
+export interface AssetActionContext {
+  workspace: WorkspaceConfig | null;
+  asset: AssetEntry;
+  updateAsset: (updated: AssetEntry) => void;
+}
+
+export interface AssetActionRegistration {
+  id: string;
+  label: string | ((ctx: AssetActionContext) => string);
+  icon?: ReactNode;
+  order?: number;
+  danger?: boolean;
+  when?: (asset: AssetEntry, workspace: WorkspaceConfig | null) => boolean;
+  run: (ctx: AssetActionContext) => void | Promise<void>;
 }
 
 export type ContextMenuEntry =
@@ -860,10 +905,36 @@ export interface RegisteredCanvasTool {
   tool: CanvasToolRegistration;
 }
 
+export interface RegisteredViewInfo {
+  pluginId: string;
+  id: string;
+  title: string;
+}
+
+export interface RegisteredWorkspaceAction {
+  pluginId: string;
+  action: WorkspaceActionRegistration;
+}
+
+export interface RegisteredToolbarAction {
+  pluginId: string;
+  action: WorkspaceToolbarActionRegistration;
+}
+
+export interface RegisteredAssetAction {
+  pluginId: string;
+  action: AssetActionRegistration;
+}
+
 export interface ContributionServices {
+  hasView(viewId: string): boolean;
+  listViews(): RegisteredViewInfo[];
   listViewers(): RegisteredViewer[];
   matchViewers(asset: AssetEntry): RegisteredViewer[];
   listCanvasTools(): RegisteredCanvasTool[];
+  listWorkspaceActions(): RegisteredWorkspaceAction[];
+  listToolbarActions(scope: WorkspaceToolbarScope): RegisteredToolbarAction[];
+  listAssetActions(): RegisteredAssetAction[];
   getActiveCanvasToolId(): string | null;
   setActiveCanvasToolId(toolId: string | null): void;
   subscribe(listener: () => void): Disposable;
@@ -925,6 +996,9 @@ export interface PluginContext {
   registerInspectorPanel(panel: InspectorPanelRegistration): Disposable;
   registerCommand(cmd: CommandRegistration): Disposable;
   registerSettingsSection(section: SettingsSectionRegistration): Disposable;
+  registerWorkspaceAction(action: WorkspaceActionRegistration): Disposable;
+  registerToolbarAction(action: WorkspaceToolbarActionRegistration): Disposable;
+  registerAssetAction(action: AssetActionRegistration): Disposable;
 }
 
 export interface VexelPlugin {

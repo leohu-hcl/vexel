@@ -80,6 +80,12 @@ pub struct ContributionPoints {
     #[serde(default)]
     pub settings_sections: Vec<serde_json::Value>,
     #[serde(default)]
+    pub workspace_actions: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub toolbar_actions: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub asset_actions: Vec<serde_json::Value>,
+    #[serde(default)]
     pub context_menus: Vec<serde_json::Value>,
 }
 

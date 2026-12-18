@@ -86,7 +86,7 @@ export function SequencePlayerOverlay({
       try {
         let siblings: SiblingFileItem[] = [];
 
-        if (asset.assetRef.revisionId) {
+        if (asset.assetRef.revisionId && ctx.host.contributions.hasView("versioning")) {
           try {
             const revEntries = await ctx.host.call<AssetEntry[]>("snapshot", "listEntries", {
               workspaceId: asset.assetRef.workspaceId,

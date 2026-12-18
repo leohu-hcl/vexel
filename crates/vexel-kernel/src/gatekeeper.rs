@@ -7,7 +7,6 @@ use crate::plugin::{Capability, PluginManifest, PluginTier, CURRENT_PLUGIN_API_V
 #[derive(Debug, Clone)]
 struct PluginGrant {
     enabled: bool,
-    tier: PluginTier,
     granted: HashSet<Capability>,
 }
 
@@ -53,7 +52,6 @@ impl CapabilityGatekeeper {
             manifest.id.clone(),
             PluginGrant {
                 enabled,
-                tier: manifest.tier,
                 granted,
             },
         );
@@ -81,6 +79,22 @@ impl CapabilityGatekeeper {
         Ok(())
     }
 
+    pub fn is_enabled(&self, plugin_id: &str) -> bool {
+        self.grants
+            .read()
+            .ok()
+            .and_then(|map| map.get(plugin_id).map(|g| g.enabled))
+            .unwrap_or(false)
+    }
+
+    pub fn require_enabled(&self, plugin_id: &str) -> KernelResult<()> {
+        if self.is_enabled(plugin_id) {
+            Ok(())
+        } else {
+            Err(KernelError::PluginInactive(plugin_id.to_string()))
+        }
+    }
+
     pub fn require(&self, plugin_id: &str, capability: Capability) -> KernelResult<()> {
         let map = self
             .grants
@@ -92,7 +106,7 @@ impl CapabilityGatekeeper {
         if !grant.enabled {
             return Err(KernelError::PluginInactive(plugin_id.to_string()));
         }
-        if grant.tier == PluginTier::BuiltIn || grant.granted.contains(&capability) {
+        if grant.granted.contains(&capability) {
             return Ok(());
         }
         Err(KernelError::PermissionDenied {
@@ -179,6 +193,33 @@ mod tests {
         assert!(matches!(
             gate.register_plugin(&manifest, true, &[]),
             Err(KernelError::IncompatibleApiVersion { .. })
+        ));
+    }
+
+    #[test]
+    fn builtin_plugin_also_enforces_declared_capabilities() {
+        let gate = CapabilityGatekeeper::new();
+        let manifest = sample_manifest(
+            "vexel.tools.diagnostics",
+            PluginTier::BuiltIn,
+            vec![Capability::StoragePluginKv, Capability::UiToast],
+        );
+        gate.register_plugin(&manifest, true, &[]).unwrap();
+
+        assert!(gate.is_enabled("vexel.tools.diagnostics"));
+        assert!(gate
+            .require("vexel.tools.diagnostics", Capability::StoragePluginKv)
+            .is_ok());
+        assert!(matches!(
+            gate.require("vexel.tools.diagnostics", Capability::FsWorkspaceRead),
+            Err(KernelError::PermissionDenied { .. })
+        ));
+
+        gate.set_enabled("vexel.tools.diagnostics", false).unwrap();
+        assert!(!gate.is_enabled("vexel.tools.diagnostics"));
+        assert!(matches!(
+            gate.require_enabled("vexel.tools.diagnostics"),
+            Err(KernelError::PluginInactive(_))
         ));
     }
 }

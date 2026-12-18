@@ -112,6 +112,12 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
         },
       },
       contributions: {
+        hasView: (viewId) =>
+          useContributionRegistry.getState().activityRail.some((r) => r.item.id === viewId),
+        listViews: () =>
+          useContributionRegistry
+            .getState()
+            .activityRail.map((r) => ({ pluginId: r.pluginId, id: r.item.id, title: r.item.title })),
         listViewers: () =>
           useContributionRegistry
             .getState()
@@ -137,6 +143,19 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
           useContributionRegistry
             .getState()
             .canvasTools.map((r) => ({ pluginId: r.pluginId, tool: r.item })),
+        listWorkspaceActions: () =>
+          useContributionRegistry
+            .getState()
+            .workspaceActions.map((r) => ({ pluginId: r.pluginId, action: r.item })),
+        listToolbarActions: (scope) =>
+          useContributionRegistry
+            .getState()
+            .toolbarActions.filter((r) => r.item.scope === scope)
+            .map((r) => ({ pluginId: r.pluginId, action: r.item })),
+        listAssetActions: () =>
+          useContributionRegistry
+            .getState()
+            .assetActions.map((r) => ({ pluginId: r.pluginId, action: r.item })),
         getActiveCanvasToolId: () => useContributionRegistry.getState().activeCanvasToolId,
         setActiveCanvasToolId: (toolId) =>
           useContributionRegistry.getState().setActiveCanvasToolId(toolId),
@@ -152,6 +171,9 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
     registerInspectorPanel: (panel) => track(reg.addInspectorPanel(manifest.id, panel)),
     registerCommand: (cmd) => track(reg.addCommand(manifest.id, cmd)),
     registerSettingsSection: (section) => track(reg.addSettingsSection(manifest.id, section)),
+    registerWorkspaceAction: (action) => track(reg.addWorkspaceAction(manifest.id, action)),
+    registerToolbarAction: (action) => track(reg.addToolbarAction(manifest.id, action)),
+    registerAssetAction: (action) => track(reg.addAssetAction(manifest.id, action)),
   };
 }
 

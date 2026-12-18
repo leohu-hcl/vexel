@@ -1,12 +1,15 @@
 import { create } from "zustand";
 import type {
   ActivityRailRegistration,
+  AssetActionRegistration,
   CanvasToolRegistration,
   CommandRegistration,
   Disposable,
   InspectorPanelRegistration,
   SettingsSectionRegistration,
   ViewerRegistration,
+  WorkspaceActionRegistration,
+  WorkspaceToolbarActionRegistration,
 } from "@vexel/sdk";
 
 export interface RegisteredItem<T> {
@@ -21,6 +24,9 @@ interface ContributionState {
   inspectorPanels: RegisteredItem<InspectorPanelRegistration>[];
   commands: RegisteredItem<CommandRegistration>[];
   settingsSections: RegisteredItem<SettingsSectionRegistration>[];
+  workspaceActions: RegisteredItem<WorkspaceActionRegistration>[];
+  toolbarActions: RegisteredItem<WorkspaceToolbarActionRegistration>[];
+  assetActions: RegisteredItem<AssetActionRegistration>[];
   activeCanvasToolId: string | null;
 
   addActivityRail: (pluginId: string, item: ActivityRailRegistration) => Disposable;
@@ -29,6 +35,9 @@ interface ContributionState {
   addInspectorPanel: (pluginId: string, item: InspectorPanelRegistration) => Disposable;
   addCommand: (pluginId: string, item: CommandRegistration) => Disposable;
   addSettingsSection: (pluginId: string, item: SettingsSectionRegistration) => Disposable;
+  addWorkspaceAction: (pluginId: string, item: WorkspaceActionRegistration) => Disposable;
+  addToolbarAction: (pluginId: string, item: WorkspaceToolbarActionRegistration) => Disposable;
+  addAssetAction: (pluginId: string, item: AssetActionRegistration) => Disposable;
   setActiveCanvasToolId: (toolId: string | null) => void;
   disposeByPlugin: (pluginId: string) => void;
 }
@@ -40,6 +49,9 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
   inspectorPanels: [],
   commands: [],
   settingsSections: [],
+  workspaceActions: [],
+  toolbarActions: [],
+  assetActions: [],
   activeCanvasToolId: null,
 
   addActivityRail: (pluginId, item) => {
@@ -145,6 +157,57 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
     };
   },
 
+  addWorkspaceAction: (pluginId, item) => {
+    set((s) => ({
+      workspaceActions: [
+        ...s.workspaceActions.filter((r) => !(r.pluginId === pluginId && r.item.id === item.id)),
+        { pluginId, item },
+      ].sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100)),
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          workspaceActions: s.workspaceActions.filter(
+            (r) => !(r.pluginId === pluginId && r.item.id === item.id),
+          ),
+        })),
+    };
+  },
+
+  addToolbarAction: (pluginId, item) => {
+    set((s) => ({
+      toolbarActions: [
+        ...s.toolbarActions.filter((r) => !(r.pluginId === pluginId && r.item.id === item.id)),
+        { pluginId, item },
+      ].sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100)),
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          toolbarActions: s.toolbarActions.filter(
+            (r) => !(r.pluginId === pluginId && r.item.id === item.id),
+          ),
+        })),
+    };
+  },
+
+  addAssetAction: (pluginId, item) => {
+    set((s) => ({
+      assetActions: [
+        ...s.assetActions.filter((r) => !(r.pluginId === pluginId && r.item.id === item.id)),
+        { pluginId, item },
+      ].sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100)),
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          assetActions: s.assetActions.filter(
+            (r) => !(r.pluginId === pluginId && r.item.id === item.id),
+          ),
+        })),
+    };
+  },
+
   setActiveCanvasToolId: (toolId) => set({ activeCanvasToolId: toolId }),
 
   disposeByPlugin: (pluginId) => {
@@ -161,6 +224,9 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
         inspectorPanels: s.inspectorPanels.filter((r) => r.pluginId !== pluginId),
         commands: s.commands.filter((r) => r.pluginId !== pluginId),
         settingsSections: s.settingsSections.filter((r) => r.pluginId !== pluginId),
+        workspaceActions: s.workspaceActions.filter((r) => r.pluginId !== pluginId),
+        toolbarActions: s.toolbarActions.filter((r) => r.pluginId !== pluginId),
+        assetActions: s.assetActions.filter((r) => r.pluginId !== pluginId),
         activeCanvasToolId: stillActive,
       };
     });

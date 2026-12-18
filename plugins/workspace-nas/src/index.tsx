@@ -12,6 +12,14 @@ const workspaceNasPlugin: VexelPlugin = {
       renderView: () => <NasWorkspaceView ctx={ctx} />,
     });
 
+    ctx.registerWorkspaceAction({
+      id: "nas.bind-source",
+      title: "绑定 NAS 源",
+      icon: <Server className="w-3.5 h-3.5 text-vx-ok shrink-0" />,
+      order: 20,
+      run: () => ctx.host.focusView("nas-sync"),
+    });
+
     ctx.registerCommand({
       id: "nas.pollAll",
       title: "NAS：立即巡检全部共享目录",

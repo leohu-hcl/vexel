@@ -343,7 +343,7 @@ export function PsdInspectorPanel({
         "success",
         res.status === "up_to_date"
           ? "本地缓存已是最新，开始解析图层…"
-          : `已下载到本地 CAS 缓存 (${formatBytes(res.entry.sizeBytes)})，正在解析图层…`,
+          : `已下载到本地缓存 (${formatBytes(res.entry.sizeBytes)})，正在解析图层…`,
       );
       if (nextKey !== prevKey) {
         // Let the identity useEffect trigger loadPsd(true) after its cleanup runs so reqSeqRef is never bumped mid-flight.
@@ -427,13 +427,13 @@ export function PsdInspectorPanel({
             </StatusPill>
           </div>
 
-          {/* Unparsed PSD/PSB: guide large-file local CAS cache first, or parse directly */}
+          {/* Unparsed PSD/PSB: guide large-file local cache first, or parse directly */}
           {!info.layersParsed && (
             <div className="flex flex-col gap-1.5 pt-0.5">
               {needsCacheBeforeParse ? (
                 <div className="rounded-[6px] border border-vx-studio/30 bg-vx-ground p-2.5 flex flex-col gap-2">
                   <div className="text-[11px] text-vx-ink-soft leading-[16px]">
-                    解析图层列表与切换显隐需读取完整图层数据。建议先下载到本地 CAS 单槽缓存（不产生历史冗余），避免跨网重复读取。
+                    解析图层列表与切换显隐需读取完整图层数据。建议先下载到本地大文件缓存（单槽覆盖，不产生历史冗余），避免跨网重复读取。
                   </div>
                   {cacheProgress && (
                     <div className="flex flex-col gap-1">

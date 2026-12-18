@@ -22,6 +22,7 @@ export function AgentSettingsBar({
   ctx,
   config,
   tools,
+  hasReviewView = true,
   onConfigChange,
   onSaveConfig,
   onRedetect,
@@ -29,6 +30,7 @@ export function AgentSettingsBar({
   ctx: PluginContext;
   config: AgentGlobalConfig;
   tools: AgentToolStatus[];
+  hasReviewView?: boolean;
   onConfigChange: (next: AgentGlobalConfig) => void;
   onSaveConfig: (next: AgentGlobalConfig) => Promise<void>;
   onRedetect: () => Promise<void>;
@@ -210,9 +212,12 @@ export function AgentSettingsBar({
         </label>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-vx-ink-muted">门禁自动回写策略</span>
+          <span className="text-[11px] text-vx-ink-muted">
+            门禁自动回写策略{!hasReviewView ? "（需启用审核门禁）" : ""}
+          </span>
           <Select
             value={config.writebackMode}
+            disabled={!hasReviewView}
             onChange={(e) => onConfigChange({ ...config, writebackMode: e.target.value })}
             wrapperClassName="w-full"
           >

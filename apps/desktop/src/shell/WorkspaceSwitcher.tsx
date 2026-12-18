@@ -1,10 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
-  Database,
   FolderOpen,
-  FolderPlus,
   GitCompareArrows,
   Pencil,
   Server,
@@ -12,8 +10,8 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmDialog } from "@vexel/ui-kit";
-import type { AdhocDiffSummary, LocalScanResult, WorkspaceConfig } from "@vexel/sdk";
-import { hostApi } from "../runtime/hostApi";
+import type { WorkspaceConfig } from "@vexel/sdk";
+import { useContributionRegistry } from "../runtime/contributionRegistry";
 import { useWorkspaceStore } from "../runtime/workspaceStore";
 import { useToastStore } from "./toastStore";
 
@@ -21,12 +19,14 @@ export function WorkspaceSwitcher() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const setActiveWorkspace = useWorkspaceStore((s) => s.setActiveWorkspace);
-  const refreshWorkspaces = useWorkspaceStore((s) => s.refreshWorkspaces);
   const renameWorkspace = useWorkspaceStore((s) => s.renameWorkspace);
   const removeWorkspace = useWorkspaceStore((s) => s.removeWorkspace);
   const focusView = useWorkspaceStore((s) => s.focusView);
-  const openCompare = useWorkspaceStore((s) => s.openCompare);
   const pushToast = useToastStore((s) => s.push);
+
+  const activityRail = useContributionRegistry((s) => s.activityRail);
+  const workspaceActions = useContributionRegistry((s) => s.workspaceActions);
+  const settingsSections = useContributionRegistry((s) => s.settingsSections);
 
   const [open, setOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -37,6 +37,27 @@ export function WorkspaceSwitcher() {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
+
+  const hasDiffStage = useMemo(
+    () => activityRail.some((r) => r.item.id === "image-diff"),
+    [activityRail],
+  );
+
+  const hasCasSection = useMemo(
+    () => settingsSections.some((s) => s.item.handles?.includes("cas-snapshots")),
+    [settingsSections],
+  );
+
+  const visibleActions = useMemo(
+    () => workspaceActions.filter((entry) => (entry.item.when ? entry.item.when() : true)),
+    // Re-evaluate `when()` whenever registered views/actions change
+    [workspaceActions, activityRail],
+  );
+
+  const primaryAction = useMemo(
+    () => visibleActions.find((entry) => entry.item.primary) ?? visibleActions[0] ?? null,
+    [visibleActions],
+  );
 
   useEffect(() => {
     if (!open) {
@@ -84,96 +105,6 @@ export function WorkspaceSwitcher() {
     }
   };
 
-  const handleOpenFolder = async () => {
-    setOpen(false);
-    const picked = await hostApi.pickFolder("选择要直连浏览的本地美术目录");
-    if (!picked) return;
-    try {
-      const res = await hostApi.dispatch<{ workspace: WorkspaceConfig; scan: LocalScanResult }>(
-        "vexel.workspace.local",
-        "local",
-        "openFolder",
-        { rootPath: picked },
-      );
-      await refreshWorkspaces();
-      setActiveWorkspace(res.workspace.id);
-      focusView("launchpad");
-      pushToast("success", `已挂载本地目录：${res.workspace.name}（${res.scan.totalFiles} 项）`);
-    } catch (err) {
-      pushToast("error", `打开目录失败: ${String(err)}`);
-    }
-  };
-
-  const handleBindNas = () => {
-    setOpen(false);
-    focusView("nas-sync");
-  };
-
-  const handleCompareFiles = async () => {
-    setOpen(false);
-    const files = await hostApi.pickFiles("选择 2 张图片进行 4 模式视觉对比", true);
-    if (files.length < 2) {
-      if (files.length === 1) pushToast("info", "请一次选择 2 个文件进行对比");
-      return;
-    }
-    try {
-      const res = await hostApi.dispatch<{ workspace: WorkspaceConfig; diff: AdhocDiffSummary }>(
-        "vexel.workspace.local",
-        "local",
-        "createAdhocDiff",
-        { leftPath: files[0], rightPath: files[1] },
-      );
-      await refreshWorkspaces();
-      setActiveWorkspace(res.workspace.id);
-      const first = res.diff.items[0];
-      if (first) {
-        openCompare({
-          left: first.oldAsset ?? null,
-          right: first.newAsset ?? null,
-          leftLabel: res.diff.leftLabel,
-          rightLabel: res.diff.rightLabel,
-          title: res.workspace.name,
-        });
-      }
-      pushToast("success", `已创建双图对比：${res.workspace.name}`);
-    } catch (err) {
-      pushToast("error", `创建对比失败: ${String(err)}`);
-    }
-  };
-
-  const handleCompareFolders = async () => {
-    setOpen(false);
-    const left = await hostApi.pickFolder("选择旧版目录（Left / Base）");
-    if (!left) return;
-    const right = await hostApi.pickFolder("选择新版目录（Right / Head）");
-    if (!right) return;
-    try {
-      const res = await hostApi.dispatch<{ workspace: WorkspaceConfig; diff: AdhocDiffSummary }>(
-        "vexel.workspace.local",
-        "local",
-        "createAdhocDiff",
-        { leftPath: left, rightPath: right },
-      );
-      await refreshWorkspaces();
-      setActiveWorkspace(res.workspace.id);
-      const first = res.diff.items[0];
-      if (first) {
-        openCompare({
-          left: first.oldAsset ?? null,
-          right: first.newAsset ?? null,
-          leftLabel: res.diff.leftLabel,
-          rightLabel: res.diff.rightLabel,
-          title: res.workspace.name,
-        });
-      } else {
-        focusView("image-diff");
-      }
-      pushToast("success", `目录对比完成：发现 ${res.diff.items.length} 项差异`);
-    } catch (err) {
-      pushToast("error", `目录对比失败: ${String(err)}`);
-    }
-  };
-
   const renderSourceIcon = (ws: WorkspaceConfig, cls = "w-3.5 h-3.5 shrink-0") => {
     if (ws.sourceKind === "adhoc") return <GitCompareArrows className={`${cls} text-vx-accent`} />;
     if (ws.sourceKind === "nas") return <Server className={`${cls} text-vx-ok`} />;
@@ -197,7 +128,7 @@ export function WorkspaceSwitcher() {
             <>
               {renderSourceIcon(activeWorkspace)}
               <span className="font-medium truncate">{activeWorkspace.name}</span>
-              {activeWorkspace.versionProvider === "snapshot" && (
+              {hasCasSection && activeWorkspace.versionProvider === "snapshot" && (
                 <span className="vx-mono text-[9.5px] px-1 py-0.5 rounded-[3px] bg-vx-accent/20 text-[#b5bdf8] leading-none shrink-0">
                   CAS
                 </span>
@@ -220,19 +151,26 @@ export function WorkspaceSwitcher() {
           <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-[308px] rounded-[10px] border border-white/[0.12] bg-vx-rail shadow-[0_18px_48px_rgba(0,0,0,0.62)] overflow-hidden flex flex-col">
             <div className="px-3 py-2 border-b border-vx-line flex items-center justify-between">
               <span className="vx-eyebrow">工作区 ({workspaces.length})</span>
-              <button
-                type="button"
-                onClick={handleOpenFolder}
-                className="text-[11px] font-medium text-[#67c2ff] hover:text-vx-ink cursor-pointer transition-colors"
-              >
-                + 打开本地目录
-              </button>
+              {primaryAction && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    void primaryAction.item.run();
+                  }}
+                  className="text-[11px] font-medium text-[#67c2ff] hover:text-vx-ink cursor-pointer transition-colors"
+                >
+                  + {primaryAction.item.title}
+                </button>
+              )}
             </div>
 
             <div className="max-h-[260px] overflow-y-auto p-1.5 flex flex-col gap-0.5">
               {workspaces.length === 0 ? (
                 <div className="px-2.5 py-5 text-center text-[11.5px] text-vx-ink-muted">
-                  尚未挂载目录，点击下方按钮即可开始
+                  {visibleActions.length > 0
+                    ? "尚未挂载目录，点击下方按钮即可开始"
+                    : "暂无已启用的工作区来源插件"}
                 </div>
               ) : (
                 workspaces.map((ws) => {
@@ -245,7 +183,7 @@ export function WorkspaceSwitcher() {
                         if (isRenaming) return;
                         setActiveWorkspace(ws.id);
                         setOpen(false);
-                        if (ws.sourceKind === "adhoc") focusView("image-diff");
+                        if (ws.sourceKind === "adhoc" && hasDiffStage) focusView("image-diff");
                       }}
                       className={`group h-8 px-2 rounded-[6px] flex items-center justify-between gap-2 cursor-pointer text-[12px] transition-colors ${
                         active
@@ -301,7 +239,7 @@ export function WorkspaceSwitcher() {
                             <span className="truncate" title={ws.name}>
                               {ws.name}
                             </span>
-                            {ws.versionProvider === "snapshot" && (
+                            {hasCasSection && ws.versionProvider === "snapshot" && (
                               <span className="vx-mono text-[9.5px] px-1 py-0.5 rounded-[3px] bg-vx-accent/20 text-[#b5bdf8] leading-none shrink-0">
                                 CAS
                               </span>
@@ -341,40 +279,28 @@ export function WorkspaceSwitcher() {
               )}
             </div>
 
-            <div className="p-1.5 border-t border-vx-line bg-vx-ground/60 grid grid-cols-2 gap-1">
-              <button
-                type="button"
-                onClick={handleOpenFolder}
-                className="h-7 px-2 rounded-[6px] border border-vx-line bg-vx-surface hover:bg-vx-elevated text-[11px] text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            {visibleActions.length > 0 && (
+              <div
+                className={`p-1.5 border-t border-vx-line bg-vx-ground/60 grid gap-1 ${
+                  visibleActions.length === 1 ? "grid-cols-1" : "grid-cols-2"
+                }`}
               >
-                <FolderPlus className="w-3.5 h-3.5 text-vx-studio shrink-0" />
-                <span>打开本地目录</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleBindNas}
-                className="h-7 px-2 rounded-[6px] border border-vx-line bg-vx-surface hover:bg-vx-elevated text-[11px] text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Server className="w-3.5 h-3.5 text-vx-ok shrink-0" />
-                <span>绑定 NAS 源</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleCompareFiles}
-                className="h-7 px-2 rounded-[6px] border border-vx-line bg-vx-surface hover:bg-vx-elevated text-[11px] text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <GitCompareArrows className="w-3.5 h-3.5 text-vx-accent shrink-0" />
-                <span>双图对比</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleCompareFolders}
-                className="h-7 px-2 rounded-[6px] border border-vx-line bg-vx-surface hover:bg-vx-elevated text-[11px] text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Database className="w-3.5 h-3.5 text-vx-ink-soft shrink-0" />
-                <span>双目录对比</span>
-              </button>
-            </div>
+                {visibleActions.map((entry) => (
+                  <button
+                    key={`${entry.pluginId}:${entry.item.id}`}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      void entry.item.run();
+                    }}
+                    className="h-7 px-2 rounded-[6px] border border-vx-line bg-vx-surface hover:bg-vx-elevated text-[11px] text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    {entry.item.icon}
+                    <span className="truncate">{entry.item.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -387,11 +313,7 @@ export function WorkspaceSwitcher() {
             <span>
               即将从 Vexel 移除工作区{" "}
               <strong className="text-vx-ink">{confirmRemoveWs.name}</strong>
-              。源目录中的原始文件不会被删除
-              {confirmRemoveWs.versionProvider === "snapshot"
-                ? "，但该工作区在 Vexel 内的 CAS 快照版本记录将被一并清理"
-                : ""}
-              。
+              。源目录中的原始文件不会被删除，但该工作区在 Vexel 内的本地索引与关联历史记录将被一并清理。
             </span>
           ) : null
         }

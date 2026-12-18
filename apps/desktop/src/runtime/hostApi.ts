@@ -149,7 +149,7 @@ let mockPlugins: InstalledPluginRecord[] = [
       author: "Vexel Core",
       description: "虚拟化资产网格、交互看图台与并排/卷帘/洋葱皮/像素差对比。",
       activationEvents: ["onStartup"],
-      capabilities: ["assets:read", "fs:workspace-read", "image:primitives", "clipboard:write", "storage:plugin-kv"],
+      capabilities: ["assets:read", "fs:workspace-read", "image:primitives", "clipboard:write", "storage:plugin-kv", "ui:toast"],
     },
     enabled: true,
     approvedCapabilities: [
@@ -158,6 +158,7 @@ let mockPlugins: InstalledPluginRecord[] = [
       "image:primitives",
       "clipboard:write",
       "storage:plugin-kv",
+      "ui:toast",
     ],
     installedMs: Date.now(),
   },
@@ -334,6 +335,13 @@ let mockPlugins: InstalledPluginRecord[] = [
     installedMs: Date.now(),
   },
 ];
+
+function mockRequireEnabled(pluginId: string): void {
+  const rec = mockPlugins.find((p) => p.manifest.id === pluginId);
+  if (!rec || !rec.enabled) {
+    throw new Error(`plugin not registered or disabled: '${pluginId}'`);
+  }
+}
 
 function mockCheckCap(pluginId: string, cap: Capability): void {
   const rec = mockPlugins.find((p) => p.manifest.id === pluginId);
@@ -713,12 +721,14 @@ export const hostApi = {
       throw new Error("本地 PP-OCRv5 推理需在 Tauri 桌面端中运行");
     }
     if (namespace === "snapshot") {
+      mockRequireEnabled("vexel.versioning");
       mockCheckCap(
         pluginId,
         action === "create" ||
           action === "attach" ||
           action === "preview" ||
           action === "hydrate" ||
+          action === "setBaseline" ||
           action === "gcCas"
           ? "fs:workspace-read"
           : "assets:read",
@@ -741,12 +751,17 @@ export const hostApi = {
       throw new Error("CAS 快照引擎需在 Tauri 桌面端（npm run v2:tauri:dev）中运行");
     }
     if (namespace === "nas") {
+      mockRequireEnabled("vexel.workspace.nas");
       mockCheckCap(pluginId, "fs:workspace-read");
       if (action === "pollAll") return [] as T;
       throw new Error("NAS 共享目录探活与巡检需在 Tauri 桌面端中运行");
     }
     if (namespace === "review") {
+      mockRequireEnabled("vexel.workflow.review");
       mockCheckCap(pluginId, "assets:read");
+      if (action === "set" || action === "batchSet" || action === "setConfig") {
+        mockCheckCap(pluginId, "storage:plugin-kv");
+      }
       if (action === "get") {
         return null as T;
       }
@@ -762,7 +777,16 @@ export const hostApi = {
       throw new Error("审核持久化、Lint 体检与 Unity 同步需在 Tauri 桌面端中运行");
     }
     if (namespace === "agent") {
-      mockCheckCap(pluginId, action === "listItemReviews" || action === "listDirectoryReviews" || action === "getConfig" ? "assets:read" : "process:sidecar");
+      mockRequireEnabled("vexel.workflow.agent");
+      mockCheckCap(
+        pluginId,
+        action === "listItemReviews" || action === "listDirectoryReviews" || action === "getConfig" || action === "setConfig"
+          ? "assets:read"
+          : "process:sidecar",
+      );
+      if (action === "setConfig") {
+        mockCheckCap(pluginId, "storage:plugin-kv");
+      }
       if (action === "detectTools") return [] as T;
       if (action === "listItemReviews" || action === "listDirectoryReviews") return [] as T;
       throw new Error("本地 AI Agent CLI 调度需在 Tauri 桌面端中运行");

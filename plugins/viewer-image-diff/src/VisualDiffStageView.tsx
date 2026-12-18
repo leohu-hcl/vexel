@@ -208,6 +208,16 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     return ctx.host.contributions.matchViewers(asset);
   }, [asset, contribTick, ctx]);
 
+  const hasVersioning = useMemo(() => {
+    void contribTick;
+    return ctx.host.contributions.hasView("versioning");
+  }, [contribTick, ctx]);
+
+  const hasLaunchpad = useMemo(() => {
+    void contribTick;
+    return ctx.host.contributions.hasView("launchpad");
+  }, [contribTick, ctx]);
+
   const activeToolId = useMemo(() => {
     void contribTick;
     return ctx.host.contributions.getActiveCanvasToolId();
@@ -520,18 +530,18 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
       setImgError(false);
       setImgRetryTick((t) => t + 1);
       if (res.status === "up_to_date") {
-        ctx.host.toast("info", "本地 CAS 缓存已是最新，无需重复下载");
+        ctx.host.toast("info", "本地大文件缓存已是最新，无需重复下载");
       } else if (res.status === "updated") {
         ctx.host.toast(
           "success",
-          `已更新本地 CAS 缓存 (${formatBytes(res.entry.sizeBytes)})${
-            res.oldShaRemoved ? `，已自动回收旧版本 ${formatBytes(res.freedBytes)}` : ""
+          `已更新本地大文件缓存 (${formatBytes(res.entry.sizeBytes)})${
+            res.oldShaRemoved ? `，已自动回收旧缓存 ${formatBytes(res.freedBytes)}` : ""
           }`,
         );
       } else {
         ctx.host.toast(
           "success",
-          `已下载到本地 CAS 缓存 (${formatBytes(res.entry.sizeBytes)})`,
+          `已下载到本地大文件缓存 (${formatBytes(res.entry.sizeBytes)})`,
         );
       }
     } catch (err) {
@@ -573,7 +583,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   };
 
   const handleHydrateAsset = async (target: AssetEntry | null) => {
-    if (!target || !target.assetRef.revisionId || hydrating) return;
+    if (!target || !target.assetRef.revisionId || hydrating || !hasVersioning) return;
     setHydrating(true);
     try {
       const updated = await ctx.host.call<AssetEntry>("snapshot", "hydrate", {
@@ -829,8 +839,8 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   onClick={() => void handleCacheLargeAsset(asset)}
                   title={
                     largeCacheState === "cached"
-                      ? "检查源端是否有变更；若有变更自动下载并覆盖本地 CAS 单槽缓存"
-                      : "下载到本地 CAS 单槽缓存（不留历史版本堆积，支持快速预览与 PSD 图层显隐）"
+                      ? "检查源端是否有变更；若有变更自动下载并覆盖本地大文件缓存"
+                      : "下载到本地大文件缓存（不留历史版本堆积，支持快速预览与 PSD 图层显隐）"
                   }
                   className={`h-6 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors duration-120 ${
                     largeCacheState === "stale"
@@ -861,7 +871,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 </button>
               )}
 
-              {asset.metadataOnly && asset.assetRef.revisionId && (
+              {hasVersioning && asset.metadataOnly && asset.assetRef.revisionId && (
                 <button
                   type="button"
                   disabled={hydrating}
@@ -895,7 +905,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
           </div>
         )}
 
-        {/* Active CAS Single-Slot Large File Transfer Progress Pill */}
+        {/* Active Single-Slot Large File Transfer Progress Pill */}
         {!isDiffMode && cacheProgress && (
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 w-[340px] rounded-[10px] border border-vx-studio/45 bg-vx-hud/96 px-3.5 py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.55)] flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-[11px] vx-mono">
@@ -903,8 +913,8 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-vx-studio shrink-0" />
                 <span className="truncate">
                   {cacheProgress.phase === "finalizing"
-                    ? "校验并替换 CAS 缓存…"
-                    : `下载到 CAS 缓存 · ${singleFileName}`}
+                    ? "校验并替换本地缓存…"
+                    : `下载到本地缓存 · ${singleFileName}`}
                 </span>
               </span>
               <span className="text-[#8fd3ff] shrink-0">{cacheProgress.percent.toFixed(1)}%</span>
@@ -928,7 +938,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
         {!isDiffMode && !cacheProgress && asset && (
           largeCacheState === "stale" ? (
             <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 h-8 rounded-[10px] border border-vx-warn/45 bg-vx-hud/95 shadow-[0_10px_26px_rgba(0,0,0,0.45)] text-[11px] text-[#fde68a] whitespace-nowrap">
-              <span>源端大文件已更新 · 点击覆盖本地 CAS 单槽缓存（不占多余历史空间）</span>
+              <span>源端大文件已更新 · 点击覆盖本地大文件缓存（不占多余空间）</span>
               <button
                 type="button"
                 disabled={cachingLarge}
@@ -941,7 +951,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
           ) : largeCacheState === "uncached" && asset.kind === "psd" ? (
             <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 h-8 rounded-[10px] border border-vx-studio/35 bg-vx-hud/95 shadow-[0_10px_26px_rgba(0,0,0,0.45)] text-[11px] text-vx-ink-soft whitespace-nowrap">
               <span>
-                大文件 PSD 未缓存（&gt; {getLargeThresholdMb(asset)} MB）· 下载到本地 CAS 可秒开并支持图层显隐
+                大文件 PSD 未缓存（&gt; {getLargeThresholdMb(asset)} MB）· 下载到本地缓存可秒开并支持图层显隐
               </span>
               <button
                 type="button"
@@ -954,8 +964,8 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
             </div>
           ) : asset.metadataOnly ? (
             <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 h-8 rounded-[10px] border border-vx-studio/35 bg-vx-hud/95 shadow-[0_10px_26px_rgba(0,0,0,0.45)] text-[11px] text-vx-ink-soft whitespace-nowrap">
-              <span>大文件当前仅保留元数据，未缓存在本地 CAS</span>
-              {asset.assetRef.revisionId && (
+              <span>大文件当前仅保留元数据，尚未缓存到本地</span>
+              {hasVersioning && asset.assetRef.revisionId && (
                 <button
                   type="button"
                   disabled={hydrating}
@@ -976,9 +986,11 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
             title="视觉检视与 4 模式 Diff 舞台"
             description="在「资产画廊」双击任意资产进入专业预览（图片 / PSD / Spine / 字体 / 序列帧 / 音视频 / 源码），或勾选 2 张图片进入并排 / 卷帘 / 洋葱皮 / RGBA 像素差对比。"
             action={
-              <Button variant="primary" size="md" onClick={() => ctx.host.focusView("launchpad")}>
-                前往资产画廊选择资产
-              </Button>
+              hasLaunchpad ? (
+                <Button variant="primary" size="md" onClick={() => ctx.host.focusView("launchpad")}>
+                  前往资产画廊选择资产
+                </Button>
+              ) : undefined
             }
           />
         ) : !isDiffMode && asset && selectedViewer ? (
@@ -1049,7 +1061,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                       当前无法直接解码预览该文件
                     </div>
                     <div className="text-[11px] text-vx-ink-muted leading-relaxed">
-                      可能是文件未缓存到本地（如 NAS 离线或大文件仅索引元数据），或该文件不包含可解码的合成图像数据。你可以先下载到本地 CAS 缓存或另存副本到本地查看。
+                      可能是文件未缓存到本地（如 NAS 离线或大文件仅索引元数据），或该文件不包含可解码的合成图像数据。你可以先下载到本地缓存或另存副本到本地查看。
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                       {showLargeCacheControl && (
@@ -1066,10 +1078,10 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                           }
                           onClick={() => void handleCacheLargeAsset(asset)}
                         >
-                          下载到本地缓存 (CAS)
+                          下载到本地缓存
                         </Button>
                       )}
-                      {asset.metadataOnly && asset.assetRef.revisionId && (
+                      {hasVersioning && asset.metadataOnly && asset.assetRef.revisionId && (
                         <Button
                           variant="primary"
                           size="sm"
@@ -1184,7 +1196,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               当前格式（{asset.kind.toUpperCase()}）暂无已启用的查看器插件。可在「插件管理器」中启用对应格式查看器，或直接下载原文件到本地打开。
             </div>
             <div className="flex items-center gap-2 pt-1">
-              {asset.metadataOnly && asset.assetRef.revisionId && (
+              {hasVersioning && asset.metadataOnly && asset.assetRef.revisionId && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -1484,6 +1496,9 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
   const [hydrating, setHydrating] = useState(false);
   const [cachingLarge, setCachingLarge] = useState(false);
   const [cacheProgress, setCacheProgress] = useState<LargeCacheProgressEvent | null>(null);
+  const [hasVersioning, setHasVersioning] = useState<boolean>(() =>
+    ctx.host.contributions.hasView("versioning"),
+  );
   const transferIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1496,9 +1511,13 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
         setCacheProgress(ev);
       }
     });
+    const subContrib = ctx.host.contributions.subscribe(() => {
+      setHasVersioning(ctx.host.contributions.hasView("versioning"));
+    });
     return () => {
       sub.dispose();
       subProg.dispose();
+      subContrib.dispose();
     };
   }, [ctx]);
 
@@ -1531,7 +1550,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
       });
       ctx.host.selection.setAsset(res.entry);
       if (res.status === "up_to_date") {
-        ctx.host.toast("info", "本地 CAS 缓存已是最新");
+        ctx.host.toast("info", "本地缓存已是最新");
       } else if (res.status === "updated") {
         ctx.host.toast(
           "success",
@@ -1540,7 +1559,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
           }`,
         );
       } else {
-        ctx.host.toast("success", `已下载到本地 CAS 缓存 (${formatBytes(res.entry.sizeBytes)})`);
+        ctx.host.toast("success", `已下载到本地缓存 (${formatBytes(res.entry.sizeBytes)})`);
       }
     } catch (err) {
       ctx.host.toast("error", `下载到本地缓存失败: ${String(err)}`);
@@ -1578,7 +1597,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
   };
 
   const handleHydrate = async () => {
-    if (!target || !target.assetRef.revisionId || hydrating) return;
+    if (!target || !target.assetRef.revisionId || hydrating || !hasVersioning) return;
     setHydrating(true);
     try {
       const updated = await ctx.host.call<AssetEntry>("snapshot", "hydrate", {
@@ -1634,7 +1653,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
           </div>
           {cacheState && (
             <div className="flex items-center justify-between text-vx-ink-soft">
-              <span>CAS 单槽缓存</span>
+              <span>大文件本地缓存</span>
               <StatusPill
                 tone={
                   cacheState === "cached"
@@ -1693,12 +1712,12 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
                 onClick={() => void handleCacheLarge()}
               >
                 {cachingLarge
-                  ? `下载到 CAS 中 ${(cacheProgress?.percent ?? 0).toFixed(0)}%`
+                  ? `下载到缓存中 ${(cacheProgress?.percent ?? 0).toFixed(0)}%`
                   : cacheState === "stale"
-                    ? "更新本地 CAS 缓存"
+                    ? "更新本地大文件缓存"
                     : cacheState === "cached"
                       ? "检查本地缓存更新"
-                      : "下载到本地 CAS 缓存"}
+                      : "下载到本地大文件缓存"}
               </Button>
             )}
             <div className="flex gap-1.5">
@@ -1728,7 +1747,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
                 {exporting ? "导出中..." : "另存副本…"}
               </Button>
             </div>
-            {target.metadataOnly && target.assetRef.revisionId && (
+            {hasVersioning && target.metadataOnly && target.assetRef.revisionId && (
               <Button
                 variant="primary"
                 size="sm"

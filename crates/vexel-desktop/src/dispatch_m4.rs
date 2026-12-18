@@ -165,6 +165,20 @@ pub fn try_dispatch_m4(
     action: &str,
     payload: &Value,
 ) -> Option<Result<Value, String>> {
+    if namespace == "snapshot" {
+        if let Err(e) = gatekeeper.require_enabled("vexel.versioning") {
+            return Some(Err(format!(
+                "版本插件（vexel.versioning）已停用，无法执行 snapshot.{action}: {e}"
+            )));
+        }
+    } else if namespace == "nas" {
+        if let Err(e) = gatekeeper.require_enabled("vexel.workspace.nas") {
+            return Some(Err(format!(
+                "NAS 插件（vexel.workspace.nas）已停用，无法执行 nas.{action}: {e}"
+            )));
+        }
+    }
+
     match (namespace, action) {
         ("snapshot", "attach") => Some((|| {
             gatekeeper
@@ -286,7 +300,7 @@ pub fn try_dispatch_m4(
 
         ("snapshot", "setBaseline") => Some((|| {
             gatekeeper
-                .require(plugin_id, Capability::AssetsRead)
+                .require(plugin_id, Capability::FsWorkspaceRead)
                 .map_err(|e| e.to_string())?;
             let req: SetBaselineReq =
                 serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;

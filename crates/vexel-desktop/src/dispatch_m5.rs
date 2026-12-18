@@ -372,6 +372,20 @@ pub fn try_dispatch_m5(
     action: &str,
     payload: &Value,
 ) -> Option<Result<Value, String>> {
+    if namespace == "review" {
+        if let Err(e) = gatekeeper.require_enabled("vexel.workflow.review") {
+            return Some(Err(format!(
+                "审核门禁插件（vexel.workflow.review）已停用，无法执行 review.{action}: {e}"
+            )));
+        }
+    } else if namespace == "agent" {
+        if let Err(e) = gatekeeper.require_enabled("vexel.workflow.agent") {
+            return Some(Err(format!(
+                "AI 审图插件（vexel.workflow.agent）已停用，无法执行 agent.{action}: {e}"
+            )));
+        }
+    }
+
     match (namespace, action) {
         ("review", "get") => Some((|| {
             gatekeeper
@@ -453,6 +467,9 @@ pub fn try_dispatch_m5(
             gatekeeper
                 .require(plugin_id, Capability::AssetsRead)
                 .map_err(|e| e.to_string())?;
+            gatekeeper
+                .require(plugin_id, Capability::StoragePluginKv)
+                .map_err(|e| e.to_string())?;
             let req: ReviewSetReq =
                 serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
             let status = parse_review_status(&req.status).map_err(|e| e.to_string())?;
@@ -472,6 +489,9 @@ pub fn try_dispatch_m5(
         ("review", "batchSet") => Some((|| {
             gatekeeper
                 .require(plugin_id, Capability::AssetsRead)
+                .map_err(|e| e.to_string())?;
+            gatekeeper
+                .require(plugin_id, Capability::StoragePluginKv)
                 .map_err(|e| e.to_string())?;
             let req: ReviewBatchSetReq =
                 serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
@@ -498,6 +518,9 @@ pub fn try_dispatch_m5(
         ("review", "setConfig") => Some((|| {
             gatekeeper
                 .require(plugin_id, Capability::AssetsRead)
+                .map_err(|e| e.to_string())?;
+            gatekeeper
+                .require(plugin_id, Capability::StoragePluginKv)
                 .map_err(|e| e.to_string())?;
             let req: ReviewSetConfigReq =
                 serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
@@ -725,6 +748,9 @@ pub fn try_dispatch_m5(
             gatekeeper
                 .require(plugin_id, Capability::AssetsRead)
                 .map_err(|e| e.to_string())?;
+            gatekeeper
+                .require(plugin_id, Capability::StoragePluginKv)
+                .map_err(|e| e.to_string())?;
             let cfg: AgentGlobalConfig =
                 serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
             let saved = agents.set_config(&cfg).map_err(|e| e.to_string())?;
@@ -844,8 +870,9 @@ pub fn try_dispatch_m5(
                 .run_single_review(&run_id, tool_override, &target, Some(&cb))
                 .map_err(|e| e.to_string())?;
 
-            // Optional review gate writeback according to configured policy
-            if let Ok(cfg) = agents.get_config() {
+            // Optional review gate writeback according to configured policy (only when review plugin is enabled)
+            if gatekeeper.is_enabled("vexel.workflow.review") {
+                if let Ok(cfg) = agents.get_config() {
                 let note = if !rec.suggested_note.is_empty() {
                     format!("[AI/{}] {}", rec.tool, rec.suggested_note)
                 } else {
@@ -888,6 +915,7 @@ pub fn try_dispatch_m5(
                     }
                     _ => {}
                 }
+            }
             }
 
             serde_json::to_value(rec).map_err(|e| e.to_string())
@@ -1004,11 +1032,12 @@ pub fn try_dispatch_m5(
 
 /// Polls SQLite `PRAGMA data_version` of `reviews.db` every 3 seconds so external `vexel-cli`
 /// mutations trigger an automatic live refresh in the desktop Review Gate UI without self-refresh loops.
+/// Stays completely idle when `vexel.workflow.review` is disabled.
 pub fn start_review_wal_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let reviews = {
+        let (gatekeeper, reviews) = {
             let state = app.state::<HostState>();
-            state.reviews.clone()
+            (state.gatekeeper.clone(), state.reviews.clone())
         };
         let reviews_init = reviews.clone();
         let mut last_version = tokio::task::spawn_blocking(move || {
@@ -1020,6 +1049,9 @@ pub fn start_review_wal_watcher(app: AppHandle) {
         interval.tick().await;
         loop {
             interval.tick().await;
+            if !gatekeeper.is_enabled("vexel.workflow.review") {
+                continue;
+            }
             let reviews_poll = reviews.clone();
             let current = tokio::task::spawn_blocking(move || {
                 reviews_poll.external_data_version().unwrap_or(last_version)

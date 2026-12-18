@@ -17,6 +17,7 @@ import type {
   AgentStreamEvent,
   AgentToolStatus,
   AgentVerdict,
+  LocalScanResult,
   PluginContext,
   ReviewListResult,
   WorkspaceConfig,
@@ -55,11 +56,19 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceConfig[]>(() =>
       ctx.host.workspaces.list(),
     );
+    const [hasReviewView, setHasReviewView] = useState<boolean>(() =>
+      ctx.host.contributions.hasView("workflow-review"),
+    );
 
     useEffect(() => {
-      const sync = () => setAllWorkspaces(ctx.host.workspaces.list());
-      const sub = ctx.host.workspaces.subscribe(sync);
-      return () => sub.dispose();
+      const syncWs = () => setAllWorkspaces(ctx.host.workspaces.list());
+      const syncContrib = () => setHasReviewView(ctx.host.contributions.hasView("workflow-review"));
+      const subWs = ctx.host.workspaces.subscribe(syncWs);
+      const subContrib = ctx.host.contributions.subscribe(syncContrib);
+      return () => {
+        subWs.dispose();
+        subContrib.dispose();
+      };
     }, []);
 
     const selectableWorkspaces = useMemo(
@@ -91,8 +100,25 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     const loadWorkspaceData = useCallback(async () => {
       if (!activeWs) return;
       try {
-        const [revList, items, dirs] = await Promise.all([
-          ctx.host.call<ReviewListResult>("review", "list", { workspaceId: activeWs.id }),
+        const fetchPaths = async (): Promise<string[]> => {
+          if (hasReviewView) {
+            try {
+              const revList = await ctx.host.call<ReviewListResult>("review", "list", {
+                workspaceId: activeWs.id,
+              });
+              return revList.items.map((i) => i.relPath);
+            } catch {
+              // Fall back to direct workspace scan if review plugin is disabled or unavailable
+            }
+          }
+          const scan = await ctx.host.call<LocalScanResult>("local", "scan", {
+            workspaceId: activeWs.id,
+          });
+          return scan.entries.map((e) => e.assetRef.relPath);
+        };
+
+        const [paths, items, dirs] = await Promise.all([
+          fetchPaths(),
           ctx.host.call<AgentItemReviewRecord[]>("agent", "listItemReviews", {
             workspaceId: activeWs.id,
             limit: 40,
@@ -102,7 +128,6 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
             limit: 20,
           }),
         ]);
-        const paths = revList.items.map((i) => i.relPath);
         setWorkspaceAssets(paths);
         setItemReviews(items);
         setDirReviews(dirs);
@@ -118,7 +143,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
       } catch {
         // ignore
       }
-    }, [activeWs?.id]);
+    }, [activeWs?.id, hasReviewView]);
 
     useEffect(() => {
       void loadMeta();
@@ -150,7 +175,12 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     const handleUseSelectedAsset = () => {
       const sel = ctx.host.selection.getAsset();
       if (!activeWs || !sel) {
-        ctx.host.toast("info", "当前尚未选中任何资产，请先在画廊或审核门禁点击目标图片");
+        ctx.host.toast(
+          "info",
+          hasReviewView
+            ? "当前尚未选中任何资产，请先在画廊或审核门禁点击目标图片"
+            : "当前尚未选中任何资产，请先在画廊点击目标图片",
+        );
         return;
       }
       if (sel.assetRef.workspaceId !== activeWs.id) {
@@ -235,7 +265,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     };
 
     const applyToReviewGate = async (rec: AgentItemReviewRecord) => {
-      if (!activeWs) return;
+      if (!activeWs || !hasReviewView) return;
       const status =
         rec.verdict === "approve"
           ? "approved"
@@ -285,6 +315,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
             ctx={ctx}
             config={config}
             tools={tools}
+            hasReviewView={hasReviewView}
             onConfigChange={setConfig}
             onSaveConfig={handleSaveConfig}
             onRedetect={loadMeta}
@@ -444,16 +475,18 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
                             ))}
                           </ul>
                         )}
-                        <div className="flex items-center justify-end">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            icon={<Check className="w-3 h-3" />}
-                            onClick={() => void applyToReviewGate(rec)}
-                          >
-                            采纳并回写审核门禁
-                          </Button>
-                        </div>
+                        {hasReviewView && (
+                          <div className="flex items-center justify-end">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={<Check className="w-3 h-3" />}
+                              onClick={() => void applyToReviewGate(rec)}
+                            >
+                              采纳并回写审核门禁
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     ))
                   )}

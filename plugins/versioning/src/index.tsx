@@ -1,7 +1,14 @@
-import { History } from "lucide-react";
-import type { InspectorPanelProps, SettingsSectionProps, VexelPlugin } from "@vexel/sdk";
+import { HardDriveDownload, History } from "lucide-react";
+import type {
+  AssetEntry,
+  InspectorPanelProps,
+  SettingsSectionProps,
+  VexelPlugin,
+  WorkspaceToolbarActionProps,
+} from "@vexel/sdk";
 import { CasStorageSettingsSection } from "./CasStorageSettingsSection";
 import { FileHistoryInspector } from "./FileHistoryInspector";
+import { GallerySnapshotAction } from "./GallerySnapshotAction";
 import { VersioningView } from "./VersioningView";
 
 const versioningPlugin: VexelPlugin = {
@@ -38,6 +45,39 @@ const versioningPlugin: VexelPlugin = {
       Component: (props: SettingsSectionProps) => (
         <CasStorageSettingsSection {...props} ctx={ctx} />
       ),
+    });
+
+    ctx.registerToolbarAction({
+      id: "versioning.gallery-snapshot",
+      scope: "gallery",
+      order: 20,
+      when: (ws) => ws.sourceKind === "local" || ws.sourceKind === "nas",
+      Component: (props: WorkspaceToolbarActionProps) => (
+        <GallerySnapshotAction {...props} ctx={ctx} />
+      ),
+    });
+
+    ctx.registerAssetAction({
+      id: "versioning.hydrate",
+      label: "补拉快照版本实体 (CAS)",
+      icon: <HardDriveDownload className="w-3.5 h-3.5 text-vx-studio" />,
+      order: 20,
+      when: (asset) => Boolean(asset.metadataOnly && asset.assetRef.revisionId),
+      run: async ({ asset, updateAsset }) => {
+        if (!asset.assetRef.revisionId) return;
+        try {
+          const updated = await ctx.host.call<AssetEntry>("snapshot", "hydrate", {
+            workspaceId: asset.assetRef.workspaceId,
+            revId: asset.assetRef.revisionId,
+            relPath: asset.assetRef.relPath,
+          });
+          updateAsset(updated);
+          ctx.host.selection.setAsset(updated);
+          ctx.host.toast("success", `已拉取到本地 CAS 缓存：${asset.assetRef.relPath}`);
+        } catch (err) {
+          ctx.host.toast("error", `拉取到本地缓存失败: ${String(err)}`);
+        }
+      },
     });
   },
 };

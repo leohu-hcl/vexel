@@ -92,7 +92,7 @@ flowchart TB
   56px                        flex-1                                   244px
 ```
 
-### 2.2 已提供的 6 类 UI 扩展点
+### 2.2 已提供的 9 类 UI 扩展点
 
 所有注册方法均挂载在 `PluginContext` 上，且返回值均为 `Disposable`，并由宿主自动追踪到 `ctx.subscriptions`，在插件停用或卸载时统一释放。
 
@@ -209,29 +209,87 @@ export interface SettingsSectionRegistration {
 - **参考样板**：[`plugins/versioning/src/CasStorageSettingsSection.tsx`](../plugins/versioning/src/CasStorageSettingsSection.tsx) 演示了如何将 CAS 快照容量统计、孤立对象监测、快速/全量 SHA-256 校验与安全 GC 作为插件扩展区块注册到 `scope: "storage"`，并声明 `handles: ["cas-snapshots"]`。
 - **互斥锁与刷新协作**：插件区块在执行耗时操作（如全量校验或清理）时调用 `props.setBusy(true)`，宿主会自动禁止误触关闭弹窗并禁用冲突按钮；操作完成后调用 `await props.refreshStorageInfo()` 刷新全局磁盘用量。
 
+#### ⑦ 顶部工作区切换器动作：`ctx.registerWorkspaceAction(action)`
+
+用于向顶部 `WorkspaceSwitcher` 下拉菜单贡献数据源创建/接入入口，避免宿主硬编码具体数据源（如本地目录、NAS、Git 等）。
+
+```ts
+export interface WorkspaceActionRegistration {
+  id: string;
+  title: string;
+  icon?: ReactNode;
+  order?: number;    // 默认 100，升序排列
+  primary?: boolean; // 设为 true 时同时作为下拉菜单顶部快捷入口
+  when?: () => boolean;
+  run: () => void | Promise<void>;
+}
+```
+
+#### ⑧ 工作区工具栏动作：`ctx.registerToolbarAction(action)`
+
+用于向画廊等工作区顶栏动态注入插件专属操作按钮（例如版本插件仅在启用时向资产画廊注入「启用本地快照 / 打快照」按钮）。
+
+```ts
+export type WorkspaceToolbarScope = "gallery";
+
+export interface WorkspaceToolbarActionProps {
+  workspace: WorkspaceConfig;
+  refreshWorkspace: () => Promise<void>;
+}
+
+export interface WorkspaceToolbarActionRegistration {
+  id: string;
+  scope: WorkspaceToolbarScope;
+  order?: number;
+  when?: (workspace: WorkspaceConfig) => boolean;
+  Component: ComponentType<WorkspaceToolbarActionProps>;
+}
+```
+
+#### ⑨ 资产上下文菜单动作：`ctx.registerAssetAction(action)`
+
+用于向资产画廊右键菜单按条件注入单资产动作（如版本插件的「补拉快照版本实体」或第三方格式转换快捷操作）。
+
+```ts
+export interface AssetActionContext {
+  workspace: WorkspaceConfig | null;
+  asset: AssetEntry;
+  updateAsset: (updated: AssetEntry) => void;
+}
+
+export interface AssetActionRegistration {
+  id: string;
+  label: string | ((ctx: AssetActionContext) => string);
+  icon?: ReactNode;
+  order?: number;
+  danger?: boolean;
+  when?: (asset: AssetEntry, workspace: WorkspaceConfig | null) => boolean;
+  run: (ctx: AssetActionContext) => void | Promise<void>;
+}
+```
+
 ### 2.3 规划中的后续扩展点（Roadmap）
 
 以下扩展点将在后续里程碑按需开放，届时遵循相同的 `Disposable` + `ErrorBoundary` 契约：
 
 | 规划扩展点 | 目标位置 | 典型用途 |
 | --- | --- | --- |
-| `registerAssetAction` | 画廊右键菜单、资产卡片快捷操作、舞台顶栏 | 插件为特定格式资产注入「一键转 WebP」「发送到审核」「查看 Git 历史」等上下文动作 |
 | `registerStatusBadge` | 画廊缩略图卡片角标 / 列表行状态列 | 按插件启停动态渲染审核状态圆点、AI 风险标记或版本变更角标 |
 | 声明式 `contributes.contextMenus` | 配合 `manifest.json` 静态声明 | 懒加载插件在激活前即可在右键菜单占位展示 |
 
 ### 2.4 内置插件扩展点注册全景表
 
-| 插件 ID | 名称 | ActivityRail (`order`) | InspectorPanel (`order`) | Viewer (`priority`) | CanvasTool (`order`) | SettingsSection (`scope`/`order`) |
+| 插件 ID | 名称 | ActivityRail (`order`) | InspectorPanel (`order`) | Viewer (`priority`) | CanvasTool (`order`) | Settings / Action 扩展 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `vexel.workspace.local` | 本地目录与零配置启动台 | `launchpad` (`10`) | — | — | — | — |
+| `vexel.workspace.local` | 本地目录与零配置启动台 | `launchpad` (`10`) | — | — | — | WorkspaceAction: `open-folder` (`10`), `compare-files` (`30`), `compare-folders` (`40`) |
 | `vexel.viewer.image-diff` | 图像画廊与 4 模式视觉 Diff | `image-diff` (`20`) | `image-diff.telemetry` (`10`) | — | — | — |
-| `vexel.versioning` | CAS 快照与版本时间轴 | `versioning` (`25`) | `file-history` (`60`) | — | — | `cas-governance` (`storage` / `20`) |
+| `vexel.versioning` | CAS 快照与版本时间轴 | `versioning` (`25`) | `file-history` (`60`) | — | — | SettingsSection: `cas-governance` (`storage`/`20`); ToolbarAction: `gallery-snapshot` (`20`); AssetAction: `hydrate` (`20`) |
 | `vexel.workflow.review` | 审核门禁、切图体检与 Unity 同步 | `workflow-review` (`30`) | `workflow-review.gate` (`25`) | — | — | — |
 | `vexel.workflow.agent` | AI Agent 多 CLI 联合审图 | `workflow-agent` (`35`) | `workflow-agent.inspect` (`30`) | — | — | — |
 | `vexel.viewer.spine` | Spine 3.8–4.3 WebGL 播放器 | — | — | `spine-webgl` (`100`), `spine-webgl-json` (`70`) | — | — |
 | `vexel.viewer.rich-formats` | 多格式专业预览 | — | `psd-layers` (`20`) | `rich-font`/`audio`/`video` (`90`), `rich-text` (`60`) | `sequence-player` (`40`, `stage`) | — |
 | `vexel.tools.canvas` | 画布专业工具套件 | — | `nine-slice` (`30`), `annotation` (`40`), `ocr` (`50`) | — | `nine-slice` (`10`), `annotation` (`20`), `ocr` (`30`) | — |
-| `vexel.workspace.nas` | NAS 共享目录同步源 | `nas-sync` (`82`) | — | — | — | — |
+| `vexel.workspace.nas` | NAS 共享目录同步源 | `nas-sync` (`82`) | — | — | — | WorkspaceAction: `bind-source` (`20`) |
 | `vexel.tools.diagnostics` | L3 插件沙箱自检面板 | `diagnostics` (`90`, 仅 `Ctrl+K` 入口) | — | — | — | — |
 
 ### 2.5 视觉规范与 UI 红线
@@ -266,7 +324,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | `ctx.pluginId` | 当前插件唯一 ID（后端鉴权以此为调用方身份） |
 | `ctx.manifest` | 插件清单只读副本 |
 | `ctx.subscriptions` | `Disposable[]`，插件也可手动 `push` 自定义清理器，停用时宿主自动逐一 `dispose()` |
-| `ctx.register*` | 6 类受控 UI/命令扩展点注册函数 |
+| `ctx.register*` | 9 类受控 UI/命令扩展点注册函数 |
 
 ### 3.2 `ctx.host` 核心方法
 
@@ -288,7 +346,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 
 - **`ctx.host.workspaces`**：`list()`, `activeId()`, `setActive(id)`, `refresh()`, `remove(id)`, `rename(id, name)`, `subscribe(listener)`
 - **`ctx.host.selection`**：`getAsset()`, `setAsset(asset)`, `getCompare()`, `setCompare(pair)`, `openInspect(asset, list?)`, `openCompare(pair)`, `getInspectList()`, `stepInspect(-1 | 1)`, `getPreviewOverride()`, `setPreviewOverride(override)`, `subscribe(listener)`
-- **`ctx.host.contributions`**：`listViewers()`, `matchViewers(asset)`, `listCanvasTools()`, `getActiveCanvasToolId()`, `setActiveCanvasToolId(toolId)`, `subscribe(listener)`
+- **`ctx.host.contributions`**：`hasView(viewId)`, `listViews()`, `listViewers()`, `matchViewers(asset)`, `listCanvasTools()`, `listWorkspaceActions()`, `listToolbarActions(scope)`, `listAssetActions()`, `getActiveCanvasToolId()`, `setActiveCanvasToolId(toolId)`, `subscribe(listener)`
 
 > **注意**：`workspaces.subscribe`、`selection.subscribe` 和 `contributions.subscribe` 返回的 `Disposable` 在 React 组件卸载时应在 `useEffect` 清理函数中调用 `dispose()`（或在模块级注册时推入 `ctx.subscriptions`）。
 
@@ -307,7 +365,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 
 ### 4.1 9 项系统能力（`Capability`）
 
-所有外部插件安装前必须通过宿主 `PermissionDialog` 展示其声明的能力列表，经用户确认后持久化至 `PluginRegistry`；每次 `ctx.host.call` 都会在 Rust 端由 `CapabilityGatekeeper::require(plugin_id, cap)` 强制拦截未授权或已停用插件的调用。
+所有插件（**包含 Tier 0 内置插件与外部 `.vpkg` 插件**）在每次 `ctx.host.call` 时均由 Rust `CapabilityGatekeeper::require(plugin_id, cap)` 强制校验其声明并获批的能力；此外，`snapshot.*`、`nas.*`、`review.*`、`agent.*` 领域命名空间同时受所属核心插件启用状态守卫（停用后对应后端路由与后台监听均立即停止工作）。外部插件安装前还必须通过宿主 `PermissionDialog` 经用户逐项授权并持久化至 `PluginRegistry`。
 
 | Capability | 风险级别 | 权限说明 |
 | --- | --- | --- |
@@ -336,17 +394,19 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | **`media`** | `pixelDiff`, `inspectPsd`, `renderPsdLayers` | `image:primitives` | 像素差计算、PSD/PSB 结构解析与实时图层显隐合成 |
 | **`ocr`** | `status`, `recognize` | `image:primitives` | 查询本地 PP-OCRv5 模型状态与离线图片文字识别 |
 | **`ocr`** | `downloadModels` | `http:fetch` | 下载本地 PP-OCRv5 ONNX 模型文件 |
-| **`snapshot`** | `config`, `listRevisions`, `getBaseline`, `setBaseline`, `listEntries`, `diff`, `fileHistory`, `stats`, `verifyCas` | `assets:read` | 读取快照版本、跨版本 Diff、单文件演变历史与 CAS 完整性校验 |
-| **`snapshot`** | `attach`, `preview`, `create`, `hydrate`, `gcCas` | `fs:workspace-read` | 关联工作区快照、扫描变更、创建 CAS 去重快照、大文件按需补拉与孤立对象 GC |
-| **`nas`** | `checkHealth`, `addWorkspace`, `updateSettings`, `pollNow`, `pollAll` | `fs:workspace-read` | Windows UNC 路径规范化、断线延迟探活、配置保存与主动巡检 |
-| **`review`** | `get`, `list`, `set`, `batchSet`, `getConfig`, `setConfig`, `listSyncLogs` | `assets:read` | 审核门禁状态读写、审核配置与同步日志查询 |
-| **`review`** | `lint`, `previewSync` | `fs:workspace-read` | 7 项切图体检与 Unity 导出同步预演 |
+| **`snapshot`** | `config`, `listRevisions`, `getBaseline`, `listEntries`, `diff`, `fileHistory`, `stats`, `verifyCas` | `assets:read`（需 `vexel.versioning` 已启用） | 读取快照版本、跨版本 Diff、单文件演变历史与 CAS 完整性校验 |
+| **`snapshot`** | `attach`, `preview`, `create`, `setBaseline`, `hydrate`, `gcCas` | `fs:workspace-read`（需 `vexel.versioning` 已启用） | 关联工作区快照、扫描变更、创建 CAS 去重快照、锁定基线、大文件按需补拉与孤立对象 GC |
+| **`nas`** | `checkHealth`, `addWorkspace`, `updateSettings`, `pollNow`, `pollAll` | `fs:workspace-read`（需 `vexel.workspace.nas` 已启用） | Windows UNC 路径规范化、断线延迟探活、配置保存与主动巡检 |
+| **`review`** | `get`, `list`, `getConfig`, `listSyncLogs` | `assets:read`（需 `vexel.workflow.review` 已启用） | 读取审核状态、审核队列、工作区配置与同步日志 |
+| **`review`** | `set`, `batchSet`, `setConfig` | `assets:read` + `storage:plugin-kv`（需 `vexel.workflow.review` 已启用） | 写入审核状态、批量审核与保存工作区审核/同步配置 |
+| **`review`** | `lint`, `previewSync` | `fs:workspace-read`（需 `vexel.workflow.review` 已启用） | 7 项切图体检与 Unity 导出同步预演 |
 | **`review`** | `generateReport` | `assets:read`（写文件额外需 `fs:workspace-write`） | 生成独立 HTML / Markdown 审核报告 |
 | **`review`** | `executeSync` | `fs:workspace-write`（发通知额外检查 `http:fetch`） | 执行资产裁边/4 像素对齐/Unity `.meta` 回写与备份同步 |
-| **`review`** | `sendWebhook` | `http:fetch` | 推送飞书 / 企微 / 钉钉 / 通用 Webhook 通知 |
-| **`agent`** | `getConfig`, `setConfig`, `listItemReviews`, `listDirectoryReviews` | `assets:read` | 读取与保存 AI 审图配置及历史审图记录 |
-| **`agent`** | `detectTools`, `fetchModels`, `testTool`, `cancel` | `process:sidecar` | 探测本地 AI CLI、拉取模型列表、连通性测试与取消运行 |
-| **`agent`** | `runSingle`, `runDirectory` | `process:sidecar` + `fs:workspace-read` | 单图/对比图及整包目录多 CLI 联合审图（流式推送 `vexel:agent-stream`） |
+| **`review`** | `sendWebhook` | `http:fetch`（需 `vexel.workflow.review` 已启用） | 推送飞书 / 企微 / 钉钉 / 通用 Webhook 通知 |
+| **`agent`** | `getConfig`, `listItemReviews`, `listDirectoryReviews` | `assets:read`（需 `vexel.workflow.agent` 已启用） | 读取 AI 审图配置及历史审图记录 |
+| **`agent`** | `setConfig` | `assets:read` + `storage:plugin-kv`（需 `vexel.workflow.agent` 已启用） | 保存 AI 审图全局配置 |
+| **`agent`** | `detectTools`, `fetchModels`, `testTool`, `cancel` | `process:sidecar`（需 `vexel.workflow.agent` 已启用） | 探测本地 AI CLI、拉取模型列表、连通性测试与取消运行 |
+| **`agent`** | `runSingle`, `runDirectory` | `process:sidecar` + `fs:workspace-read`（需 `vexel.workflow.agent` 已启用） | 单图/对比图及整包目录多 CLI 联合审图（流式推送 `vexel:agent-stream`） |
 | **`rpc`** | `<任意自定义方法名>` | `process:sidecar` | Tier 2 插件专属：将调用转发至插件自带的 JSON-RPC 2.0 Sidecar 进程 |
 
 ### 4.3 运行时崩溃隔离

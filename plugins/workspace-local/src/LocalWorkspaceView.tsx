@@ -1,8 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, type ErrorInfo, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Bone,
-  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -18,7 +17,6 @@ import {
   GitCompareArrows,
   Grid2X2,
   HardDriveDownload,
-  History,
   List,
   Loader2,
   Maximize2,
@@ -35,6 +33,7 @@ import type {
   AdhocDiffSummary,
   AssetEntry,
   AssetKind,
+  ContextMenuEntry,
   LargeCacheEvictReport,
   LargeCacheProgressEvent,
   LargeCacheState,
@@ -43,6 +42,26 @@ import type {
   PluginContext,
   WorkspaceConfig,
 } from "@vexel/sdk";
+
+class ToolbarSlotErrorBoundary extends Component<
+  { slotId: string; children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`[Vexel Gallery Toolbar Slot] ${this.props.slotId} error:`, error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
@@ -179,6 +198,7 @@ const AssetGridCard = memo(function AssetGridCard({
   cardSize,
   isSelected,
   isChecked,
+  canStage,
   onSelect,
   onInspect,
   onToggleCheck,
@@ -189,6 +209,7 @@ const AssetGridCard = memo(function AssetGridCard({
   cardSize: number;
   isSelected: boolean;
   isChecked: boolean;
+  canStage: boolean;
   onSelect: (entry: AssetEntry) => void;
   onInspect: (entry: AssetEntry) => void;
   onToggleCheck: (relPath: string) => void;
@@ -200,7 +221,9 @@ const AssetGridCard = memo(function AssetGridCard({
   return (
     <div
       onClick={() => onSelect(entry)}
-      onDoubleClick={() => onInspect(entry)}
+      onDoubleClick={() => {
+        if (canStage) onInspect(entry);
+      }}
       onContextMenu={(e) => onContextMenu(e, entry)}
       className={`group rounded-[6px] border overflow-hidden flex flex-col cursor-pointer transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] ${
         isSelected
@@ -224,35 +247,39 @@ const AssetGridCard = memo(function AssetGridCard({
           <AssetFallbackGlyph kind={entry.kind} />
         )}
 
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className={`absolute top-1.5 left-1.5 p-0.5 rounded-[4px] bg-vx-ground/85 border border-vx-line flex items-center justify-center transition-opacity duration-120 ${
-            isChecked ? "opacity-100 border-vx-studio" : "opacity-0 group-hover:opacity-100"
-          }`}
-        >
-          <Checkbox checked={isChecked} onChange={() => onToggleCheck(rel)} />
-        </div>
+        {canStage && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute top-1.5 left-1.5 p-0.5 rounded-[4px] bg-vx-ground/85 border border-vx-line flex items-center justify-center transition-opacity duration-120 ${
+              isChecked ? "opacity-100 border-vx-studio" : "opacity-0 group-hover:opacity-100"
+            }`}
+          >
+            <Checkbox checked={isChecked} onChange={() => onToggleCheck(rel)} />
+          </div>
+        )}
 
-        <button
-          type="button"
-          title="全屏检视"
-          onClick={(e) => {
-            e.stopPropagation();
-            onInspect(entry);
-          }}
-          className="absolute top-1.5 right-1.5 w-6 h-6 rounded-[4px] bg-vx-ground/85 border border-vx-line text-vx-ink-soft hover:text-vx-ink opacity-0 group-hover:opacity-100 inline-flex items-center justify-center cursor-pointer transition-opacity duration-120"
-        >
-          <Eye className="w-3.5 h-3.5" />
-        </button>
+        {canStage && (
+          <button
+            type="button"
+            title="全屏检视"
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspect(entry);
+            }}
+            className="absolute top-1.5 right-1.5 w-6 h-6 rounded-[4px] bg-vx-ground/85 border border-vx-line text-vx-ink-soft hover:text-vx-ink opacity-0 group-hover:opacity-100 inline-flex items-center justify-center cursor-pointer transition-opacity duration-120"
+          >
+            <Eye className="w-3.5 h-3.5" />
+          </button>
+        )}
 
         {cacheState && (
           <span
             title={
               cacheState === "cached"
-                ? "已下载到本地 CAS 单槽缓存"
+                ? "已下载到本地大文件缓存"
                 : cacheState === "stale"
                   ? "源端文件已更新，可重新下载覆盖本地缓存"
-                  : `大于 ${getLargeThresholdMb(entry)} MB，尚未下载到本地 CAS 缓存`
+                  : `大于 ${getLargeThresholdMb(entry)} MB，尚未下载到本地大文件缓存`
             }
             className={`absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-[4px] text-[9.5px] vx-mono font-medium border pointer-events-none leading-none ${
               cacheState === "cached"
@@ -287,7 +314,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const [activeWsId, setActiveWsId] = useState<string | null>(() => ctx.host.workspaces.activeId());
   const [scan, setScan] = useState<LocalScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
-  const [snapshotting, setSnapshotting] = useState(false);
+  const [contribTick, setContribTick] = useState(0);
 
   // Filters & view state
   const [selectedDir, setSelectedDir] = useState<string>("");
@@ -325,8 +352,14 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
       setActiveWsId(ctx.host.workspaces.activeId());
     };
     const sub = ctx.host.workspaces.subscribe(sync);
+    const subContrib = ctx.host.contributions.subscribe(() => {
+      setContribTick((t) => t + 1);
+    });
     void ctx.host.workspaces.refresh().then(sync);
-    return () => sub.dispose();
+    return () => {
+      sub.dispose();
+      subContrib.dispose();
+    };
   }, [ctx]);
 
   // Sync updated large-cache entries made in Stage / PSD Inspector back into gallery scan list
@@ -355,7 +388,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     return () => sub.dispose();
   }, [ctx]);
 
-  // Listen to backend streaming download progress for single-slot CAS large cache
+  // Listen to backend streaming download progress for single-slot large-file cache
   useEffect(() => {
     const sub = ctx.host.onEvent<LargeCacheProgressEvent>("vexel://large-cache-progress", (ev) => {
       if (!activeTransferIdRef.current || ev.transferId !== activeTransferIdRef.current) return;
@@ -396,6 +429,34 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
 
   const activeWorkspaceId = activeWorkspace?.id ?? null;
   const activeWorkspaceKind = activeWorkspace?.sourceKind ?? null;
+
+  const hasDiffView = useMemo(() => {
+    void contribTick;
+    return ctx.host.contributions.hasView("image-diff");
+  }, [contribTick, ctx]);
+
+  const galleryToolbarActions = useMemo(() => {
+    void contribTick;
+    if (!activeWorkspace) return [];
+    return ctx.host.contributions
+      .listToolbarActions("gallery")
+      .filter(({ action }) => (!action.when ? true : action.when(activeWorkspace)));
+  }, [activeWorkspace, contribTick, ctx]);
+
+  const refreshActiveWorkspace = useCallback(async () => {
+    if (!activeWorkspaceId) return;
+    setScanning(true);
+    try {
+      const res = await ctx.host.call<LocalScanResult>("local", "scan", {
+        workspaceId: activeWorkspaceId,
+      });
+      setScan(res);
+    } catch (err) {
+      ctx.host.toast("error", `重新扫描目录失败: ${String(err)}`);
+    } finally {
+      setScanning(false);
+    }
+  }, [activeWorkspaceId, ctx]);
 
   // Scan local or NAS workspace only when workspace ID or sourceKind actually changes
   useEffect(() => {
@@ -670,7 +731,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
           it.assetRef.relPath === res.entry.assetRef.relPath ? res.entry : it,
         );
         if (res.status === "up_to_date") {
-          ctx.host.toast("info", `本地 CAS 缓存已是最新：${fileNameOf(res.entry.assetRef.relPath)}`);
+          ctx.host.toast("info", `本地缓存已是最新：${fileNameOf(res.entry.assetRef.relPath)}`);
         } else if (res.status === "updated") {
           ctx.host.toast(
             "success",
@@ -681,7 +742,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
         } else {
           ctx.host.toast(
             "success",
-            `已下载到本地 CAS 缓存 (${formatBytes(res.entry.sizeBytes)})`,
+            `已下载到本地缓存 (${formatBytes(res.entry.sizeBytes)})`,
           );
         }
         if (opts?.openAfter) {
@@ -784,24 +845,6 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     [ctx],
   );
 
-  const handleHydrateEntry = useCallback(
-    async (entry: AssetEntry) => {
-      if (!entry.assetRef.revisionId) return;
-      try {
-        const updated = await ctx.host.call<AssetEntry>("snapshot", "hydrate", {
-          workspaceId: entry.assetRef.workspaceId,
-          revId: entry.assetRef.revisionId,
-          relPath: entry.assetRef.relPath,
-        });
-        ctx.host.selection.setAsset(updated);
-        ctx.host.toast("success", `已拉取到本地 CAS 缓存：${entry.assetRef.relPath}`);
-      } catch (err) {
-        ctx.host.toast("error", `拉取到本地缓存失败: ${String(err)}`);
-      }
-    },
-    [ctx],
-  );
-
   const handleEntryContextMenu = useCallback(
     (e: React.MouseEvent, entry: AssetEntry) => {
       e.preventDefault();
@@ -817,22 +860,43 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
           ? (scan?.entries.find((it) => it.assetRef.relPath === otherChecked[0]) ?? null)
           : null;
 
+      const pluginAssetEntries: ContextMenuEntry[] = ctx.host.contributions
+        .listAssetActions()
+        .filter(({ action }) => (!action.when ? true : action.when(entry, activeWorkspace)))
+        .map(({ action }) => {
+          const actionCtx = {
+            workspace: activeWorkspace,
+            asset: entry,
+            updateAsset: replaceScanEntry,
+          };
+          return {
+            label: typeof action.label === "function" ? action.label(actionCtx) : action.label,
+            icon: action.icon,
+            danger: action.danger,
+            onClick: () => void action.run(actionCtx),
+          };
+        });
+
       ctx.host.showContextMenu(e.clientX, e.clientY, [
         { type: "header", label: fileNameOf(rel) },
-        {
-          label: "在舞台检视",
-          icon: <Eye className="w-3.5 h-3.5 text-vx-studio" />,
-          onClick: () => handleInspectEntry(entry),
-        },
+        ...(hasDiffView
+          ? [
+              {
+                label: "在舞台检视",
+                icon: <Eye className="w-3.5 h-3.5 text-vx-studio" />,
+                onClick: () => handleInspectEntry(entry),
+              },
+            ]
+          : []),
         ...(cacheState
           ? [
               {
                 label:
                   cacheState === "uncached"
-                    ? "下载到本地缓存 (CAS 单槽)"
+                    ? "下载到本地大文件缓存"
                     : cacheState === "stale"
                       ? "更新本地缓存 (检查并替换)"
-                      : "检查本地缓存更新 (CAS)",
+                      : "检查本地缓存更新",
                 icon:
                   cacheState === "cached" ? (
                     <CheckCircle2 className="w-3.5 h-3.5 text-[#6ee7b7]" />
@@ -852,39 +916,35 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 : []),
             ]
           : []),
-        ...(entry.metadataOnly && entry.assetRef.revisionId
-          ? [
-              {
-                label: "补拉快照版本实体 (CAS)",
-                icon: <HardDriveDownload className="w-3.5 h-3.5 text-vx-studio" />,
-                onClick: () => void handleHydrateEntry(entry),
-              },
-            ]
-          : []),
+        ...pluginAssetEntries,
         {
           label: "另存副本到指定位置…",
           icon: <Download className="w-3.5 h-3.5 text-vx-ink-soft" />,
           onClick: () => void handleDownloadEntry(entry),
         },
-        {
-          label: isChecked ? "取消对比勾选" : "勾选用于对比",
-          icon: <GitCompareArrows className="w-3.5 h-3.5 text-vx-accent" />,
-          onClick: () => toggleCheck(rel),
-        },
-        ...(otherEntry
+        ...(hasDiffView
           ? [
               {
-                label: `与 ${fileNameOf(otherEntry.assetRef.relPath)} 对比`,
-                icon: <GitCompareArrows className="w-3.5 h-3.5 text-vx-studio" />,
-                onClick: () =>
-                  ctx.host.selection.openCompare({
-                    left: otherEntry,
-                    right: entry,
-                    leftLabel: fileNameOf(otherEntry.assetRef.relPath),
-                    rightLabel: fileNameOf(rel),
-                    title: `${fileNameOf(otherEntry.assetRef.relPath)} ⇄ ${fileNameOf(rel)}`,
-                  }),
+                label: isChecked ? "取消对比勾选" : "勾选用于对比",
+                icon: <GitCompareArrows className="w-3.5 h-3.5 text-vx-accent" />,
+                onClick: () => toggleCheck(rel),
               },
+              ...(otherEntry
+                ? [
+                    {
+                      label: `与 ${fileNameOf(otherEntry.assetRef.relPath)} 对比`,
+                      icon: <GitCompareArrows className="w-3.5 h-3.5 text-vx-studio" />,
+                      onClick: () =>
+                        ctx.host.selection.openCompare({
+                          left: otherEntry,
+                          right: entry,
+                          leftLabel: fileNameOf(otherEntry.assetRef.relPath),
+                          rightLabel: fileNameOf(rel),
+                          title: `${fileNameOf(otherEntry.assetRef.relPath)} ⇄ ${fileNameOf(rel)}`,
+                        }),
+                    },
+                  ]
+                : []),
             ]
           : []),
         { type: "separator" },
@@ -911,19 +971,21 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     [
       ctx,
       scan,
+      activeWorkspace,
+      hasDiffView,
+      replaceScanEntry,
       handleSelectEntry,
       handleInspectEntry,
       handleCacheLargeEntry,
       handleEvictLargeEntry,
       handleDownloadEntry,
-      handleHydrateEntry,
       toggleCheck,
       copyToClipboard,
     ],
   );
 
   const compareTwoChecked = () => {
-    if (checkedPaths.length !== 2 || !scan) return;
+    if (!hasDiffView || checkedPaths.length !== 2 || !scan) return;
     const left = scan.entries.find((e) => e.assetRef.relPath === checkedPaths[0]) ?? null;
     const right = scan.entries.find((e) => e.assetRef.relPath === checkedPaths[1]) ?? null;
     if (!left || !right) return;
@@ -934,48 +996,6 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
       rightLabel: fileNameOf(right.assetRef.relPath),
       title: `${fileNameOf(left.assetRef.relPath)} ⇄ ${fileNameOf(right.assetRef.relPath)}`,
     });
-  };
-
-  const handleEnableLocalSnapshots = async () => {
-    if (!activeWorkspace) return;
-    setSnapshotting(true);
-    try {
-      await ctx.host.call("snapshot", "attach", {
-        workspaceId: activeWorkspace.id,
-        createInitialSnapshot: true,
-        initialNote: "启用本地 CAS 快照（初始基线）",
-      });
-      await ctx.host.workspaces.refresh();
-      ctx.host.toast("success", `已为「${activeWorkspace.name}」启用本地快照并生成初始基线 r001`);
-    } catch (err) {
-      ctx.host.toast("error", `启用本地快照失败: ${String(err)}`);
-    } finally {
-      setSnapshotting(false);
-    }
-  };
-
-  const handleQuickSnapshot = async () => {
-    if (!activeWorkspace) return;
-    setSnapshotting(true);
-    try {
-      const res = await ctx.host.call<{
-        created: boolean;
-        revision?: { id: string } | null;
-      }>("snapshot", "create", {
-        workspaceId: activeWorkspace.id,
-        note: "画廊快捷快照",
-        triggerKind: "manual",
-      });
-      if (!res.created) {
-        ctx.host.toast("info", "当前目录与最新快照一致，无新增变更");
-      } else {
-        ctx.host.toast("success", `已拍摄新快照 ${res.revision?.id ?? ""}`);
-      }
-    } catch (err) {
-      ctx.host.toast("error", `拍摄快照失败: ${String(err)}`);
-    } finally {
-      setSnapshotting(false);
-    }
   };
 
   // Dedicated Folder Tree sidebar (collapsible, 216px — workspace switching lives in the global top bar)
@@ -1114,18 +1134,28 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
               <div className="inline-flex items-center gap-2.5 mb-3">
                 <StatusPill tone="synced">Vexel · 零配置即开即用</StatusPill>
                 <span className="vx-mono text-[11px] text-vx-ink-muted">
-                  Local Source · 60fps Virtual Grid · 4-Mode Diff
+                  {hasDiffView
+                    ? "Local Source · 60fps Virtual Grid · 4-Mode Diff"
+                    : "Local Source · 60fps Virtual Grid"}
                 </span>
               </div>
               <h1 className="vx-display text-[30px] leading-[36px] font-semibold tracking-[-0.025em] text-vx-ink">
-                打开任意美术目录，或直接拉起视觉对比
+                {hasDiffView ? "打开任意美术目录，或直接拉起视觉对比" : "打开任意本地美术目录"}
               </h1>
               <p className="text-[13px] leading-[20px] text-vx-ink-soft mt-2.5">
-                不拷贝文件、不占用额外硬盘、无需配置 NAS：本地目录秒开万级资产缩略图画廊，选中任意 2 项或直接挑 2 个文件/目录即可进入 4 模式像素级 Diff。
+                {hasDiffView
+                  ? "不拷贝文件、不占用额外硬盘、无需配置 NAS：本地目录秒开万级资产缩略图画廊，选中任意 2 项或直接挑 2 个文件/目录即可进入 4 模式像素级 Diff。"
+                  : "不拷贝文件、不占用额外硬盘：直连本地磁盘秒开万级资产缩略图画廊与目录树检索。"}
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div
+              className={
+                hasDiffView
+                  ? "grid grid-cols-1 md:grid-cols-3 gap-3"
+                  : "grid grid-cols-1 max-w-[360px] gap-3"
+              }
+            >
               <button
                 type="button"
                 onClick={handleOpenFolder}
@@ -1141,29 +1171,33 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 </p>
               </button>
 
-              <button
-                type="button"
-                onClick={handleAdhocCompareFiles}
-                className="group text-left rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-2.5 hover:border-white/[0.16] hover:bg-vx-elevated/45 transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] cursor-pointer"
-              >
-                <GitCompareArrows className="w-4 h-4 text-vx-accent" />
-                <div className="text-[13px] font-medium text-vx-ink">对比 2 张本地图片</div>
-                <p className="text-[11.5px] leading-[17px] text-vx-ink-soft">
-                  无需建库，秒开并排 / 卷帘 / 洋葱皮 / RGBA 像素差高亮。
-                </p>
-              </button>
+              {hasDiffView && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleAdhocCompareFiles}
+                    className="group text-left rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-2.5 hover:border-white/[0.16] hover:bg-vx-elevated/45 transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] cursor-pointer"
+                  >
+                    <GitCompareArrows className="w-4 h-4 text-vx-accent" />
+                    <div className="text-[13px] font-medium text-vx-ink">对比 2 张本地图片</div>
+                    <p className="text-[11.5px] leading-[17px] text-vx-ink-soft">
+                      无需建库，秒开并排 / 卷帘 / 洋葱皮 / RGBA 像素差高亮。
+                    </p>
+                  </button>
 
-              <button
-                type="button"
-                onClick={handleAdhocCompareFolders}
-                className="group text-left rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-2.5 hover:border-white/[0.16] hover:bg-vx-elevated/45 transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] cursor-pointer"
-              >
-                <Database className="w-4 h-4 text-vx-ok" />
-                <div className="text-[13px] font-medium text-vx-ink">对比 2 个本地文件夹</div>
-                <p className="text-[11.5px] leading-[17px] text-vx-ink-soft">
-                  自动配对新旧交付目录变更，逐图键盘巡检核对。
-                </p>
-              </button>
+                  <button
+                    type="button"
+                    onClick={handleAdhocCompareFolders}
+                    className="group text-left rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-2.5 hover:border-white/[0.16] hover:bg-vx-elevated/45 transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] cursor-pointer"
+                  >
+                    <Database className="w-4 h-4 text-vx-ok" />
+                    <div className="text-[13px] font-medium text-vx-ink">对比 2 个本地文件夹</div>
+                    <p className="text-[11.5px] leading-[17px] text-vx-ink-soft">
+                      自动配对新旧交付目录变更，逐图键盘巡检核对。
+                    </p>
+                  </button>
+                </>
+              )}
             </div>
 
             <div className="pt-3 border-t border-vx-line flex items-center justify-between gap-4 flex-wrap vx-mono text-[10.5px] text-vx-ink-muted">
@@ -1231,29 +1265,20 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {activeWorkspace.versionProvider === "snapshot" ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={snapshotting}
-                icon={<Camera className="w-3.5 h-3.5 text-vx-studio" />}
-                onClick={handleQuickSnapshot}
-              >
-                打快照
-              </Button>
-            ) : (
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={snapshotting}
-                icon={<History className="w-3.5 h-3.5 text-vx-accent" />}
-                onClick={handleEnableLocalSnapshots}
-              >
-                {snapshotting ? "初始化快照..." : "启用本地快照"}
-              </Button>
-            )}
+            {galleryToolbarActions.map(({ pluginId, action }) => {
+              const ActionComponent = action.Component;
+              const slotKey = `${pluginId}:${action.id}`;
+              return (
+                <ToolbarSlotErrorBoundary key={slotKey} slotId={slotKey}>
+                  <ActionComponent
+                    workspace={activeWorkspace}
+                    refreshWorkspace={refreshActiveWorkspace}
+                  />
+                </ToolbarSlotErrorBoundary>
+              );
+            })}
 
-            {checkedPaths.length > 0 && (
+            {hasDiffView && checkedPaths.length > 0 && (
               <div className="flex items-center gap-1">
                 {checkedPaths.length === 2 ? (
                   <Button
@@ -1321,17 +1346,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
               size="sm"
               title="重新扫描当前工作区目录"
               icon={<RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />}
-              onClick={async () => {
-                setScanning(true);
-                try {
-                  const res = await ctx.host.call<LocalScanResult>("local", "scan", {
-                    workspaceId: activeWorkspace.id,
-                  });
-                  setScan(res);
-                } finally {
-                  setScanning(false);
-                }
-              }}
+              onClick={() => void refreshActiveWorkspace()}
             />
           </div>
         </div>
@@ -1357,7 +1372,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 <span className="w-10 text-right">{cardSize}px</span>
               </div>
             )}
-            <span className="hidden xl:inline">· 勾选 2 项即可 Diff</span>
+            {hasDiffView && <span className="hidden xl:inline">· 勾选 2 项即可 Diff</span>}
           </div>
         </div>
 
@@ -1395,7 +1410,9 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         transform: `translateY(${vRow.start}px)`,
                       }}
                       onClick={() => handleSelectEntry(entry)}
-                      onDoubleClick={() => handleInspectEntry(entry)}
+                      onDoubleClick={() => {
+                        if (hasDiffView) handleInspectEntry(entry);
+                      }}
                       onContextMenu={(e) => handleEntryContextMenu(e, entry)}
                       className={`px-2.5 flex items-center justify-between gap-3 rounded-[6px] cursor-pointer text-[12px] transition-colors duration-120 ${
                         isSel
@@ -1404,11 +1421,13 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <Checkbox
-                          checked={isChk}
-                          onChange={() => toggleCheck(entry.assetRef.relPath)}
-                          onClick={(e) => e.stopPropagation()}
-                        />
+                        {hasDiffView && (
+                          <Checkbox
+                            checked={isChk}
+                            onChange={() => toggleCheck(entry.assetRef.relPath)}
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        )}
                         <span className="truncate text-vx-ink">{entry.assetRef.relPath}</span>
                       </div>
                       <div className="flex items-center gap-4 vx-mono text-[11px] text-vx-ink-muted shrink-0">
@@ -1463,6 +1482,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           cardSize={cardSize}
                           isSelected={selectedPath === rel}
                           isChecked={checkedSet.has(rel)}
+                          canStage={hasDiffView}
                           onSelect={handleSelectEntry}
                           onInspect={handleInspectEntry}
                           onToggleCheck={toggleCheck}
@@ -1478,7 +1498,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
         </div>
       </div>
 
-      {/* Double-click Large PSD CAS Download Confirmation & Progress Modal */}
+      {/* Double-click Large PSD Download Confirmation & Progress Modal */}
       {largePsdPrompt && (() => {
         const promptState = getLargeCacheState(largePsdPrompt);
         const isStale = promptState === "stale";
@@ -1517,8 +1537,8 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
 
                 <p>
                   {isStale
-                    ? "检测到源文件大小或修改时间已变化。确认后将重新下载并自动覆盖本地 CAS 单槽缓存，旧缓存对象会自动清理，不占用多余版本空间。"
-                    : `该 PSD 超过工作区大文件阈值（${thresholdMb} MB）。确认后将通过 CAS 单槽缓存下载到本地数据仓（不留多版本堆积，后续更新自动覆盖），支持秒开预览与完整图层显隐。`}
+                    ? "检测到源文件大小或修改时间已变化。确认后将重新下载并自动覆盖本地大文件缓存，旧缓存对象会自动清理，不占用多余空间。"
+                    : `该 PSD 超过工作区大文件阈值（${thresholdMb} MB）。确认后将下载到本地单槽缓存（不留多版本堆积，后续更新自动覆盖），支持秒开预览与完整图层显隐。`}
                 </p>
 
                 {downloading && cacheTransfer && (
@@ -1528,7 +1548,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         <Loader2 className="w-3 h-3 animate-spin text-vx-studio" />
                         {cacheTransfer.phase === "finalizing"
                           ? "校验 SHA-256 并写入索引…"
-                          : "正在流式下载到本地 CAS…"}
+                          : "正在流式下载到本地缓存…"}
                       </span>
                       <span className="text-[#8fd3ff]">{pct.toFixed(1)}%</span>
                     </div>
