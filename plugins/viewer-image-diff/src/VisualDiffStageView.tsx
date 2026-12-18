@@ -16,6 +16,7 @@ import {
   Palette,
   PanelLeft,
   Plus,
+  PowerOff,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -88,7 +89,12 @@ function getLargeThresholdMb(entry: AssetEntry | null): number {
 }
 
 class SlotErrorBoundary extends Component<
-  { label: string; children: ReactNode },
+  {
+    pluginId: string;
+    label: string;
+    onDisablePlugin?: (pluginId: string) => void;
+    children: ReactNode;
+  },
   { error: Error | null }
 > {
   state: { error: Error | null } = { error: null };
@@ -98,7 +104,11 @@ class SlotErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error(`[Vexel Stage Slot] ${this.props.label} error:`, error, info.componentStack);
+    console.error(
+      `[Vexel Stage Slot] plugin=${this.props.pluginId} slot=${this.props.label} error:`,
+      error,
+      info.componentStack,
+    );
   }
 
   render() {
@@ -109,12 +119,25 @@ class SlotErrorBoundary extends Component<
           <div className="text-[12.5px] font-semibold text-vx-ink">
             插件槽位异常：{this.props.label}
           </div>
+          <div className="vx-mono text-[10.5px] text-vx-ink-muted">{this.props.pluginId}</div>
           <div className="vx-mono text-[11px] text-vx-ink-soft max-w-md break-all">
             {this.state.error.message}
           </div>
-          <Button size="sm" variant="secondary" onClick={() => this.setState({ error: null })}>
-            重试加载
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="secondary" onClick={() => this.setState({ error: null })}>
+              重试加载
+            </Button>
+            {this.props.onDisablePlugin && (
+              <Button
+                size="sm"
+                variant="danger"
+                icon={<PowerOff className="w-3 h-3" />}
+                onClick={() => this.props.onDisablePlugin?.(this.props.pluginId)}
+              >
+                禁用此插件
+              </Button>
+            )}
+          </div>
         </div>
       );
     }
@@ -232,6 +255,11 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     });
   }, [asset, contribTick, ctx]);
 
+  const activeToolEntry = useMemo(
+    () => matchingCanvasTools.find(({ tool }) => tool.id === activeToolId) ?? null,
+    [matchingCanvasTools, activeToolId],
+  );
+
   const selectedViewer = useMemo(() => {
     if (matchedViewers.length === 0) return null;
     if (viewerOverrideId) {
@@ -308,22 +336,19 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     });
   };
 
-  const backLabel =
-    prevViewId === "workflow-review"
-      ? "返回审核"
-      : prevViewId === "versioning"
-        ? "返回时间轴"
-        : prevViewId === "workspace-nas"
-          ? "返回 NAS"
-          : prevViewId === "launchpad"
-            ? "返回画廊"
-            : "返回";
+  const backLabel = useMemo(() => {
+    void contribTick;
+    if (!prevViewId) return "返回";
+    const prev = ctx.host.contributions.listViews().find((v) => v.id === prevViewId);
+    if (!prev) return "返回";
+    return `返回${prev.shortLabel ?? prev.title}`;
+  }, [prevViewId, contribTick, ctx]);
 
   // Keyboard shortcuts: Esc back/close, Left/Right prev/next asset, 1-4 diff modes, 0 reset view, Space flash old
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       if (!stageRootRef.current || stageRootRef.current.offsetParent === null) return;
-      if (document.querySelector('[role="dialog"], [data-context-menu="true"]')) return;
+      if (ctx.host.isOverlayOpen()) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -346,7 +371,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
         }
       }
 
-      if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && activeToolId !== "sequence-player") {
+      if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !activeToolEntry?.tool.capturesArrowKeys) {
         const delta: -1 | 1 = e.key === "ArrowLeft" ? -1 : 1;
         if (!isDiffMode && inspectList.length > 1) {
           e.preventDefault();
@@ -402,6 +427,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     asset,
     matchingCanvasTools,
     activeToolId,
+    activeToolEntry,
     prevViewId,
     inspectList.length,
     adhocDiff,
@@ -615,7 +641,6 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   const isVisualAsset = asset ? asset.kind === "image" || asset.kind === "psd" : false;
   const imageLayerTools = matchingCanvasTools.filter(({ tool }) => (tool.layer ?? "image") === "image");
   const stageLayerTools = matchingCanvasTools.filter(({ tool }) => tool.layer === "stage");
-  const activeToolEntry = matchingCanvasTools.find(({ tool }) => tool.id === activeToolId) ?? null;
   const singleFileName = asset ? asset.assetRef.relPath.split("/").pop() ?? asset.assetRef.relPath : "";
   const dispW = naturalSize.width || asset?.width || 0;
   const dispH = naturalSize.height || asset?.height || 0;
@@ -998,7 +1023,9 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
           <div className="flex-1 min-h-0 flex flex-col bg-vx-ground">
             <SlotErrorBoundary
               key={`${selectedViewer.pluginId}:${selectedViewer.viewer.id}:${asset.assetRef.relPath}`}
+              pluginId={selectedViewer.pluginId}
               label={selectedViewer.viewer.title}
+              onDisablePlugin={(pid) => void ctx.host.disablePlugin(pid)}
             >
               <selectedViewer.viewer.Component
                 asset={asset}
@@ -1037,7 +1064,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 {activeToolEntry && (
                   <span
                     className={`vx-mono text-[10px] px-1.5 py-0.5 rounded-[4px] leading-none ${
-                      activeToolEntry.tool.id === "nine-slice"
+                      activeToolEntry.tool.tone === "guide"
                         ? "bg-vx-guide/18 text-[#ff8ab5]"
                         : "bg-vx-studio/18 text-[#67c2ff]"
                     }`}
@@ -1143,7 +1170,12 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   if (!tool.Overlay) return null;
                   const Overlay = tool.Overlay;
                   return (
-                    <SlotErrorBoundary key={`${pluginId}:${tool.id}`} label={tool.title}>
+                    <SlotErrorBoundary
+                      key={`${pluginId}:${tool.id}`}
+                      pluginId={pluginId}
+                      label={tool.title}
+                      onDisablePlugin={(pid) => void ctx.host.disablePlugin(pid)}
+                    >
                       <Overlay
                         asset={asset}
                         zoom={zoom}
@@ -1174,7 +1206,12 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               if (!tool.Overlay || activeToolId !== tool.id) return null;
               const Overlay = tool.Overlay;
               return (
-                <SlotErrorBoundary key={`${pluginId}:${tool.id}`} label={tool.title}>
+                <SlotErrorBoundary
+                  key={`${pluginId}:${tool.id}`}
+                  pluginId={pluginId}
+                  label={tool.title}
+                  onDisablePlugin={(pid) => void ctx.host.disablePlugin(pid)}
+                >
                   <Overlay
                     asset={asset}
                     zoom={zoom}
@@ -1456,7 +1493,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                       <HudButton
                         key={`${entry.pluginId}:${entry.tool.id}`}
                         active={active}
-                        tone={entry.tool.id === "nine-slice" ? "guide" : "default"}
+                        tone={entry.tool.tone ?? "default"}
                         title={
                           entry.tool.shortcut
                             ? `${entry.tool.title} (${entry.tool.shortcut})`

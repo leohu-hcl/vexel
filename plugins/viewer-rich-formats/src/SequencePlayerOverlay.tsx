@@ -208,7 +208,7 @@ export function SequencePlayerOverlay({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!canvasRef.current || canvasRef.current.offsetParent === null) return;
-      if (document.querySelector('[role="dialog"], [data-context-menu="true"]')) return;
+      if (ctx.host.isOverlayOpen()) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "SELECT") return;
       if (e.code === "Space") {
@@ -226,7 +226,7 @@ export function SequencePlayerOverlay({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [totalFrames]);
+  }, [ctx, totalFrames]);
 
   // Draw frame (+ optional onion skin) onto 2D canvas
   useEffect(() => {

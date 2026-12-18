@@ -7,6 +7,7 @@ const workspaceNasPlugin: VexelPlugin = {
     ctx.registerActivityRail({
       id: "nas-sync",
       title: "NAS 源管理",
+      shortLabel: "NAS",
       icon: <Server className="w-4 h-4" />,
       order: 82,
       renderView: () => <NasWorkspaceView ctx={ctx} />,

@@ -3,6 +3,7 @@ import { Search, Terminal } from "lucide-react";
 import { Kbd } from "@vexel/ui-kit";
 import type { CommandRegistration } from "@vexel/sdk";
 import { useContributionRegistry } from "../runtime/contributionRegistry";
+import { usePluginManager } from "../runtime/pluginLoader";
 
 export function CommandPalette({
   open,
@@ -14,13 +15,48 @@ export function CommandPalette({
   hostCommands: CommandRegistration[];
 }) {
   const pluginCommands = useContributionRegistry((s) => s.commands);
+  const pluginRecords = usePluginManager((s) => s.records);
+  const pluginStatuses = usePluginManager((s) => s.statuses);
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
 
   const allCommands = useMemo(() => {
+    const activeIds = new Set(pluginCommands.map((r) => `${r.pluginId}:${r.item.id}`));
+    const lazyCommands: { source: string; cmd: CommandRegistration }[] = [];
+    for (const rec of pluginRecords) {
+      if (!rec.enabled || pluginStatuses[rec.manifest.id] === "active") continue;
+      for (const decl of rec.manifest.contributes?.commands ?? []) {
+        const key = `${rec.manifest.id}:${decl.id}`;
+        if (activeIds.has(key)) continue;
+        lazyCommands.push({
+          source: rec.manifest.id,
+          cmd: {
+            id: decl.id,
+            title: decl.title,
+            category: rec.manifest.name,
+            shortcut: decl.shortcut,
+            run: async () => {
+              const mgr = usePluginManager.getState();
+              await mgr.activateByEvent(`onCommand:${decl.id}`);
+              if (usePluginManager.getState().statuses[rec.manifest.id] !== "active") {
+                await mgr.activatePlugin(rec.manifest.id);
+              }
+              const registered = useContributionRegistry
+                .getState()
+                .commands.find((c) => c.pluginId === rec.manifest.id && c.item.id === decl.id);
+              if (registered) {
+                await registered.item.run();
+              }
+            },
+          },
+        });
+      }
+    }
+
     const merged = [
       ...hostCommands.map((c) => ({ source: "Vexel Host", cmd: c })),
       ...pluginCommands.map((r) => ({ source: r.pluginId, cmd: r.item })),
+      ...lazyCommands,
     ];
     const q = query.trim().toLowerCase();
     if (!q) return merged;
@@ -31,7 +67,7 @@ export function CommandPalette({
         (cmd.category ?? "").toLowerCase().includes(q) ||
         source.toLowerCase().includes(q),
     );
-  }, [hostCommands, pluginCommands, query]);
+  }, [hostCommands, pluginCommands, pluginRecords, pluginStatuses, query]);
 
   useEffect(() => {
     if (open) {

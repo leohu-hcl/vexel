@@ -70,10 +70,30 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
       pickFiles: (title, multiple) => hostApi.pickFiles(title, multiple),
       saveFile: (title, defaultPath) => hostApi.saveFile(title, defaultPath),
       onEvent: (eventName, listener) => track(hostApi.onEvent(eventName, listener)),
-      focusView: (viewId) => useWorkspaceStore.getState().focusView(viewId),
+      focusView: (viewId) => {
+        void usePluginManager.getState().activateByEvent(`onView:${viewId}`);
+        useWorkspaceStore.getState().focusView(viewId);
+      },
       goBack: () => useWorkspaceStore.getState().goBack(),
       getPreviousViewId: () => useWorkspaceStore.getState().previousViewId,
       showContextMenu: (x, y, entries) => useContextMenuStore.getState().show(x, y, entries),
+      isOverlayOpen: () => {
+        const ws = useWorkspaceStore.getState();
+        if (ws.paletteOpen || ws.managerOpen || ws.storageModalOpen) return true;
+        if (useContextMenuStore.getState().open) return true;
+        if (typeof document !== "undefined" && document.querySelector('[role="dialog"]')) {
+          return true;
+        }
+        return false;
+      },
+      disablePlugin: async (targetPluginId) => {
+        if (manifest.tier !== "built_in" && targetPluginId !== manifest.id) {
+          toastSink("error", "外部插件无权停用其他插件，请在插件管理器中手动操作");
+          useWorkspaceStore.getState().setManagerOpen(true);
+          return;
+        }
+        await usePluginManager.getState().togglePlugin(targetPluginId, false);
+      },
       openStorageSettings: () => useWorkspaceStore.getState().setStorageModalOpen(true),
       getStorageDir: async () => {
         try {
@@ -117,7 +137,12 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
         listViews: () =>
           useContributionRegistry
             .getState()
-            .activityRail.map((r) => ({ pluginId: r.pluginId, id: r.item.id, title: r.item.title })),
+            .activityRail.map((r) => ({
+              pluginId: r.pluginId,
+              id: r.item.id,
+              title: r.item.title,
+              shortLabel: r.item.shortLabel,
+            })),
         listViewers: () =>
           useContributionRegistry
             .getState()

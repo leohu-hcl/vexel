@@ -97,6 +97,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const [editDraft, setEditDraft] = useState<NasWorkspaceSettings | null>(null);
   const [confirmRemoveWs, setConfirmRemoveWs] = useState<WorkspaceConfig | null>(null);
   const [removingWs, setRemovingWs] = useState(false);
+  const [contribTick, setContribTick] = useState(0);
 
   useEffect(() => {
     const sync = () => {
@@ -104,9 +105,28 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
       void ctx.host.getStorageDir().then((d) => setStorageDir(d));
     };
     const sub = ctx.host.workspaces.subscribe(sync);
+    const subContrib = ctx.host.contributions.subscribe(() => setContribTick((t) => t + 1));
     void ctx.host.workspaces.refresh().then(sync);
-    return () => sub.dispose();
+    return () => {
+      sub.dispose();
+      subContrib.dispose();
+    };
   }, [ctx]);
+
+  const hasLaunchpad = useMemo(() => {
+    void contribTick;
+    return ctx.host.contributions.hasView("launchpad");
+  }, [contribTick, ctx]);
+
+  const hasVersioning = useMemo(() => {
+    void contribTick;
+    return ctx.host.contributions.hasView("versioning");
+  }, [contribTick, ctx]);
+
+  const hasReview = useMemo(() => {
+    void contribTick;
+    return ctx.host.contributions.hasView("workflow-review");
+  }, [contribTick, ctx]);
 
   const updateNewPath = (nextPath: string) => {
     setNewPath(nextPath);
@@ -671,17 +691,19 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon={<Grid2X2 className="w-3 h-3" />}
-                      onClick={() => {
-                        ctx.host.workspaces.setActive(ws.id);
-                        ctx.host.focusView("launchpad");
-                      }}
-                    >
-                      浏览资产
-                    </Button>
+                    {hasLaunchpad && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={<Grid2X2 className="w-3 h-3" />}
+                        onClick={() => {
+                          ctx.host.workspaces.setActive(ws.id);
+                          ctx.host.focusView("launchpad");
+                        }}
+                      >
+                        浏览资产
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="secondary"
@@ -700,28 +722,32 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     >
                       巡检
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      icon={<History className="w-3 h-3" />}
-                      onClick={() => {
-                        ctx.host.workspaces.setActive(ws.id);
-                        ctx.host.focusView("versioning");
-                      }}
-                    >
-                      时间轴
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      icon={<ClipboardCheck className="w-3 h-3" />}
-                      onClick={() => {
-                        ctx.host.workspaces.setActive(ws.id);
-                        ctx.host.focusView("workflow-review");
-                      }}
-                    >
-                      审核门禁
-                    </Button>
+                    {hasVersioning && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<History className="w-3 h-3" />}
+                        onClick={() => {
+                          ctx.host.workspaces.setActive(ws.id);
+                          ctx.host.focusView("versioning");
+                        }}
+                      >
+                        时间轴
+                      </Button>
+                    )}
+                    {hasReview && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<ClipboardCheck className="w-3 h-3" />}
+                        onClick={() => {
+                          ctx.host.workspaces.setActive(ws.id);
+                          ctx.host.focusView("workflow-review");
+                        }}
+                      >
+                        审核门禁
+                      </Button>
+                    )}
                     <span className="w-px h-4 bg-vx-line mx-0.5" />
                     <Button
                       size="sm"

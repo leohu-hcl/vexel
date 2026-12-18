@@ -12,6 +12,7 @@ const toolsCanvasPlugin: VexelPlugin = {
       shortcut: "9",
       order: 10,
       layer: "image",
+      tone: "guide",
       icon: <Grid3X3 className="w-3.5 h-3.5 text-[#ff8ab5]" />,
       Overlay: (props: CanvasToolOverlayProps) => <NineSliceOverlay {...props} ctx={ctx} />,
     });

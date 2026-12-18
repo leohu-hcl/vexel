@@ -26,16 +26,6 @@ import { WorkspaceSwitcher } from "./shell/WorkspaceSwitcher";
 
 const INSPECTOR_STORAGE_KEY = "vexel.ui.inspectorOpen";
 
-const RAIL_SHORT_LABELS: Record<string, string> = {
-  launchpad: "画廊",
-  "image-diff": "舞台",
-  versioning: "版本",
-  "workflow-review": "审核",
-  "workflow-agent": "AI",
-  "nas-sync": "NAS",
-  diagnostics: "自检",
-};
-
 const InspectorSidebar = memo(function InspectorSidebar({
   onDisablePlugin,
 }: {
@@ -88,6 +78,7 @@ const InspectorSidebar = memo(function InspectorSidebar({
 
 export default function App() {
   const bootstrap = usePluginManager((s) => s.bootstrap);
+  const activateByEvent = usePluginManager((s) => s.activateByEvent);
   const togglePlugin = usePluginManager((s) => s.togglePlugin);
   const pluginCount = usePluginManager((s) => s.records.length);
   const activeCount = usePluginManager(
@@ -100,12 +91,17 @@ export default function App() {
 
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const setActiveViewId = useWorkspaceStore((s) => s.focusView);
+  const selectedAsset = useWorkspaceStore((s) => s.selectedAsset);
   const activeWorkspace = useWorkspaceStore(
     (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null,
   );
-  const [mountedViewIds, setMountedViewIds] = useState<string[]>(() => [activeViewId]);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [managerOpen, setManagerOpen] = useState(false);
+  const [mountedViewIds, setMountedViewIds] = useState<string[]>(() =>
+    activeViewId ? [activeViewId] : [],
+  );
+  const paletteOpen = useWorkspaceStore((s) => s.paletteOpen);
+  const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
+  const managerOpen = useWorkspaceStore((s) => s.managerOpen);
+  const setManagerOpen = useWorkspaceStore((s) => s.setManagerOpen);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(INSPECTOR_STORAGE_KEY);
@@ -171,22 +167,44 @@ export default function App() {
   useEffect(() => {
     if (activityRail.length === 0) return;
     if (!activityRail.some((r) => r.item.id === activeViewId)) {
-      setActiveViewId(activityRail[0].item.id);
+      const firstVisible = activityRail.find((r) => !r.item.hiddenInRail) ?? activityRail[0];
+      setActiveViewId(firstVisible.item.id);
     }
   }, [activityRail, activeViewId, setActiveViewId]);
 
-  const activeEntry = activityRail.find((r) => r.item.id === activeViewId) ?? activityRail[0];
+  // Trigger lazy plugin activation events on view switch, workspace source change, and asset selection
+  useEffect(() => {
+    if (!activeViewId) return;
+    void activateByEvent(`onView:${activeViewId}`);
+  }, [activeViewId, activateByEvent]);
+
+  useEffect(() => {
+    if (!activeWorkspace?.sourceKind) return;
+    void activateByEvent(`onWorkspaceSource:${activeWorkspace.sourceKind}`);
+  }, [activeWorkspace?.sourceKind, activateByEvent]);
+
+  useEffect(() => {
+    if (!selectedAsset) return;
+    const base = (selectedAsset.assetRef.relPath.split("/").pop() ?? "").toLowerCase();
+    const dotIdx = base.lastIndexOf(".");
+    if (dotIdx >= 0 && dotIdx < base.length - 1) {
+      const ext = base.slice(dotIdx + 1);
+      void activateByEvent(`onFileExt:${ext}`);
+    }
+    void activateByEvent(`onAssetKind:${selectedAsset.kind}`);
+  }, [selectedAsset?.assetRef.relPath, selectedAsset?.kind, activateByEvent]);
+
+  const activeEntry =
+    activityRail.find((r) => r.item.id === activeViewId) ??
+    activityRail.find((r) => !r.item.hiddenInRail) ??
+    activityRail[0];
 
   const primaryRail = useMemo(
-    () => activityRail.filter((r) => (r.item.order ?? 100) < 80),
+    () => activityRail.filter((r) => !r.item.hiddenInRail && (r.item.order ?? 100) < 80),
     [activityRail],
   );
-  // Keep developer diagnostics out of the permanent rail (still reachable via Ctrl+K command palette)
   const utilityRail = useMemo(
-    () =>
-      activityRail.filter(
-        (r) => (r.item.order ?? 100) >= 80 && r.item.id !== "diagnostics",
-      ),
+    () => activityRail.filter((r) => !r.item.hiddenInRail && (r.item.order ?? 100) >= 80),
     [activityRail],
   );
 
@@ -371,7 +389,7 @@ export default function App() {
               key={`${entry.pluginId}:${entry.item.id}`}
               active={entry.item.id === activeEntry?.item.id}
               title={entry.item.title}
-              label={RAIL_SHORT_LABELS[entry.item.id] ?? entry.item.title.slice(0, 2)}
+              label={entry.item.shortLabel ?? entry.item.title.slice(0, 2)}
               onClick={() => setActiveViewId(entry.item.id)}
             >
               {entry.item.icon}
@@ -384,7 +402,7 @@ export default function App() {
                 key={`${entry.pluginId}:${entry.item.id}`}
                 active={entry.item.id === activeEntry?.item.id}
                 title={entry.item.title}
-                label={RAIL_SHORT_LABELS[entry.item.id] ?? entry.item.title.slice(0, 3)}
+                label={entry.item.shortLabel ?? entry.item.title.slice(0, 3)}
                 onClick={() => setActiveViewId(entry.item.id)}
               >
                 {entry.item.icon}

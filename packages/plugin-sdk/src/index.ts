@@ -84,7 +84,14 @@ export interface PluginManifest {
   activationEvents?: string[];
   capabilities: Capability[];
   contributes?: {
-    activityRail?: { id: string; title: string; icon?: string; order?: number }[];
+    activityRail?: {
+      id: string;
+      title: string;
+      shortLabel?: string;
+      hiddenInRail?: boolean;
+      icon?: string;
+      order?: number;
+    }[];
     workspaceSources?: { kind: string; title: string; supportsSnapshot?: boolean }[];
     versionProviders?: { id: string; title: string }[];
     assetViewers?: { id: string; title: string; extensions: string[]; priority?: number }[];
@@ -131,6 +138,10 @@ export interface CanvasToolRegistration {
   icon?: ReactNode;
   order?: number;
   layer?: "image" | "stage";
+  /** Visual accent tone for the HUD toggle button and artboard badge. Defaults to "default". */
+  tone?: "default" | "guide";
+  /** Set true if this tool handles Left/Right arrow keys while active so the stage skips asset stepping. */
+  capturesArrowKeys?: boolean;
   when?: (asset: AssetEntry) => boolean;
   Overlay?: ComponentType<CanvasToolOverlayProps>;
   onToggle?: (active: boolean) => void;
@@ -139,6 +150,10 @@ export interface CanvasToolRegistration {
 export interface ActivityRailRegistration {
   id: string;
   title: string;
+  /** Compact 2-4 char label shown under the icon in the left navigation rail. */
+  shortLabel?: string;
+  /** Keep view reachable via commands/focusView without pinning a button in the permanent left rail. */
+  hiddenInRail?: boolean;
   icon: ReactNode;
   order?: number;
   badge?: () => number | string | null;
@@ -909,6 +924,7 @@ export interface RegisteredViewInfo {
   pluginId: string;
   id: string;
   title: string;
+  shortLabel?: string;
 }
 
 export interface RegisteredWorkspaceAction {
@@ -977,6 +993,10 @@ export interface HostServices {
   goBack(): void;
   getPreviousViewId(): string | null;
   showContextMenu(x: number, y: number, entries: ContextMenuEntry[]): void;
+  /** Returns true if a host modal, dialog, or context menu overlay is currently open. */
+  isOverlayOpen(): boolean;
+  /** Requests the host to disable a plugin (permitted for built-in slot hosts or self-disable). */
+  disablePlugin(pluginId: string): Promise<void>;
   openStorageSettings(): void;
   getStorageDir(): Promise<string | null>;
   readonly workspaces: WorkspaceServices;

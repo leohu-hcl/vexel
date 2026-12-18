@@ -70,6 +70,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
   const [working, setWorking] = useState(false);
   const [hydratingPath, setHydratingPath] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [contribTick, setContribTick] = useState(0);
 
   useEffect(() => {
     const sync = () => {
@@ -77,9 +78,20 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
       setActiveWsId(ctx.host.workspaces.activeId());
     };
     const sub = ctx.host.workspaces.subscribe(sync);
+    const subContrib = ctx.host.contributions.subscribe(() => setContribTick((t) => t + 1));
     void ctx.host.workspaces.refresh().then(sync);
-    return () => sub.dispose();
+    return () => {
+      sub.dispose();
+      subContrib.dispose();
+    };
   }, [ctx]);
+
+  const mountTargetView = useMemo(() => {
+    void contribTick;
+    if (ctx.host.contributions.hasView("launchpad")) return "launchpad";
+    if (ctx.host.contributions.hasView("nas-sync")) return "nas-sync";
+    return null;
+  }, [contribTick, ctx]);
 
   const candidateWorkspaces = useMemo(
     () => workspaces.filter((w) => w.sourceKind !== "adhoc"),
@@ -279,9 +291,11 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
         title="CAS 快照与版本时间轴"
         description="先在「资产画廊」打开任意目录或在「NAS 源」绑定共享目录，即可启用 SHA-256 去重快照、基线锁定与跨版本视觉 Diff。"
         action={
-          <Button variant="primary" size="md" onClick={() => ctx.host.focusView("launchpad")}>
-            前往挂载工作区
-          </Button>
+          mountTargetView ? (
+            <Button variant="primary" size="md" onClick={() => ctx.host.focusView(mountTargetView)}>
+              前往挂载工作区
+            </Button>
+          ) : undefined
         }
       />
     );

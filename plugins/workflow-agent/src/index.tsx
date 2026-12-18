@@ -8,6 +8,7 @@ const workflowAgentPlugin: VexelPlugin = {
     ctx.registerActivityRail({
       id: "workflow-agent",
       title: "AI 审图",
+      shortLabel: "AI",
       icon: <Bot className="w-4 h-4" />,
       order: 35,
       renderView: makeAgentWorkflowView(ctx),

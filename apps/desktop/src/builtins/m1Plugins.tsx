@@ -117,6 +117,8 @@ const diagnosticsPlugin: VexelPlugin = {
     ctx.registerActivityRail({
       id: "diagnostics",
       title: "沙箱自检",
+      shortLabel: "自检",
+      hiddenInRail: true,
       icon: <Bug className="w-4 h-4" />,
       order: 90,
       renderView: makeDiagnosticsView(ctx),

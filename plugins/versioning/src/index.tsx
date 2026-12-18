@@ -16,6 +16,7 @@ const versioningPlugin: VexelPlugin = {
     ctx.registerActivityRail({
       id: "versioning",
       title: "版本时间轴",
+      shortLabel: "版本",
       icon: <History className="w-4 h-4" />,
       order: 25,
       renderView: () => <VersioningView ctx={ctx} />,

@@ -102,8 +102,10 @@ flowchart TB
 export interface ActivityRailRegistration {
   id: string;
   title: string;
+  shortLabel?: string;    // 56px 左侧栏图标下方的紧凑短标签（2–4 字），默认截取 title
+  hiddenInRail?: boolean; // 设为 true 时不常驻左侧导航栏，仅通过命令面板/focusView 访问
   icon: ReactNode;
-  order?: number; // < 80 位于主导航区；>= 80 位于左下角工具区；默认 100
+  order?: number;         // < 80 位于主导航区；>= 80 位于左下角工具区；默认 100
   badge?: () => number | string | null;
   renderView: ComponentType<{ workspace: WorkspaceConfig | null }>;
 }
@@ -140,10 +142,12 @@ export interface ViewerRegistration {
 export interface CanvasToolRegistration {
   id: string;
   title: string;
-  shortcut?: string; // 舞台内单键快捷键，如 "9" / "a" / "o" / "f"
+  shortcut?: string;           // 舞台内单键快捷键，如 "9" / "a" / "o" / "f"
   icon?: ReactNode;
-  order?: number;    // 默认 100，升序排列
-  layer?: "image" | "stage"; // "image" 随画布缩放平移；"stage" 固定在舞台视口层
+  order?: number;              // 默认 100，升序排列
+  layer?: "image" | "stage";   // "image" 随画布缩放平移；"stage" 固定在舞台视口层
+  tone?: "default" | "guide";  // HUD 按钮与画板徽标色调（如九宫格使用 "guide"）
+  capturesArrowKeys?: boolean; // 设为 true 时激活期间接管左右方向键，避免舞台切图冲突
   when?: (asset: AssetEntry) => boolean;
   Overlay?: ComponentType<CanvasToolOverlayProps>;
   onToggle?: (active: boolean) => void;
@@ -339,6 +343,8 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | `onEvent` | `onEvent<T>(eventName, listener) => Disposable` | 订阅 Tauri 宿主实时推送事件（自动登记到 `ctx.subscriptions`） |
 | `focusView` / `goBack` / `getPreviousViewId` | 视图路由控制 | 切换当前主舞台激活的 `ActivityRail` 视图或返回上一视图 |
 | `showContextMenu` | `showContextMenu(x, y, entries) => void` | 在鼠标坐标唤起宿主统一风格的右键菜单 |
+| `isOverlayOpen` | `isOverlayOpen() => boolean` | 查询当前是否有宿主弹窗（命令面板/插件管理器/存储设置）、右键菜单或对话框打开，供插件安全抑制快捷键而无需探测宿主 DOM |
+| `disablePlugin` | `disablePlugin(pluginId) => Promise<void>` | 请求停用故障插件（仅允许内置宿主槽位或插件自停用，外部插件不可跨停用其他插件） |
 | `openStorageSettings` | `openStorageSettings() => void` | 打开宿主「存储与缓存设置」弹窗 |
 | `getStorageDir` | `getStorageDir() => Promise<string \| null>` | 读取当前生效（或已配置）的本地数据根目录路径 |
 
@@ -497,7 +503,11 @@ const { Button, Input, InspectorSection, StatusPill } = uiKit;
 ### 5.5 插件生命周期
 
 1. **发现与登记**：启动时 `PluginRegistry` 加载内置清单与本地已安装外部插件记录（`enabled` 与 `approvedCapabilities`）。
-2. **激活**：`activationEvents` 为空、包含 `"onStartup"` 或 `"*"` 时随启动自动激活；否则保持 `lazy` 状态等待 `activateByEvent(event)` 唤醒。
+2. **激活**：`activationEvents` 为空、包含 `"onStartup"` 或 `"*"` 时随启动自动激活；否则保持 `lazy` 状态，并在以下宿主事件发生时由 `activateByEvent(event)` 按需唤醒：
+   - `onView:<viewId>`：切换至目标视图时
+   - `onCommand:<commandId>`：在 `Ctrl+K` 命令面板中执行懒加载插件声明的命令时
+   - `onFileExt:<ext>` / `onAssetKind:<kind>`：选中对应扩展名或资产类别时
+   - `onWorkspaceSource:<sourceKind>`：切换至对应数据源类型工作区时
 3. **运行**：调用 `plugin.activate(ctx)`，所有扩展点注册和 `onEvent` 订阅自动纳入 `subscriptions`。
 4. **停用 / 热重载 / 卸载**：
    - 若为 Tier 2 插件，先停止其 Sidecar 进程；

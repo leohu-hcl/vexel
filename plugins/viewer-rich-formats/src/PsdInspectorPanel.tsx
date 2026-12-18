@@ -225,7 +225,9 @@ export function PsdInspectorPanel({
 
       const seq = ++renderSeqRef.current;
       setRendering(true);
-      ctx.host.focusView("image-diff");
+      if (ctx.host.contributions.hasView("image-diff")) {
+        ctx.host.focusView("image-diff");
+      }
       pendingRenderRef.current = async () => {
         try {
           const res = await ctx.host.call<PsdRenderLayersResult>("media", "renderPsdLayers", {

@@ -53,6 +53,7 @@ const viewerRichFormatsPlugin: VexelPlugin = {
       shortcut: "f",
       order: 40,
       layer: "stage",
+      capturesArrowKeys: true,
       icon: <Film className="w-3.5 h-3.5" />,
       when: (asset) => asset.kind === "image",
       Overlay: (props: CanvasToolOverlayProps) => <SequencePlayerOverlay {...props} ctx={ctx} />,

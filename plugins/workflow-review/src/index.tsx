@@ -8,6 +8,7 @@ const workflowReviewPlugin: VexelPlugin = {
     ctx.registerActivityRail({
       id: "workflow-review",
       title: "审核门禁",
+      shortLabel: "审核",
       icon: <ClipboardCheck className="w-4 h-4" />,
       order: 30,
       renderView: makeReviewWorkflowView(ctx),

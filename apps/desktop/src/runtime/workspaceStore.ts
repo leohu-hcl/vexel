@@ -5,6 +5,7 @@ import type {
   StagePreviewOverride,
   WorkspaceConfig,
 } from "@vexel/sdk";
+import { useContributionRegistry } from "./contributionRegistry";
 import { hostApi } from "./hostApi";
 
 interface WorkspaceRuntimeState {
@@ -17,12 +18,16 @@ interface WorkspaceRuntimeState {
   inspectList: AssetEntry[];
   previewOverride: StagePreviewOverride | null;
   storageModalOpen: boolean;
+  paletteOpen: boolean;
+  managerOpen: boolean;
 
   refreshWorkspaces: () => Promise<WorkspaceConfig[]>;
   setActiveWorkspace: (id: string | null) => void;
   removeWorkspace: (id: string) => Promise<void>;
   renameWorkspace: (id: string, name: string) => Promise<WorkspaceConfig>;
   setStorageModalOpen: (open: boolean) => void;
+  setPaletteOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  setManagerOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   focusView: (viewId: string) => void;
   goBack: () => void;
   setSelectedAsset: (asset: AssetEntry | null) => void;
@@ -41,16 +46,31 @@ function sameAsset(a: AssetEntry, b: AssetEntry): boolean {
   );
 }
 
+function resolveFallbackViewId(excludeId?: string | null): string {
+  const rail = useContributionRegistry.getState().activityRail;
+  const visible = rail.find((r) => !r.item.hiddenInRail && r.item.id !== excludeId);
+  if (visible) return visible.item.id;
+  const anyOther = rail.find((r) => r.item.id !== excludeId);
+  return anyOther?.item.id ?? rail[0]?.item.id ?? "";
+}
+
+function resolveStageViewId(): string | null {
+  const rail = useContributionRegistry.getState().activityRail;
+  return rail.find((r) => r.item.id === "image-diff")?.item.id ?? null;
+}
+
 export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   workspaces: [],
   activeWorkspaceId: null,
-  activeViewId: "launchpad",
+  activeViewId: "",
   previousViewId: null,
   selectedAsset: null,
   comparePair: null,
   inspectList: [],
   previewOverride: null,
   storageModalOpen: false,
+  paletteOpen: false,
+  managerOpen: false,
 
   refreshWorkspaces: async () => {
     const list = await hostApi.listWorkspaces();
@@ -89,6 +109,12 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
 
   setStorageModalOpen: (open) => set({ storageModalOpen: open }),
 
+  setPaletteOpen: (open) =>
+    set((s) => ({ paletteOpen: typeof open === "function" ? open(s.paletteOpen) : open })),
+
+  setManagerOpen: (open) =>
+    set((s) => ({ managerOpen: typeof open === "function" ? open(s.managerOpen) : open })),
+
   focusView: (viewId) =>
     set((s) => ({
       activeViewId: viewId,
@@ -98,10 +124,12 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
 
   goBack: () =>
     set((s) => {
-      const target =
-        s.previousViewId && s.previousViewId !== s.activeViewId
-          ? s.previousViewId
-          : "launchpad";
+      const rail = useContributionRegistry.getState().activityRail;
+      const prevValid =
+        s.previousViewId &&
+        s.previousViewId !== s.activeViewId &&
+        rail.some((r) => r.item.id === s.previousViewId);
+      const target = prevValid ? s.previousViewId! : resolveFallbackViewId(s.activeViewId);
       return {
         activeViewId: target,
         previousViewId: null,
@@ -134,26 +162,38 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
           : s.inspectList.some((it) => sameAsset(it, asset))
             ? s.inspectList.map((it) => (sameAsset(it, asset) ? asset : it))
             : [];
+      const stageId = resolveStageViewId();
       return {
         selectedAsset: asset,
         comparePair: null,
         previewOverride: null,
         inspectList: nextList,
-        previousViewId:
-          s.activeViewId !== "image-diff" ? s.activeViewId : s.previousViewId,
-        activeViewId: "image-diff",
+        ...(stageId
+          ? {
+              previousViewId:
+                s.activeViewId && s.activeViewId !== stageId ? s.activeViewId : s.previousViewId,
+              activeViewId: stageId,
+            }
+          : {}),
       };
     }),
 
   openCompare: (pair) =>
-    set((s) => ({
-      comparePair: pair,
-      previewOverride: null,
-      selectedAsset: pair.right ?? pair.left,
-      previousViewId:
-        s.activeViewId !== "image-diff" ? s.activeViewId : s.previousViewId,
-      activeViewId: "image-diff",
-    })),
+    set((s) => {
+      const stageId = resolveStageViewId();
+      return {
+        comparePair: pair,
+        previewOverride: null,
+        selectedAsset: pair.right ?? pair.left,
+        ...(stageId
+          ? {
+              previousViewId:
+                s.activeViewId && s.activeViewId !== stageId ? s.activeViewId : s.previousViewId,
+              activeViewId: stageId,
+            }
+          : {}),
+      };
+    }),
 
   stepInspect: (delta) => {
     const { inspectList, selectedAsset } = get();

@@ -627,7 +627,7 @@ export function ReviewGateTab({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!rootRef.current || rootRef.current.offsetParent === null) return;
-      if (document.querySelector('[role="dialog"], [data-context-menu="true"]')) return;
+      if (ctx.host.isOverlayOpen()) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 
