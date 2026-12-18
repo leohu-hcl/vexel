@@ -501,6 +501,27 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     draggingPan.current = null;
   };
 
+  const startWipeDrag = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const update = (cx: number) => {
+      const box = wipeBoxRef.current?.getBoundingClientRect();
+      if (!box || box.width <= 0) return;
+      setWipePct(Math.max(0, Math.min(100, ((cx - box.left) / box.width) * 100)));
+    };
+    update(e.clientX);
+    const onM = (ev: PointerEvent) => update(ev.clientX);
+    const onU = () => {
+      window.removeEventListener("pointermove", onM);
+      window.removeEventListener("pointerup", onU);
+      window.removeEventListener("pointercancel", onU);
+    };
+    window.addEventListener("pointermove", onM);
+    window.addEventListener("pointerup", onU);
+    window.addEventListener("pointercancel", onU);
+  };
+
   const leftUrl = compare?.left ? ctx.host.assetUrl("preview", compare.left.assetRef) : null;
   const rightUrl = compare?.right ? ctx.host.assetUrl("preview", compare.right.assetRef) : null;
   const singleUrlBase = asset ? ctx.host.assetUrl("preview", asset.assetRef) : null;
@@ -1307,56 +1328,54 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
           <div
             ref={wipeBoxRef}
             onWheel={onWheelZoom}
-            className="flex-1 relative flex items-center justify-center overflow-hidden"
+            onPointerDown={startPan}
+            onPointerMove={movePan}
+            onPointerUp={endPan}
+            onPointerLeave={endPan}
+            className="flex-1 relative overflow-hidden cursor-grab active:cursor-grabbing"
           >
             {leftUrl && (
-              <img
-                src={leftUrl}
-                alt="old"
-                draggable={false}
-                style={{ ...imgStyle, clipPath: `inset(0 ${100 - wipePct}% 0 0)` }}
-                className="absolute max-w-[82%] max-h-[76%] object-contain select-none pointer-events-none"
-              />
+              <div
+                style={{ clipPath: `inset(0 ${100 - wipePct}% 0 0)` }}
+                className="absolute inset-0 flex items-center justify-center overflow-hidden pointer-events-none"
+              >
+                <img
+                  src={leftUrl}
+                  alt="old"
+                  draggable={false}
+                  style={imgStyle}
+                  className="max-w-[82%] max-h-[76%] object-contain select-none"
+                />
+              </div>
             )}
             {rightUrl && (
-              <img
-                src={rightUrl}
-                alt="new"
-                draggable={false}
-                style={{ ...imgStyle, clipPath: `inset(0 0 0 ${wipePct}%)` }}
-                className="absolute max-w-[82%] max-h-[76%] object-contain select-none pointer-events-none"
-              />
+              <div
+                style={{ clipPath: `inset(0 0 0 ${wipePct}%)` }}
+                className="absolute inset-0 flex items-center justify-center overflow-hidden pointer-events-none"
+              >
+                <img
+                  src={rightUrl}
+                  alt="new"
+                  draggable={false}
+                  style={imgStyle}
+                  className="max-w-[82%] max-h-[76%] object-contain select-none"
+                />
+              </div>
             )}
             <div
               style={{ left: `${wipePct}%` }}
-              className="absolute top-0 bottom-0 w-[1.5px] bg-vx-studio pointer-events-none z-10"
-            />
-            <div
-              style={{ left: `${wipePct}%` }}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                const update = (cx: number) => {
-                  const box = wipeBoxRef.current?.getBoundingClientRect();
-                  if (!box) return;
-                  setWipePct(Math.max(4, Math.min(96, ((cx - box.left) / box.width) * 100)));
-                };
-                update(e.clientX);
-                const onM = (ev: PointerEvent) => update(ev.clientX);
-                const onU = () => {
-                  window.removeEventListener("pointermove", onM);
-                  window.removeEventListener("pointerup", onU);
-                };
-                window.addEventListener("pointermove", onM);
-                window.addEventListener("pointerup", onU);
-              }}
-              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-6 h-6 rounded-full bg-vx-studio text-vx-ink flex items-center justify-center text-[10px] font-bold vx-mono shadow-[0_4px_12px_rgba(0,0,0,0.45)] cursor-ew-resize"
+              onPointerDown={startWipeDrag}
+              className="absolute top-0 bottom-0 -translate-x-1/2 z-10 w-4 flex items-center justify-center cursor-ew-resize"
             >
-              ⇄
+              <div className="h-full w-[1.5px] bg-vx-studio pointer-events-none" />
+              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-vx-studio text-vx-ink flex items-center justify-center text-[10px] font-bold vx-mono shadow-[0_4px_12px_rgba(0,0,0,0.45)] select-none">
+                ⇄
+              </div>
             </div>
-            <span className="absolute top-14 left-4 vx-mono text-[10.5px] px-2 py-0.5 rounded-[4px] border border-vx-line bg-vx-ground/85 text-vx-ink-soft">
+            <span className="absolute top-14 left-4 z-10 vx-mono text-[10.5px] px-2 py-0.5 rounded-[4px] border border-vx-line bg-vx-ground/85 text-vx-ink-soft pointer-events-none">
               OLD · {compare?.leftLabel ?? "Left"}
             </span>
-            <span className="absolute top-14 right-4 vx-mono text-[10.5px] px-2 py-0.5 rounded-[4px] border border-vx-studio/40 bg-vx-studio/20 text-[#8fd3ff]">
+            <span className="absolute top-14 right-4 z-10 vx-mono text-[10.5px] px-2 py-0.5 rounded-[4px] border border-vx-studio/40 bg-vx-studio/20 text-[#8fd3ff] pointer-events-none">
               NEW · {compare?.rightLabel ?? "Right"}
             </span>
           </div>

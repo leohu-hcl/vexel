@@ -33,3 +33,5 @@ crates/vexel-desktop/gen/
 Thumbs.db
 .vscode/
 .idea/
+
+.agents
