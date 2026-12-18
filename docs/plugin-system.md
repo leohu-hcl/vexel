@@ -397,7 +397,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | **`image`** | `convert` | `image:primitives` + `fs:workspace-write` | 批量转换为 WebP / PNG / JPEG（可选最大边长缩放），受路径清洗保护 |
 | **`local`** | `openFolder`, `scan`, `createAdhocDiff`, `loadAdhocDiff` | `fs:workspace-read` | 本地目录直连扫描、大文件缓存状态标注与临时双图/双目录对比 |
 | **`asset`** | `exportFile`, `cacheLargeFile`, `evictLargeCache` | `assets:read` | 导出原文件到本地路径、大文件单槽下载缓存（带进度事件）与缓存清理 |
-| **`media`** | `pixelDiff`, `inspectPsd`, `renderPsdLayers` | `image:primitives` | 像素差计算、PSD/PSB 结构解析与实时图层显隐合成 |
+| **`media`** | `pixelDiff`, `inspectPsd`, `renderPsdLayers` | `image:primitives` | 像素差计算、PSD/PSB 结构解析与实时图层显隐合成（均通过 `vexel://` 临时流式 `AssetRef` 返回，零 Base64） |
 | **`ocr`** | `status`, `recognize` | `image:primitives` | 查询本地 PP-OCRv5 模型状态与离线图片文字识别 |
 | **`ocr`** | `downloadModels` | `http:fetch` | 下载本地 PP-OCRv5 ONNX 模型文件 |
 | **`snapshot`** | `config`, `listRevisions`, `getBaseline`, `listEntries`, `diff`, `fileHistory`, `stats`, `verifyCas` | `assets:read`（需 `vexel.versioning` 已启用） | 读取快照版本、跨版本 Diff、单文件演变历史与 CAS 完整性校验 |

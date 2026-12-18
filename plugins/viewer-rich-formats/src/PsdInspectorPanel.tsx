@@ -244,7 +244,7 @@ export function PsdInspectorPanel({
             workspaceId: wsId,
             relPath,
             revisionId: revId,
-            url: res.dataUrl,
+            url: ctx.host.assetUrl("raw", res.renderedAsset),
             label: `图层实时合成 · ${visibleIndices.length}/${currentInfo.layers.length} 层`,
           });
         } catch (err) {

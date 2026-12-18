@@ -1436,8 +1436,9 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               </div>
             ) : pixelDiff ? (
               <img
-                src={pixelDiff.diffDataUrl}
+                src={ctx.host.assetUrl("raw", pixelDiff.diffAsset)}
                 alt="pixel diff"
+                crossOrigin="anonymous"
                 draggable={false}
                 style={imgStyle}
                 className="max-w-[82%] max-h-[76%] object-contain select-none"

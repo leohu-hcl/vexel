@@ -7,7 +7,6 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
-base64.workspace = true
 hex.workspace = true
 flate2.workspace = true
 rayon.workspace = true

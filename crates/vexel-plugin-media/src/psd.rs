@@ -1,19 +1,19 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
-use base64::Engine;
-use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
-use image::{DynamicImage, ImageFormat, RgbaImage};
+use image::{DynamicImage, GenericImageView, ImageFormat, RgbaImage};
 use serde::Serialize;
 use rayon::prelude::*;
 mod native;
 use native::NativePsd;
 
-use vexel_kernel::{KernelError, KernelResult};
+use vexel_kernel::{AssetRef, KernelError, KernelResult};
+
+use crate::MediaCache;
 
 /// Maximum PSD byte size to fall back to layer-by-layer compositing when merged Image Data is missing.
 const FAST_FULL_DECODE_LIMIT_BYTES: u64 = 40 * 1024 * 1024;
@@ -81,7 +81,7 @@ pub struct PsdRenderLayersResult {
     pub height: u32,
     pub rendered_layer_count: usize,
     pub duration_ms: u64,
-    pub data_url: String,
+    pub rendered_asset: AssetRef,
 }
 
 struct CroppedLayerRgba {
@@ -291,14 +291,14 @@ fn blend_src_over(dst: &mut [u8], src: [u8; 4], opacity: u8, mode: &str, clip_al
     dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
-/// Renders an interactive composite preview PNG data URL containing ONLY the specified PSD layer indices
-/// (0 = topmost layer, matching `PsdLayerInfo.index`), supporting both hiding visible layers and revealing
-/// originally hidden layers, plus opacity, Photoshop blend modes, and clipping masks.
-pub fn render_psd_layers(
+/// Composites ONLY the specified PSD layer indices (0 = topmost layer, matching `PsdLayerInfo.index`)
+/// into an RGBA `DynamicImage`, supporting hiding visible layers, revealing originally hidden layers,
+/// opacity, Photoshop blend modes, and clipping masks.
+pub fn composite_psd_layers_image(
     path: &Path,
     visible_indices: &[usize],
     max_side: u32,
-) -> KernelResult<PsdRenderLayersResult> {
+) -> KernelResult<(DynamicImage, usize, u64)> {
     let start = Instant::now();
     let cached = get_or_parse_psd_cached(path)?;
     let psd_w = cached.psd.width();
@@ -471,24 +471,27 @@ pub fn render_psd_layers(
     let rgba_img = RgbaImage::from_raw(out_w, out_h, canvas)
         .ok_or_else(|| KernelError::Internal("Failed to build PSD composited RGBA".into()))?;
     let dyn_img = DynamicImage::ImageRgba8(rgba_img);
+    Ok((dyn_img, rendered_layer_count, start.elapsed().as_millis() as u64))
+}
 
-    let mut png_bytes = Vec::new();
-    let encoder = PngEncoder::new_with_quality(
-        Cursor::new(&mut png_bytes),
-        CompressionType::Fast,
-        PngFilterType::NoFilter,
-    );
-    dyn_img
-        .write_with_encoder(encoder)
-        .map_err(|e| KernelError::Internal(format!("encode PSD layer composite failed: {e}")))?;
-
-    let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+/// Renders an interactive composite preview PNG into `MediaCache`'s ephemeral directory and returns
+/// a virtual `AssetRef` streamable via `vexel://` (zero Base64 IPC payload).
+pub fn render_psd_layers(
+    cache: &MediaCache,
+    path: &Path,
+    visible_indices: &[usize],
+    max_side: u32,
+) -> KernelResult<PsdRenderLayersResult> {
+    let start = Instant::now();
+    let (dyn_img, rendered_layer_count, _) = composite_psd_layers_image(path, visible_indices, max_side)?;
+    let (out_w, out_h) = dyn_img.dimensions();
+    let rendered_asset = cache.store_ephemeral_png("psd_layers", &dyn_img)?;
     Ok(PsdRenderLayersResult {
         width: out_w,
         height: out_h,
         rendered_layer_count,
         duration_ms: start.elapsed().as_millis() as u64,
-        data_url: format!("data:image/png;base64,{b64}"),
+        rendered_asset,
     })
 }
 
@@ -915,16 +918,8 @@ pub fn decode_psd_visual(path: &Path, force_full_decode: bool) -> KernelResult<D
                 .collect();
             if !visible_indices.is_empty() {
                 let max_side = header.width.max(header.height).clamp(256, 4096);
-                if let Ok(rendered) = render_psd_layers(path, &visible_indices, max_side) {
-                    if let Some(b64) = rendered.data_url.strip_prefix("data:image/png;base64,") {
-                        if let Ok(png_bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                            if let Ok(img) =
-                                image::load_from_memory_with_format(&png_bytes, ImageFormat::Png)
-                            {
-                                return Ok(img);
-                            }
-                        }
-                    }
+                if let Ok((img, _, _)) = composite_psd_layers_image(path, &visible_indices, max_side) {
+                    return Ok(img);
                 }
             }
         }
@@ -1298,30 +1293,31 @@ mod tests {
         assert_eq!(info.layers[1].name, "BaseRed");
         assert!(info.layers[1].visible);
 
+        let cache = MediaCache::open(tmp.join("cache")).unwrap();
+        let read_rendered = |res: &PsdRenderLayersResult| {
+            let uri = match &res.rendered_asset.locator {
+                vexel_kernel::AssetLocator::Virtual { uri, .. } => uri,
+                other => panic!("expected virtual ephemeral locator, got {other:?}"),
+            };
+            let png_path = cache.resolve_ephemeral_file(uri).unwrap();
+            image::open(&png_path).unwrap().to_rgba8()
+        };
+
         // Reveal originally hidden top layer (index 0) + keep base (index 1) -> blue wins on top
-        let res_both = render_psd_layers(&p, &[0, 1], 1024).unwrap();
+        let res_both = render_psd_layers(&cache, &p, &[0, 1], 1024).unwrap();
         assert_eq!(res_both.rendered_layer_count, 2);
-        let b64_both = res_both.data_url.strip_prefix("data:image/png;base64,").unwrap();
-        let img_both = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(b64_both).unwrap())
-            .unwrap()
-            .to_rgba8();
+        let img_both = read_rendered(&res_both);
         assert_eq!(img_both.get_pixel(0, 0).0, [0, 0, 255, 255]);
 
         // Hide top layer, only show base layer (index 1) -> red
-        let res_base = render_psd_layers(&p, &[1], 1024).unwrap();
-        let b64_base = res_base.data_url.strip_prefix("data:image/png;base64,").unwrap();
-        let img_base = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(b64_base).unwrap())
-            .unwrap()
-            .to_rgba8();
+        let res_base = render_psd_layers(&cache, &p, &[1], 1024).unwrap();
+        let img_base = read_rendered(&res_base);
         assert_eq!(img_base.get_pixel(0, 0).0, [255, 0, 0, 255]);
 
         // Re-show top layer again (index 0 + 1) -> blue returns identically from preview cache
-        let res_reshow = render_psd_layers(&p, &[0, 1], 1024).unwrap();
+        let res_reshow = render_psd_layers(&cache, &p, &[0, 1], 1024).unwrap();
         assert_eq!(res_reshow.rendered_layer_count, 2);
-        let b64_reshow = res_reshow.data_url.strip_prefix("data:image/png;base64,").unwrap();
-        let img_reshow = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(b64_reshow).unwrap())
-            .unwrap()
-            .to_rgba8();
+        let img_reshow = read_rendered(&res_reshow);
         assert_eq!(img_reshow.get_pixel(0, 0).0, [0, 0, 255, 255]);
 
         let _ = fs::remove_dir_all(&tmp);
@@ -1438,22 +1434,25 @@ mod tests {
         let p = tmp.join("shape_roundtrip.psd");
         fs::write(&p, out).unwrap();
 
-        let decode_png = |url: &str| {
-            let b64 = url.strip_prefix("data:image/png;base64,").unwrap();
-            image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(b64).unwrap())
-                .unwrap()
-                .to_rgba8()
+        let cache = MediaCache::open(tmp.join("cache")).unwrap();
+        let decode_rendered = |res: &PsdRenderLayersResult| {
+            let uri = match &res.rendered_asset.locator {
+                vexel_kernel::AssetLocator::Virtual { uri, .. } => uri,
+                other => panic!("expected virtual ephemeral locator, got {other:?}"),
+            };
+            let png_path = cache.resolve_ephemeral_file(uri).unwrap();
+            image::open(&png_path).unwrap().to_rgba8()
         };
 
         // 1) Hide shape (only base index 1): (1,1) is red
-        let hidden = render_psd_layers(&p, &[1], 1024).unwrap();
-        let img_hidden = decode_png(&hidden.data_url);
+        let hidden = render_psd_layers(&cache, &p, &[1], 1024).unwrap();
+        let img_hidden = decode_rendered(&hidden);
         assert_eq!(img_hidden.get_pixel(1, 1).0, [255, 0, 0, 255]);
 
         // 2) Re-show shape (indices 0 & 1): (1,1) is green, (0,0) stays red
-        let shown = render_psd_layers(&p, &[0, 1], 1024).unwrap();
+        let shown = render_psd_layers(&cache, &p, &[0, 1], 1024).unwrap();
         assert_eq!(shown.rendered_layer_count, 2);
-        let img_shown = decode_png(&shown.data_url);
+        let img_shown = decode_rendered(&shown);
         assert_eq!(img_shown.get_pixel(1, 1).0, [0, 200, 40, 255]);
         assert_eq!(img_shown.get_pixel(0, 0).0, [255, 0, 0, 255]);
 

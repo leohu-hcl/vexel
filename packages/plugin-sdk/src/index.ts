@@ -349,7 +349,8 @@ export interface PixelDiffOutput {
   changedPixels: number;
   changedPct: number;
   maxChannelDelta: number;
-  diffDataUrl: string;
+  /** Virtual ephemeral PNG asset reference streamed via `ctx.host.assetUrl("raw", diffAsset)`. */
+  diffAsset: AssetRef;
 }
 
 export interface ScopedDirEntry {
@@ -430,7 +431,8 @@ export interface PsdRenderLayersResult {
   height: number;
   renderedLayerCount: number;
   durationMs: number;
-  dataUrl: string;
+  /** Virtual ephemeral PNG asset reference streamed via `ctx.host.assetUrl("raw", renderedAsset)`. */
+  renderedAsset: AssetRef;
 }
 
 export type OcrModelVariant = "mobile" | "server";

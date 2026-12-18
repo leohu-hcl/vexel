@@ -1,28 +1,29 @@
 use std::fs::{self, File};
-use std::io::{BufWriter, Cursor};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Rgba, RgbaImage};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use vexel_kernel::{AssetKind, KernelError, KernelResult};
+use vexel_kernel::{AssetKind, AssetLocator, AssetRef, KernelError, KernelResult};
 
 pub mod psd;
 pub use psd::{
-    decode_psd_thumb, decode_psd_visual, inspect_psd_details, render_psd_layers, PsdInspectResult,
-    PsdLayerInfo, PsdRenderLayersResult,
+    composite_psd_layers_image, decode_psd_thumb, decode_psd_visual, inspect_psd_details,
+    render_psd_layers, PsdInspectResult, PsdLayerInfo, PsdRenderLayersResult,
 };
 
 /// Small Chromium-native image files under this threshold are served directly for thumbnails
 /// without decoding, resizing, or PNG re-encoding.
 const DIRECT_WEB_THUMB_MAX_BYTES: u64 = 256 * 1024;
+const MAX_EPHEMERAL_FILES: usize = 48;
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+static EPHEMERAL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn is_web_native_image_ext(ext: &str) -> bool {
     matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
@@ -227,10 +228,12 @@ pub fn rasterize_svg(data: &[u8], max_side: u32) -> KernelResult<DynamicImage> {
     Ok(DynamicImage::ImageRgba8(rgba))
 }
 
-/// Content-and-stat keyed disk thumbnail & web-preview cache for instant local browsing.
+/// Content-and-stat keyed disk thumbnail & web-preview cache for instant local browsing,
+/// plus a bounded ephemeral PNG store for zero-Base64 `vexel://` streaming of transient renders.
 pub struct MediaCache {
     thumb_dir: PathBuf,
     preview_dir: PathBuf,
+    ephemeral_dir: PathBuf,
 }
 
 impl MediaCache {
@@ -238,12 +241,115 @@ impl MediaCache {
         let root = cache_root.as_ref();
         let thumb_dir = root.join("thumbs");
         let preview_dir = root.join("previews");
+        let ephemeral_dir = root.join("ephemeral");
         fs::create_dir_all(&thumb_dir)?;
         fs::create_dir_all(&preview_dir)?;
+        fs::create_dir_all(&ephemeral_dir)?;
+        // Clean leftover ephemeral renders from previous sessions so they never accumulate on disk.
+        if let Ok(rd) = fs::read_dir(&ephemeral_dir) {
+            for entry in rd.flatten() {
+                if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
         Ok(Self {
             thumb_dir,
             preview_dir,
+            ephemeral_dir,
         })
+    }
+
+    /// Stores a transient PNG image in `media-cache/ephemeral/` and returns a virtual `AssetRef`
+    /// streamable via `vexel://asset/raw/__ext/__media/<key>` without Base64 IPC overhead.
+    pub fn store_ephemeral_png(&self, prefix: &str, img: &DynamicImage) -> KernelResult<AssetRef> {
+        fs::create_dir_all(&self.ephemeral_dir)?;
+        let safe_prefix: String = prefix
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(32)
+            .collect();
+        let tag = if safe_prefix.is_empty() {
+            "render".to_string()
+        } else {
+            safe_prefix
+        };
+        let seq = EPHEMERAL_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let stem = format!("{tag}_{}_{ts}_{seq}", std::process::id());
+        write_fast_png_atomic(&self.ephemeral_dir, &stem, img)?;
+        self.prune_ephemeral_if_needed();
+
+        let key = format!("{stem}.png");
+        Ok(AssetRef {
+            workspace_id: "__media".into(),
+            rel_path: key.clone(),
+            revision_id: None,
+            content_hash: None,
+            locator: AssetLocator::Virtual {
+                plugin_id: "__media".into(),
+                uri: key,
+            },
+        })
+    }
+
+    /// Resolves a previously stored ephemeral PNG key with strict single-segment path validation.
+    pub fn resolve_ephemeral_file(&self, key: &str) -> KernelResult<PathBuf> {
+        if key.is_empty()
+            || key.len() > 128
+            || key.contains("..")
+            || key.contains('/')
+            || key.contains('\\')
+            || !key.ends_with(".png")
+            || !key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            return Err(KernelError::InvalidArgument(format!(
+                "invalid ephemeral media key: {key}"
+            )));
+        }
+        let path = self.ephemeral_dir.join(key);
+        if !path.is_file() {
+            return Err(KernelError::AssetNotFound(format!(
+                "ephemeral media artifact not found: {key}"
+            )));
+        }
+        Ok(path)
+    }
+
+    fn prune_ephemeral_if_needed(&self) {
+        let Ok(rd) = fs::read_dir(&self.ephemeral_dir) else {
+            return;
+        };
+        let mut files: Vec<(PathBuf, u128)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if !e.file_type().ok()?.is_file() {
+                    return None;
+                }
+                let mtime = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                Some((p, mtime))
+            })
+            .collect();
+        if files.len() <= MAX_EPHEMERAL_FILES {
+            return;
+        }
+        files.sort_by_key(|(_, m)| *m);
+        let remove_count = files.len().saturating_sub(MAX_EPHEMERAL_FILES);
+        for (p, _) in files.into_iter().take(remove_count) {
+            let _ = fs::remove_file(p);
+        }
     }
 
     fn cache_key_from_meta(source_path: &Path, meta: &fs::Metadata) -> String {
@@ -369,22 +475,25 @@ pub struct PixelDiffOutput {
     pub changed_pixels: u64,
     pub changed_pct: f64,
     pub max_channel_delta: u8,
-    pub diff_data_url: String,
+    pub diff_asset: AssetRef,
 }
 
-/// Computes RGBA per-pixel difference between two visual assets with configurable channel tolerance.
+/// Computes RGBA per-pixel difference between two visual assets with configurable channel tolerance
+/// and writes the diff heatmap PNG to the ephemeral `MediaCache` for zero-Base64 `vexel://` streaming.
 pub fn compute_pixel_diff(
+    cache: &MediaCache,
     path_a: &Path,
     path_b: &Path,
     tolerance: u8,
 ) -> KernelResult<PixelDiffOutput> {
     let ext_a = extension_lower(&path_a.to_string_lossy());
     let ext_b = extension_lower(&path_b.to_string_lossy());
-    compute_pixel_diff_with_ext(path_a, &ext_a, path_b, &ext_b, tolerance)
+    compute_pixel_diff_with_ext(cache, path_a, &ext_a, path_b, &ext_b, tolerance)
 }
 
 /// Extension-aware RGBA pixel diff supporting extensionless CAS snapshot blobs.
 pub fn compute_pixel_diff_with_ext(
+    cache: &MediaCache,
     path_a: &Path,
     ext_a: &str,
     path_b: &Path,
@@ -447,11 +556,7 @@ pub fn compute_pixel_diff_with_ext(
         (changed_pixels as f64 / total_pixels as f64) * 100.0
     };
 
-    let mut png_bytes = Vec::new();
-    DynamicImage::ImageRgba8(out)
-        .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
-        .map_err(|e| KernelError::Internal(format!("encode diff png failed: {e}")))?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+    let diff_asset = cache.store_ephemeral_png("pixel_diff", &DynamicImage::ImageRgba8(out))?;
 
     Ok(PixelDiffOutput {
         width_a: wa,
@@ -463,7 +568,7 @@ pub fn compute_pixel_diff_with_ext(
         changed_pixels,
         changed_pct,
         max_channel_delta: max_delta,
-        diff_data_url: format!("data:image/png;base64,{b64}"),
+        diff_asset,
     })
 }
 
@@ -505,11 +610,21 @@ mod tests {
             Some(tga_thumb)
         );
 
-        let diff = compute_pixel_diff(&p1, &p2, 2).unwrap();
+        let diff = compute_pixel_diff(&cache, &p1, &p2, 2).unwrap();
         assert_eq!(diff.total_pixels, 256);
         assert_eq!(diff.changed_pixels, 2);
         assert!(!diff.dimension_changed);
-        assert!(diff.diff_data_url.starts_with("data:image/png;base64,"));
+        match &diff.diff_asset.locator {
+            AssetLocator::Virtual { plugin_id, uri } => {
+                assert_eq!(plugin_id, "__media");
+                let png_path = cache.resolve_ephemeral_file(uri).unwrap();
+                assert!(png_path.is_file());
+                let decoded = image::open(&png_path).unwrap();
+                assert_eq!(decoded.dimensions(), (16, 16));
+            }
+            other => panic!("expected virtual ephemeral locator, got {other:?}"),
+        }
+        assert!(cache.resolve_ephemeral_file("../escape.png").is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -480,7 +480,9 @@ async fn handle_vexel_protocol_async(
             let ch_fast = channel.clone();
             let fast = tauri::async_runtime::spawn_blocking(move || -> AssetFastResolution {
                 let is_cas = workspace_id == "__cas";
-                let cache_control = if is_cas {
+                let is_ephemeral =
+                    workspace_id == "__ext" && tail.first().map(|s| s.as_str()) == Some("__media");
+                let cache_control = if is_cas || is_ephemeral {
                     "public, max-age=31536000, immutable"
                 } else {
                     "private, max-age=3600"
@@ -513,13 +515,25 @@ async fn handle_vexel_protocol_async(
                     }
                     let ext_plugin_id = &tail[0];
                     let rel_hint = tail[1..].join("/");
-                    let resolved = match registry.resolve_plugin_asset(ext_plugin_id, &rel_hint) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            return AssetFastResolution::Ready(error_response(
-                                StatusCode::FORBIDDEN,
-                                &e.to_string(),
-                            ))
+                    let resolved = if ext_plugin_id == "__media" {
+                        match mc_fast.resolve_ephemeral_file(&rel_hint) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                return AssetFastResolution::Ready(error_response(
+                                    StatusCode::NOT_FOUND,
+                                    &e.to_string(),
+                                ))
+                            }
+                        }
+                    } else {
+                        match registry.resolve_plugin_asset(ext_plugin_id, &rel_hint) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                return AssetFastResolution::Ready(error_response(
+                                    StatusCode::FORBIDDEN,
+                                    &e.to_string(),
+                                ))
+                            }
                         }
                     };
                     let ext = extension_lower(&rel_hint);
@@ -1427,6 +1441,7 @@ async fn plugin_dispatch(
     let gatekeeper = state.gatekeeper.clone();
     let workspaces = state.workspaces.clone();
     let dispatcher = state.dispatcher.clone();
+    let media_cache = state.media_cache.clone();
     let snapshots = state.snapshots.clone();
     let reviews = state.reviews.clone();
     let agents = state.agents.clone();
@@ -1636,9 +1651,15 @@ async fn plugin_dispatch(
                 };
                 let ext_a = extension_lower(&req.rel_path_a);
                 let ext_b = extension_lower(&req.rel_path_b);
-                let diff =
-                    compute_pixel_diff_with_ext(&path_a, &ext_a, &path_b, &ext_b, req.tolerance)
-                        .map_err(|e| e.to_string())?;
+                let diff = compute_pixel_diff_with_ext(
+                    &media_cache,
+                    &path_a,
+                    &ext_a,
+                    &path_b,
+                    &ext_b,
+                    req.tolerance,
+                )
+                .map_err(|e| e.to_string())?;
                 serde_json::to_value(diff).map_err(|e| e.to_string())
             }
             ("asset", "exportFile") => {
@@ -1778,7 +1799,7 @@ async fn plugin_dispatch(
                         .map_err(|e| e.to_string())?,
                 };
                 let max_side = req.max_side.unwrap_or(2048);
-                let result = render_psd_layers(&path, &req.visible_indices, max_side)
+                let result = render_psd_layers(&media_cache, &path, &req.visible_indices, max_side)
                     .map_err(|e| e.to_string())?;
                 serde_json::to_value(result).map_err(|e| e.to_string())
             }
