@@ -208,7 +208,7 @@ export function PluginManagerModal({
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <SegmentedControl
                 value={tab}
                 onChange={setTab}
@@ -382,7 +382,7 @@ export function PluginManagerModal({
           {/* Tab 2: Marketplace static JSON index */}
           {tab === "marketplace" && (
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <Globe className="w-4 h-4 text-vx-studio shrink-0" />
                 <Input
                   value={indexUrl}

@@ -38,7 +38,7 @@ export function Button({
   return (
     <button
       type={rest.type ?? "button"}
-      className={`inline-flex items-center justify-center rounded-[6px] border font-medium leading-none select-none cursor-pointer transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] focus-visible:outline-2 focus-visible:outline-vx-studio focus-visible:outline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+      className={`inline-flex items-center justify-center rounded-[6px] border font-medium leading-none whitespace-nowrap shrink-0 select-none cursor-pointer transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] focus-visible:outline-2 focus-visible:outline-vx-studio focus-visible:outline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
       {...rest}
     >
       {icon && <span className="inline-flex items-center shrink-0">{icon}</span>}

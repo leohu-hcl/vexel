@@ -422,8 +422,9 @@ pub fn try_dispatch_m4(
                 .map_err(|e| e.to_string())?;
 
             let mut initial_snapshot = None;
+            let mut initial_snapshot_error: Option<String> = None;
             if req.create_initial_snapshot && health.online {
-                if let Ok(res) = snapshots.create_snapshot(
+                match snapshots.create_snapshot(
                     &ws.id,
                     &norm,
                     "NAS 初始入库基线",
@@ -431,7 +432,8 @@ pub fn try_dispatch_m4(
                     false,
                     true,
                 ) {
-                    initial_snapshot = Some(res);
+                    Ok(res) => initial_snapshot = Some(res),
+                    Err(e) => initial_snapshot_error = Some(e.to_string()),
                 }
             }
 
@@ -439,6 +441,7 @@ pub fn try_dispatch_m4(
                 "workspace": ws,
                 "health": health,
                 "initialSnapshot": initial_snapshot,
+                "initialSnapshotError": initial_snapshot_error,
             }))
         })()),
 
@@ -527,6 +530,8 @@ pub fn start_nas_background_poller(app: AppHandle) {
         let mut last_poll: HashMap<String, Instant> = HashMap::new();
         let mut last_sig: HashMap<String, String> = HashMap::new();
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
+        // Skip the immediate t=0 tick so launching Vexel never triggers a background SMB scan storm on startup
+        ticker.tick().await;
 
         loop {
             ticker.tick().await;

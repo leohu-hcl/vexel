@@ -127,6 +127,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
       const res = await ctx.host.call<{
         workspace: WorkspaceConfig;
         health: NasHealthResult;
+        initialSnapshotError?: string | null;
       }>("nas", "addWorkspace", {
         name: newName.trim() || undefined,
         rootPath: newPath.trim(),
@@ -143,10 +144,17 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
       setNewName("");
       setProbeResult(null);
       setShowAdd(false);
-      ctx.host.toast(
-        "success",
-        `已绑定 NAS 共享源「${res.workspace.name}」并自动挂载 CAS 快照引擎`,
-      );
+      if (res.initialSnapshotError) {
+        ctx.host.toast(
+          "error",
+          `NAS 工作区已绑定，但初始快照失败：${res.initialSnapshotError}`,
+        );
+      } else {
+        ctx.host.toast(
+          "success",
+          `已绑定 NAS 共享源「${res.workspace.name}」并自动挂载 CAS 快照引擎`,
+        );
+      }
     } catch (err) {
       ctx.host.toast("error", `绑定 NAS 目录失败: ${String(err)}`);
     } finally {

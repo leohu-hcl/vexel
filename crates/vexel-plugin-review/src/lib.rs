@@ -220,6 +220,18 @@ impl ReviewEngine {
         Ok(format!("{data_ver}:{rev_cnt}:{rev_max}:{cfg_cnt}:{cfg_max}"))
     }
 
+    /// Returns SQLite `PRAGMA data_version`, which increments ONLY when another
+    /// connection (e.g. `vexel-cli`) commits a transaction — never on this connection's
+    /// own writes — preventing redundant full-queue reloads after every in-app click.
+    pub fn external_data_version(&self) -> KernelResult<i64> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("reviews db lock poisoned".into()))?;
+        conn.query_row("PRAGMA data_version;", [], |r| r.get(0))
+            .map_err(|e| KernelError::Internal(e.to_string()))
+    }
+
     pub fn get_review_sync(&self, key: &AssetReviewKey) -> KernelResult<Option<ReviewRecordView>> {
         let conn = self
             .conn
@@ -373,19 +385,85 @@ impl ReviewEngine {
         items: &[BatchReviewItemInput],
         actor: &str,
     ) -> KernelResult<Vec<ReviewRecordView>> {
-        let mut results = Vec::with_capacity(items.len());
-        for item in items {
-            let rec = self.set_review_sync(
-                workspace_id,
-                &item.rel_path,
-                &item.content_hash,
-                item.status,
-                item.human_note.clone(),
-                item.consumer_note.clone(),
-                actor,
-            )?;
-            results.push(rec);
+        if items.is_empty() {
+            return Ok(Vec::new());
         }
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("reviews db lock poisoned".into()))?;
+        let now = Utc::now().timestamp_millis();
+        let tx = conn
+            .transaction()
+            .map_err(|e| KernelError::Internal(format!("开启批量审核事务失败: {e}")))?;
+
+        let mut results = Vec::with_capacity(items.len());
+        {
+            let mut select_stmt = tx
+                .prepare_cached(
+                    r#"
+                    SELECT human_note, consumer_note
+                    FROM reviews
+                    WHERE workspace_id = ?1 AND rel_path = ?2 AND content_hash = ?3
+                    "#,
+                )
+                .map_err(|e| KernelError::Internal(e.to_string()))?;
+            let mut upsert_stmt = tx
+                .prepare_cached(
+                    r#"
+                    INSERT INTO reviews (workspace_id, rel_path, content_hash, status, human_note, consumer_note, actor, updated_ms)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    ON CONFLICT(workspace_id, rel_path, content_hash) DO UPDATE SET
+                        status = excluded.status,
+                        human_note = excluded.human_note,
+                        consumer_note = excluded.consumer_note,
+                        actor = excluded.actor,
+                        updated_ms = excluded.updated_ms
+                    "#,
+                )
+                .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+            for item in items {
+                let rel = normalize_rel_path(&item.rel_path);
+                let hash = item.content_hash.trim().to_string();
+                let existing = select_stmt
+                    .query_row(params![workspace_id, rel, hash], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .optional()
+                    .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+                let (prev_human, prev_consumer) = existing.unwrap_or_default();
+                let next_human = item.human_note.clone().unwrap_or(prev_human);
+                let next_consumer = item.consumer_note.clone().unwrap_or(prev_consumer);
+
+                upsert_stmt
+                    .execute(params![
+                        workspace_id,
+                        rel,
+                        hash,
+                        status_to_str(item.status),
+                        next_human,
+                        next_consumer,
+                        actor,
+                        now
+                    ])
+                    .map_err(|e| KernelError::Internal(e.to_string()))?;
+
+                results.push(ReviewRecordView {
+                    workspace_id: workspace_id.to_string(),
+                    rel_path: rel,
+                    content_hash: hash,
+                    status: item.status,
+                    human_note: next_human,
+                    consumer_note: next_consumer,
+                    actor: actor.to_string(),
+                    updated_ms: now,
+                });
+            }
+        }
+        tx.commit()
+            .map_err(|e| KernelError::Internal(format!("提交批量审核事务失败: {e}")))?;
         Ok(results)
     }
 
@@ -892,5 +970,68 @@ mod tests {
 
         let feishu = build_webhook_payload(WebhookKind::Feishu, "审核完成", &md);
         assert_eq!(feishu["msg_type"], "interactive");
+    }
+
+    #[test]
+    fn batch_set_review_is_transactional_and_external_data_version_ignores_self_writes() {
+        let dir = make_temp_dir("batch_ext_ver");
+        let engine = ReviewEngine::open(&dir).unwrap();
+        let v0 = engine.external_data_version().unwrap();
+
+        let batch1 = vec![
+            BatchReviewItemInput {
+                rel_path: "ui/a.png".into(),
+                content_hash: "h_a".into(),
+                status: ReviewStatus::Approved,
+                human_note: Some("note A".into()),
+                consumer_note: None,
+            },
+            BatchReviewItemInput {
+                rel_path: "ui/b.png".into(),
+                content_hash: "h_b".into(),
+                status: ReviewStatus::Rejected,
+                human_note: Some("fix edge".into()),
+                consumer_note: Some("sync_meta".into()),
+            },
+        ];
+        let res1 = engine.batch_set_review("ws1", &batch1, "human").unwrap();
+        assert_eq!(res1.len(), 2);
+        assert_eq!(res1[0].status, ReviewStatus::Approved);
+        assert_eq!(res1[1].human_note, "fix edge");
+
+        // Follow-up batch with None notes must preserve existing human/consumer notes
+        let batch2 = vec![BatchReviewItemInput {
+            rel_path: "ui/b.png".into(),
+            content_hash: "h_b".into(),
+            status: ReviewStatus::Synced,
+            human_note: None,
+            consumer_note: None,
+        }];
+        let res2 = engine.batch_set_review("ws1", &batch2, "sync").unwrap();
+        assert_eq!(res2[0].status, ReviewStatus::Synced);
+        assert_eq!(res2[0].human_note, "fix edge");
+        assert_eq!(res2[0].consumer_note, "sync_meta");
+
+        // Self-writes on the same SQLite connection must NOT bump PRAGMA data_version
+        let v1 = engine.external_data_version().unwrap();
+        assert_eq!(v0, v1);
+
+        // External connection (simulating vexel-cli) MUST bump PRAGMA data_version
+        let cli_engine = ReviewEngine::open(&dir).unwrap();
+        cli_engine
+            .set_review_sync(
+                "ws1",
+                "ui/a.png",
+                "h_a",
+                ReviewStatus::Synced,
+                None,
+                Some("cli".into()),
+                "cli",
+            )
+            .unwrap();
+        let v2 = engine.external_data_version().unwrap();
+        assert_ne!(v1, v2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

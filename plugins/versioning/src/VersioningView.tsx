@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
   ArrowRight,
@@ -254,6 +255,20 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
       return true;
     });
   }, [diffResult, filterKind, query]);
+
+  const diffScrollRef = useRef<HTMLDivElement | null>(null);
+  const diffVirtualizer = useVirtualizer({
+    count: filteredItems.length,
+    getScrollElement: () => diffScrollRef.current,
+    estimateSize: () => 54,
+    overscan: 6,
+  });
+
+  useEffect(() => {
+    if (diffScrollRef.current) {
+      diffScrollRef.current.scrollTop = 0;
+    }
+  }, [activeWs?.id, fromSel, toSel, filterKind, query]);
 
   if (!activeWs) {
     return (
@@ -551,8 +566,8 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
           </div>
         )}
 
-        {/* Diff Entries Table */}
-        <div className="flex-1 overflow-y-auto p-3">
+        {/* Diff Entries Table (virtualized for smooth scrolling on 1000+ file snapshots) */}
+        <div ref={diffScrollRef} className="flex-1 overflow-y-auto p-3">
           {loading ? (
             <div className="h-full flex items-center justify-center gap-2 text-[12px] text-vx-ink-muted">
               <Loader2 className="w-4 h-4 animate-spin text-vx-studio" />
@@ -569,8 +584,16 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                 : "所选版本区间内无符合条件的变更"}
             </div>
           ) : (
-            <div className="flex flex-col gap-1">
-              {filteredItems.map((item) => {
+            <div
+              style={{
+                height: `${diffVirtualizer.getTotalSize()}px`,
+                width: "100%",
+                position: "relative",
+              }}
+            >
+              {diffVirtualizer.getVirtualItems().map((vRow) => {
+                const item = filteredItems[vRow.index];
+                if (!item) return null;
                 const target = item.newAsset ?? item.oldAsset;
                 const dimChanged = isDimensionChanged(item);
                 const isVisual = target?.kind === "image" || target?.kind === "psd";
@@ -578,100 +601,113 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                 return (
                   <div
                     key={`${item.change}:${item.relPath}`}
-                    onClick={() => {
-                      if (target) ctx.host.selection.setAsset(target);
-                      ctx.host.selection.openCompare({
-                        left: item.oldAsset ?? null,
-                        right: item.newAsset ?? null,
-                        leftLabel: `${diffResult?.fromRev?.label ?? "旧版"}`,
-                        rightLabel: `${diffResult?.toRev.label ?? "新版"}`,
-                        title: item.relPath,
-                      });
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      height: `${vRow.size}px`,
+                      transform: `translateY(${vRow.start}px)`,
+                      paddingBottom: "4px",
                     }}
-                    className="h-12 px-3 rounded-[6px] border border-vx-line bg-vx-surface/65 hover:border-vx-studio/50 hover:bg-vx-elevated/55 flex items-center justify-between gap-3 cursor-pointer transition-colors"
                   >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="w-8 h-8 rounded-[4px] vx-checkerboard border border-vx-line flex items-center justify-center overflow-hidden shrink-0">
-                        {target && isVisual && !target.metadataOnly ? (
-                          <img
-                            src={ctx.host.assetUrl("thumb", target.assetRef)}
-                            alt={item.relPath}
-                            loading="lazy"
-                            className="max-w-full max-h-full object-contain"
-                          />
-                        ) : (
-                          <span className="vx-mono text-[9px] text-vx-ink-muted uppercase">
-                            {target?.kind.slice(0, 3) ?? "BIN"}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`vx-mono text-[10px] font-semibold uppercase shrink-0 ${
-                              item.change === "added"
-                                ? "text-[#6ee7b7]"
-                                : item.change === "deleted"
-                                  ? "text-[#fca5a5]"
-                                  : item.change === "renamed"
-                                    ? "text-[#8fd3ff]"
-                                    : "text-[#fcd34d]"
-                            }`}
-                          >
-                            {item.change === "renamed"
-                              ? "⇄ REN"
-                              : item.change === "added"
-                                ? "+ ADD"
-                                : item.change === "deleted"
-                                  ? "- DEL"
-                                  : "~ MOD"}
-                          </span>
-                          <span className="text-[12px] text-vx-ink truncate">{item.relPath}</span>
-                          {dimChanged && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] bg-vx-danger/18 text-[#fca5a5] vx-mono text-[9.5px] shrink-0">
-                              <AlertTriangle className="w-2.5 h-2.5" />
-                              {item.oldAsset?.width}×{item.oldAsset?.height} → {item.newAsset?.width}×
-                              {item.newAsset?.height}
+                    <div
+                      onClick={() => {
+                        if (target) ctx.host.selection.setAsset(target);
+                        ctx.host.selection.openCompare({
+                          left: item.oldAsset ?? null,
+                          right: item.newAsset ?? null,
+                          leftLabel: `${diffResult?.fromRev?.label ?? "旧版"}`,
+                          rightLabel: `${diffResult?.toRev.label ?? "新版"}`,
+                          title: item.relPath,
+                        });
+                      }}
+                      className="h-12 px-3 rounded-[6px] border border-vx-line bg-vx-surface/65 hover:border-vx-studio/50 hover:bg-vx-elevated/55 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="w-8 h-8 rounded-[4px] vx-checkerboard border border-vx-line flex items-center justify-center overflow-hidden shrink-0">
+                          {target && isVisual && !target.metadataOnly ? (
+                            <img
+                              src={ctx.host.assetUrl("thumb", target.assetRef)}
+                              alt={item.relPath}
+                              loading="lazy"
+                              decoding="async"
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          ) : (
+                            <span className="vx-mono text-[9px] text-vx-ink-muted uppercase">
+                              {target?.kind.slice(0, 3) ?? "BIN"}
                             </span>
                           )}
                         </div>
-                        {item.prevRelPath && (
-                          <div className="vx-mono text-[10px] text-vx-ink-muted truncate">
-                            原路径: {item.prevRelPath}
-                          </div>
-                        )}
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      {isMetaOnly && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={hydratingPath === item.relPath}
-                          icon={
-                            hydratingPath === item.relPath ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Download className="w-3 h-3 text-vx-studio" />
-                            )
-                          }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleHydrate(item);
-                          }}
-                        >
-                          补拉实体
-                        </Button>
-                      )}
-                      <span className="vx-mono text-[10.5px] text-vx-ink-muted w-24 text-right">
-                        {target?.width && target?.height ? `${target.width}×${target.height}` : "—"}
-                      </span>
-                      <span className="vx-mono text-[10.5px] text-vx-ink-soft w-16 text-right">
-                        {target ? formatBytes(target.sizeBytes) : "—"}
-                      </span>
-                      <GitCompareArrows className="w-3.5 h-3.5 text-vx-ink-muted" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`vx-mono text-[10px] font-semibold uppercase shrink-0 ${
+                                item.change === "added"
+                                  ? "text-[#6ee7b7]"
+                                  : item.change === "deleted"
+                                    ? "text-[#fca5a5]"
+                                    : item.change === "renamed"
+                                      ? "text-[#8fd3ff]"
+                                      : "text-[#fcd34d]"
+                              }`}
+                            >
+                              {item.change === "renamed"
+                                ? "⇄ REN"
+                                : item.change === "added"
+                                  ? "+ ADD"
+                                  : item.change === "deleted"
+                                    ? "- DEL"
+                                    : "~ MOD"}
+                            </span>
+                            <span className="text-[12px] text-vx-ink truncate">{item.relPath}</span>
+                            {dimChanged && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] bg-vx-danger/18 text-[#fca5a5] vx-mono text-[9.5px] shrink-0">
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                                {item.oldAsset?.width}×{item.oldAsset?.height} →{" "}
+                                {item.newAsset?.width}×{item.newAsset?.height}
+                              </span>
+                            )}
+                          </div>
+                          {item.prevRelPath && (
+                            <div className="vx-mono text-[10px] text-vx-ink-muted truncate">
+                              原路径: {item.prevRelPath}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        {isMetaOnly && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={hydratingPath === item.relPath}
+                            icon={
+                              hydratingPath === item.relPath ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Download className="w-3 h-3 text-vx-studio" />
+                              )
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleHydrate(item);
+                            }}
+                          >
+                            补拉实体
+                          </Button>
+                        )}
+                        <span className="vx-mono text-[10.5px] text-vx-ink-muted w-24 text-right">
+                          {target?.width && target?.height ? `${target.width}×${target.height}` : "—"}
+                        </span>
+                        <span className="vx-mono text-[10.5px] text-vx-ink-soft w-16 text-right">
+                          {target ? formatBytes(target.sizeBytes) : "—"}
+                        </span>
+                        <GitCompareArrows className="w-3.5 h-3.5 text-vx-ink-muted" />
+                      </div>
                     </div>
                   </div>
                 );

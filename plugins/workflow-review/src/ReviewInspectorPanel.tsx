@@ -6,6 +6,7 @@ import type {
   PluginContext,
   ReviewStatus,
 } from "@vexel/sdk";
+import { emitReviewLocalUpdates, onReviewLocalUpdates } from "./reviewEvents";
 
 interface ReviewRecordView {
   workspaceId: string;
@@ -83,6 +84,30 @@ export function makeReviewInspectorPanel(ctx: PluginContext) {
       return () => sub.dispose();
     }, [fetchSingle]);
 
+    useEffect(() => {
+      return onReviewLocalUpdates(({ workspaceId: wsId, records }) => {
+        if (!workspaceId || !relPath || wsId !== workspaceId) return;
+        const normalizedRel = relPath.replace(/\\/g, "/");
+        const hit =
+          records.find(
+            (r) => r.relPath === normalizedRel && (r.contentHash === contentHash || !r.contentHash),
+          ) ?? records.find((r) => r.relPath === normalizedRel);
+        if (hit) {
+          setRecord({
+            workspaceId: hit.workspaceId,
+            relPath: hit.relPath,
+            contentHash: hit.contentHash,
+            status: hit.status,
+            humanNote: hit.humanNote,
+            consumerNote: hit.consumerNote ?? "",
+            actor: hit.actor,
+            updatedMs: hit.updatedMs,
+          });
+          setNote(hit.humanNote);
+        }
+      });
+    }, [workspaceId, relPath, contentHash]);
+
     if (!workspace || !asset) return null;
 
     const status: ReviewStatus = record?.status ?? "pending";
@@ -101,6 +126,7 @@ export function makeReviewInspectorPanel(ctx: PluginContext) {
         });
         setRecord(saved);
         setNote(saved.humanNote ?? note);
+        emitReviewLocalUpdates(workspace.id, [saved]);
         ctx.host.toast("success", `${relPath} → ${STATUS_META[next].label}`);
       } catch (err) {
         ctx.host.toast("error", `审核状态保存失败: ${String(err)}`);

@@ -23,7 +23,7 @@ export function StatusPill({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 h-[22px] px-2 rounded-[4px] border border-vx-line bg-vx-surface text-[11px] font-medium text-vx-ink ${className}`}
+      className={`inline-flex items-center gap-1.5 h-[22px] px-2 rounded-[4px] border border-vx-line bg-vx-surface text-[11px] font-medium text-vx-ink whitespace-nowrap shrink-0 ${className}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${DOT_COLORS[tone]}`} />
       <span>{children}</span>

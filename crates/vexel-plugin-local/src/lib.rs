@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 use std::time::UNIX_EPOCH;
 
 use rayon::prelude::*;
@@ -8,9 +9,16 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use vexel_kernel::{
-    AssetEntry, AssetLocator, AssetRef, ChangeKind, DiffEntry, KernelError, KernelResult,
+    AssetEntry, AssetKind, AssetLocator, AssetRef, ChangeKind, DiffEntry, KernelError, KernelResult,
 };
 use vexel_plugin_media::{classify_asset, extension_lower, probe_dimensions_fast};
+
+type DimCacheKey = (String, u64, i64);
+
+fn global_dim_cache() -> &'static RwLock<HashMap<DimCacheKey, Option<(u32, u32)>>> {
+    static CACHE: OnceLock<RwLock<HashMap<DimCacheKey, Option<(u32, u32)>>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,20 +62,41 @@ fn normalize_rel(root: &Path, full: &Path) -> Option<String> {
     }
 }
 
-fn inspect_single_file(workspace_id: &str, rel_path: String, abs_path: &Path) -> Option<AssetEntry> {
-    let meta = fs::metadata(abs_path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
+fn inspect_single_file(
+    workspace_id: &str,
+    rel_path: String,
+    abs_path: &Path,
+    size_bytes: u64,
+    modified_ms: i64,
+    dim_hints: Option<&HashMap<(String, u64, i64), (u32, u32)>>,
+) -> Option<AssetEntry> {
     let (kind, mime) = classify_asset(&rel_path);
-    let ext = extension_lower(&rel_path);
-    let dims = probe_dimensions_fast(abs_path, &ext);
-    let modified_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let dims = if matches!(kind, AssetKind::Image | AssetKind::Psd) {
+        if let Some(hit) = dim_hints.and_then(|m| m.get(&(rel_path.clone(), size_bytes, modified_ms))) {
+            Some(*hit)
+        } else {
+            let abs_key = (abs_path.to_string_lossy().to_string(), size_bytes, modified_ms);
+            let cached = global_dim_cache()
+                .read()
+                .ok()
+                .and_then(|m| m.get(&abs_key).copied());
+            if let Some(d) = cached {
+                d
+            } else {
+                let ext = extension_lower(&rel_path);
+                let probed = probe_dimensions_fast(abs_path, &ext);
+                if let Ok(mut w) = global_dim_cache().write() {
+                    if w.len() > 50_000 {
+                        w.clear();
+                    }
+                    w.insert(abs_key, probed);
+                }
+                probed
+            }
+        }
+    } else {
+        None
+    };
 
     Some(AssetEntry {
         asset_ref: AssetRef {
@@ -81,7 +110,7 @@ fn inspect_single_file(workspace_id: &str, rel_path: String, abs_path: &Path) ->
         },
         kind,
         mime_type: mime.to_string(),
-        size_bytes: meta.len(),
+        size_bytes,
         modified_ms,
         width: dims.map(|d| d.0),
         height: dims.map(|d| d.1),
@@ -90,10 +119,37 @@ fn inspect_single_file(workspace_id: &str, rel_path: String, abs_path: &Path) ->
     })
 }
 
-/// High-speed zero-copy local directory scan powered by walkdir + rayon header-only probing.
+fn inspect_single_file_from_disk(
+    workspace_id: &str,
+    rel_path: String,
+    abs_path: &Path,
+) -> Option<AssetEntry> {
+    let meta = fs::metadata(abs_path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    inspect_single_file(workspace_id, rel_path, abs_path, meta.len(), modified_ms, None)
+}
+
+/// High-speed zero-copy local directory scan powered by walkdir + cached header-only probing.
 pub fn scan_local_folder(
     workspace_id: &str,
     root_path: impl AsRef<Path>,
+) -> KernelResult<LocalScanResult> {
+    scan_local_folder_with_hints(workspace_id, root_path, None)
+}
+
+/// Local/NAS directory scan that reuses snapshot/in-memory dimension caches to avoid opening unchanged files over SMB.
+pub fn scan_local_folder_with_hints(
+    workspace_id: &str,
+    root_path: impl AsRef<Path>,
+    dim_hints: Option<&HashMap<(String, u64, i64), (u32, u32)>>,
 ) -> KernelResult<LocalScanResult> {
     let root = fs::canonicalize(root_path.as_ref()).map_err(|e| {
         KernelError::InvalidArgument(format!(
@@ -107,7 +163,7 @@ pub fn scan_local_folder(
         ));
     }
 
-    let mut raw_files: Vec<(String, PathBuf)> = Vec::new();
+    let mut raw_files: Vec<(String, PathBuf, u64, i64)> = Vec::new();
     let mut dirs_set: BTreeSet<String> = BTreeSet::new();
 
     for entry in WalkDir::new(&root)
@@ -135,15 +191,32 @@ pub fn scan_local_folder(
             }
         } else if entry.file_type().is_file() {
             if let Some(rel) = normalize_rel(&root, path) {
-                raw_files.push((rel, path.to_path_buf()));
+                let Ok(meta) = entry.metadata() else { continue };
+                let modified_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                raw_files.push((rel, path.to_path_buf(), meta.len(), modified_ms));
             }
         }
     }
 
-    let mut entries: Vec<AssetEntry> = raw_files
-        .into_par_iter()
-        .filter_map(|(rel, abs)| inspect_single_file(workspace_id, rel, &abs))
-        .collect();
+    // Bound probing pool to 6 threads so network SMB shares never saturate or throttle
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(6)
+        .build()
+        .map_err(|e| KernelError::Internal(format!("scan thread pool error: {e}")))?;
+
+    let mut entries: Vec<AssetEntry> = pool.install(|| {
+        raw_files
+            .into_par_iter()
+            .filter_map(|(rel, abs, size, mtime)| {
+                inspect_single_file(workspace_id, rel, &abs, size, mtime, dim_hints)
+            })
+            .collect()
+    });
     entries.sort_by(|a, b| a.asset_ref.rel_path.cmp(&b.asset_ref.rel_path));
 
     let total_bytes: u64 = entries.iter().map(|e| e.size_bytes).sum();
@@ -176,8 +249,8 @@ pub fn build_adhoc_diff(
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "right".into());
 
-        let old_e = inspect_single_file(workspace_id, format!("__left/{left_name}"), &left);
-        let new_e = inspect_single_file(workspace_id, format!("__right/{right_name}"), &right);
+        let old_e = inspect_single_file_from_disk(workspace_id, format!("__left/{left_name}"), &left);
+        let new_e = inspect_single_file_from_disk(workspace_id, format!("__right/{right_name}"), &right);
 
         return Ok(AdhocDiffSummary {
             workspace_id: workspace_id.to_string(),

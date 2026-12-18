@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, Read};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -198,7 +199,7 @@ impl SnapshotEngine {
              );
 
              CREATE TABLE IF NOT EXISTS revisions (
-                 id TEXT PRIMARY KEY,
+                 id TEXT NOT NULL,
                  workspace_id TEXT NOT NULL,
                  seq_no INTEGER NOT NULL,
                  label TEXT NOT NULL,
@@ -211,6 +212,7 @@ impl SnapshotEngine {
                  modified_count INTEGER NOT NULL DEFAULT 0,
                  deleted_count INTEGER NOT NULL DEFAULT 0,
                  renamed_count INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY(workspace_id, id),
                  UNIQUE(workspace_id, seq_no)
              );
 
@@ -226,7 +228,7 @@ impl SnapshotEngine {
                  width INTEGER,
                  height INTEGER,
                  metadata_only INTEGER NOT NULL DEFAULT 0,
-                 PRIMARY KEY(revision_id, rel_path)
+                 PRIMARY KEY(workspace_id, revision_id, rel_path)
              );
 
              CREATE INDEX IF NOT EXISTS idx_rev_entries_ws_path
@@ -238,11 +240,43 @@ impl SnapshotEngine {
         )
         .map_err(|e| KernelError::Internal(format!("init snapshots schema failed: {e}")))?;
 
+        migrate_legacy_composite_pks(&conn)?;
+
         Ok(Self {
             root_dir,
             objects_dir,
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Removes all snapshot metadata rows belonging to a deleted workspace.
+    /// Shared CAS blobs in `objects/` are left intact to preserve cross-workspace deduplication.
+    pub fn delete_workspace_data(&self, workspace_id: &str) -> KernelResult<()> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| KernelError::Internal(format!("begin cleanup tx failed: {e}")))?;
+        tx.execute(
+            "DELETE FROM revision_entries WHERE workspace_id = ?1",
+            params![workspace_id],
+        )
+        .map_err(|e| KernelError::Internal(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM revisions WHERE workspace_id = ?1",
+            params![workspace_id],
+        )
+        .map_err(|e| KernelError::Internal(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM snapshot_workspaces WHERE workspace_id = ?1",
+            params![workspace_id],
+        )
+        .map_err(|e| KernelError::Internal(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| KernelError::Internal(format!("commit cleanup tx failed: {e}")))?;
+        Ok(())
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -593,7 +627,7 @@ impl SnapshotEngine {
                 "SELECT r.id, r.seq_no, r.label, r.note, r.created_ms,
                         e.sha256, e.kind, e.mime_type, e.size_bytes, e.modified_ms, e.width, e.height, e.metadata_only
                  FROM revision_entries e
-                 JOIN revisions r ON r.id = e.revision_id
+                 JOIN revisions r ON r.workspace_id = e.workspace_id AND r.id = e.revision_id
                  WHERE e.workspace_id = ?1 AND e.rel_path = ?2
                  ORDER BY r.seq_no ASC",
             )
@@ -698,7 +732,15 @@ impl SnapshotEngine {
             None => Vec::new(),
         };
 
-        let scanned = scan_directory_for_snapshot(workspace_id, source_root, &prev_entries, &cfg, force_strict)?;
+        let scanned = scan_directory_for_snapshot(
+            workspace_id,
+            source_root,
+            &prev_entries,
+            &cfg,
+            force_strict,
+            None,
+            false,
+        )?;
         let candidate_entries: Vec<AssetEntry> = scanned.files.iter().map(|f| f.to_asset_entry(workspace_id, None)).collect();
         let items = compute_revision_diff(&prev_entries, &candidate_entries);
         let counts = count_diff_stats(&items);
@@ -748,8 +790,15 @@ impl SnapshotEngine {
             None => Vec::new(),
         };
 
-        let scanned =
-            scan_directory_for_snapshot(workspace_id, source_root, &prev_entries, &cfg, force_strict)?;
+        let scanned = scan_directory_for_snapshot(
+            workspace_id,
+            source_root,
+            &prev_entries,
+            &cfg,
+            force_strict,
+            Some(&self.objects_dir),
+            true,
+        )?;
         let rev_id = format!("r{next_seq:03}");
         let next_entries: Vec<AssetEntry> = scanned
             .files
@@ -770,19 +819,48 @@ impl SnapshotEngine {
             });
         }
 
-        // Write non-metadata-only files into CAS atomically
-        let mut new_blobs = 0usize;
-        let mut dedup_blobs = 0usize;
-        for f in &scanned.files {
-            if f.metadata_only {
-                continue;
+        // Single-pass ingest in `scan_directory_for_snapshot` already streamed new blobs to CAS in parallel;
+        // verify any cached-hash files whose CAS blob may have been deleted externally, in parallel.
+        let new_blobs_cnt = AtomicUsize::new(scanned.newly_stored_blobs);
+        let dedup_blobs_cnt = AtomicUsize::new(scanned.dedup_stored_blobs);
+        let missing_cached: Vec<&ScannedSnapFile> = scanned
+            .files
+            .iter()
+            .filter(|f| !f.metadata_only && !f.ingested_this_pass)
+            .collect();
+        if !missing_cached.is_empty() {
+            let mut need_copy: Vec<&ScannedSnapFile> = Vec::new();
+            for f in missing_cached {
+                if let Ok(dest) = self.blob_path(&f.sha256) {
+                    if dest.is_file() {
+                        dedup_blobs_cnt.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        need_copy.push(f);
+                    }
+                }
             }
-            if self.store_blob_if_missing(&f.abs_path, &f.sha256)? {
-                new_blobs += 1;
-            } else {
-                dedup_blobs += 1;
+            if !need_copy.is_empty() {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(6)
+                    .build()
+                    .map_err(|e| KernelError::Internal(format!("thread pool error: {e}")))?;
+                let copy_results: Vec<KernelResult<bool>> = pool.install(|| {
+                    need_copy
+                        .into_par_iter()
+                        .map(|f| self.store_blob_if_missing(&f.abs_path, &f.sha256))
+                        .collect()
+                });
+                for r in copy_results {
+                    if r? {
+                        new_blobs_cnt.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        dedup_blobs_cnt.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
             }
         }
+        let new_blobs = new_blobs_cnt.load(Ordering::Relaxed);
+        let dedup_blobs = dedup_blobs_cnt.load(Ordering::Relaxed);
 
         let counts = count_diff_stats(&diff_items);
         let total_files = scanned.files.len();
@@ -961,24 +1039,28 @@ impl SnapshotEngine {
     pub fn storage_stats(&self, workspace_id: &str) -> KernelResult<SnapshotStats> {
         let revs = self.list_revisions_sync(workspace_id)?;
         let baseline_rev_id = self.get_baseline_sync(workspace_id)?;
-        let mut cas_blob_count = 0usize;
-        let mut cas_total_bytes = 0u64;
-        if self.objects_dir.exists() {
-            for e in WalkDir::new(&self.objects_dir).into_iter().filter_map(|e| e.ok()) {
-                if e.file_type().is_file() {
-                    if let Ok(m) = e.metadata() {
-                        cas_blob_count += 1;
-                        cas_total_bytes = cas_total_bytes.saturating_add(m.len());
-                    }
-                }
-            }
-        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let (cas_blob_count, cas_total_bytes): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0)
+                 FROM (
+                     SELECT DISTINCT sha256, size_bytes
+                     FROM revision_entries
+                     WHERE workspace_id = ?1 AND metadata_only = 0
+                 )",
+                params![workspace_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0));
         Ok(SnapshotStats {
             workspace_id: workspace_id.to_string(),
             revision_count: revs.len(),
             baseline_rev_id,
-            cas_blob_count,
-            cas_total_bytes,
+            cas_blob_count: cas_blob_count.max(0) as usize,
+            cas_total_bytes: cas_total_bytes.max(0) as u64,
         })
     }
 }
@@ -1043,6 +1125,7 @@ struct ScannedSnapFile {
     width: Option<u32>,
     height: Option<u32>,
     metadata_only: bool,
+    ingested_this_pass: bool,
 }
 
 impl ScannedSnapFile {
@@ -1081,6 +1164,171 @@ struct ScanBatch {
     files: Vec<ScannedSnapFile>,
     skipped_unstable: usize,
     skipped_ignored: usize,
+    newly_stored_blobs: usize,
+    dedup_stored_blobs: usize,
+}
+
+/// Automatically upgrades legacy `snapshots.db` tables that had single-column `PRIMARY KEY(id)`
+/// on `revisions` or `(revision_id, rel_path)` on `revision_entries` to workspace-scoped composite PKs.
+fn migrate_legacy_composite_pks(conn: &Connection) -> KernelResult<()> {
+    let mut rev_pk_cols = 0usize;
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(revisions)")
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, i64>(5))
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        for pk in rows.flatten() {
+            if pk > 0 {
+                rev_pk_cols += 1;
+            }
+        }
+    }
+
+    let mut entry_pk_cols = 0usize;
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(revision_entries)")
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, i64>(5))
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        for pk in rows.flatten() {
+            if pk > 0 {
+                entry_pk_cols += 1;
+            }
+        }
+    }
+
+    if rev_pk_cols >= 2 && entry_pk_cols >= 3 {
+        return Ok(());
+    }
+
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         CREATE TABLE revisions_v2 (
+             id TEXT NOT NULL,
+             workspace_id TEXT NOT NULL,
+             seq_no INTEGER NOT NULL,
+             label TEXT NOT NULL,
+             note TEXT NOT NULL DEFAULT '',
+             trigger_kind TEXT NOT NULL DEFAULT 'manual',
+             created_ms INTEGER NOT NULL,
+             total_files INTEGER NOT NULL DEFAULT 0,
+             total_bytes INTEGER NOT NULL DEFAULT 0,
+             added_count INTEGER NOT NULL DEFAULT 0,
+             modified_count INTEGER NOT NULL DEFAULT 0,
+             deleted_count INTEGER NOT NULL DEFAULT 0,
+             renamed_count INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY(workspace_id, id),
+             UNIQUE(workspace_id, seq_no)
+         );
+         INSERT OR IGNORE INTO revisions_v2 (
+             id, workspace_id, seq_no, label, note, trigger_kind, created_ms,
+             total_files, total_bytes, added_count, modified_count, deleted_count, renamed_count
+         )
+         SELECT
+             id, workspace_id, seq_no, label, note, trigger_kind, created_ms,
+             total_files, total_bytes, added_count, modified_count, deleted_count, renamed_count
+         FROM revisions;
+         DROP TABLE revisions;
+         ALTER TABLE revisions_v2 RENAME TO revisions;
+
+         CREATE TABLE revision_entries_v2 (
+             revision_id TEXT NOT NULL,
+             workspace_id TEXT NOT NULL,
+             rel_path TEXT NOT NULL,
+             sha256 TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             mime_type TEXT NOT NULL,
+             size_bytes INTEGER NOT NULL,
+             modified_ms INTEGER NOT NULL,
+             width INTEGER,
+             height INTEGER,
+             metadata_only INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY(workspace_id, revision_id, rel_path)
+         );
+         INSERT OR IGNORE INTO revision_entries_v2 (
+             revision_id, workspace_id, rel_path, sha256, kind, mime_type,
+             size_bytes, modified_ms, width, height, metadata_only
+         )
+         SELECT
+             revision_id, workspace_id, rel_path, sha256, kind, mime_type,
+             size_bytes, modified_ms, width, height, metadata_only
+         FROM revision_entries;
+         DROP TABLE revision_entries;
+         ALTER TABLE revision_entries_v2 RENAME TO revision_entries;
+
+         CREATE INDEX IF NOT EXISTS idx_rev_entries_ws_path
+             ON revision_entries(workspace_id, rel_path);
+         CREATE INDEX IF NOT EXISTS idx_rev_entries_sha
+             ON revision_entries(sha256);
+         CREATE INDEX IF NOT EXISTS idx_revisions_ws_seq
+             ON revisions(workspace_id, seq_no DESC);
+         COMMIT;",
+    )
+    .map_err(|e| KernelError::Internal(format!("migrate snapshots schema failed: {e}")))?;
+    Ok(())
+}
+
+/// Streams a source file ONCE: computes SHA-256 while writing a temp file into `objects_dir`,
+/// then atomically commits it to `objects/{sha[0..2]}/{sha}` (or removes temp on dedup hit).
+/// Returns `(sha256, local_cas_path, newly_stored)`.
+fn hash_and_store_blob_single_pass(
+    src: &Path,
+    objects_dir: &Path,
+) -> KernelResult<(String, PathBuf, bool)> {
+    let staging_dir = objects_dir.join(".staging");
+    fs::create_dir_all(&staging_dir)?;
+    let tmp_path = staging_dir.join(format!("{}.tmp", Uuid::new_v4().simple()));
+
+    let src_file = File::open(src)?;
+    let mut reader = BufReader::with_capacity(128 * 1024, src_file);
+    let tmp_file = File::create(&tmp_path)?;
+    let mut writer = BufWriter::with_capacity(128 * 1024, tmp_file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 128 * 1024];
+
+    let read_res: std::io::Result<()> = (|| {
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            writer.write_all(&buf[..n])?;
+        }
+        writer.flush()?;
+        Ok(())
+    })();
+
+    drop(writer);
+    if let Err(e) = read_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
+
+    let sha256 = hex::encode(hasher.finalize());
+    let dest = objects_dir.join(&sha256[0..2]).join(&sha256);
+    if dest.is_file() {
+        let _ = fs::remove_file(&tmp_path);
+        return Ok((sha256, dest, false));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::rename(&tmp_path, &dest) {
+        Ok(()) => Ok((sha256, dest, true)),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            if dest.is_file() {
+                Ok((sha256, dest, false))
+            } else {
+                Err(e.into())
+            }
+        }
+    }
 }
 
 fn compile_ignore_globs(globs: &[String]) -> GlobSet {
@@ -1131,6 +1379,8 @@ fn scan_directory_for_snapshot(
     prev_entries: &[AssetEntry],
     cfg: &SnapshotConfig,
     force_strict: bool,
+    ingest_objects_dir: Option<&Path>,
+    probe_dims: bool,
 ) -> KernelResult<ScanBatch> {
     if !source_root.is_dir() {
         return Err(KernelError::AssetNotFound(format!(
@@ -1281,40 +1531,86 @@ fn scan_directory_for_snapshot(
         candidates = stable;
     }
 
-    // Parallel SHA-256 hashing bounded to 6 threads to keep SMB/NAS responsive
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(6)
-        .build()
-        .map_err(|e| KernelError::Internal(format!("thread pool error: {e}")))?;
+    let newly_stored_blobs = AtomicUsize::new(0);
+    let dedup_stored_blobs = AtomicUsize::new(0);
 
-    let results: Vec<Option<ScannedSnapFile>> = pool.install(|| {
-        candidates
-            .into_par_iter()
-            .map(|c| {
-                let sha256 = match c.cached_sha {
-                    Some(s) => s,
-                    None => hash_file_sha256(&c.abs_path).ok()?,
-                };
-                let ext = extension_lower(&c.rel_path);
-                let dims = c
-                    .cached_dims
-                    .or_else(|| probe_dimensions_fast(&c.abs_path, &ext));
-                let (kind, mime_type) = classify_asset(&c.rel_path);
-                Some(ScannedSnapFile {
-                    rel_path: c.rel_path,
-                    abs_path: c.abs_path,
-                    sha256,
-                    kind,
-                    mime_type: mime_type.to_string(),
-                    size_bytes: c.size_bytes,
-                    modified_ms: c.modified_ms,
-                    width: dims.map(|d| d.0),
-                    height: dims.map(|d| d.1),
-                    metadata_only: c.metadata_only,
-                })
-            })
-            .collect()
+    // Fast path: when every candidate already has a cached hash and no IO probing is needed
+    // (typical incremental NAS poll with zero changed files), skip spawning any thread pool!
+    let needs_io_work = candidates.iter().any(|c| {
+        c.cached_sha.is_none() || (probe_dims && c.cached_dims.is_none())
     });
+
+    let process_candidate = |c: Candidate| -> Option<ScannedSnapFile> {
+        let ext = extension_lower(&c.rel_path);
+        let (kind, mime_type) = classify_asset(&c.rel_path);
+        let (sha256, local_probe_path, ingested_this_pass) = match c.cached_sha {
+            Some(s) => {
+                let local_cas = if !c.metadata_only {
+                    ingest_objects_dir.and_then(|dir| {
+                        if s.len() == 64 {
+                            let p = dir.join(&s[0..2]).join(&s);
+                            if p.is_file() {
+                                return Some(p);
+                            }
+                        }
+                        None
+                    })
+                } else {
+                    None
+                };
+                (s, local_cas, false)
+            }
+            None => {
+                if let Some(obj_dir) = ingest_objects_dir.filter(|_| !c.metadata_only) {
+                    let (sha, cas_path, newly_stored) =
+                        hash_and_store_blob_single_pass(&c.abs_path, obj_dir).ok()?;
+                    if newly_stored {
+                        newly_stored_blobs.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        dedup_stored_blobs.fetch_add(1, Ordering::Relaxed);
+                    }
+                    (sha, Some(cas_path), true)
+                } else {
+                    let sha = hash_file_sha256(&c.abs_path).ok()?;
+                    (sha, None, false)
+                }
+            }
+        };
+
+        let dims = if let Some(d) = c.cached_dims {
+            Some(d)
+        } else if probe_dims && matches!(kind, AssetKind::Image | AssetKind::Psd) {
+            let probe_target = local_probe_path.as_deref().unwrap_or(&c.abs_path);
+            probe_dimensions_fast(probe_target, &ext)
+        } else {
+            None
+        };
+
+        Some(ScannedSnapFile {
+            rel_path: c.rel_path,
+            abs_path: c.abs_path,
+            sha256,
+            kind,
+            mime_type: mime_type.to_string(),
+            size_bytes: c.size_bytes,
+            modified_ms: c.modified_ms,
+            width: dims.map(|d| d.0),
+            height: dims.map(|d| d.1),
+            metadata_only: c.metadata_only,
+            ingested_this_pass,
+        })
+    };
+
+    let results: Vec<Option<ScannedSnapFile>> = if !needs_io_work {
+        candidates.into_iter().map(process_candidate).collect()
+    } else {
+        // Parallel SHA-256 hashing + single-pass CAS staging bounded to 6 threads so SMB/NAS stays responsive
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(6)
+            .build()
+            .map_err(|e| KernelError::Internal(format!("thread pool error: {e}")))?;
+        pool.install(|| candidates.into_par_iter().map(process_candidate).collect())
+    };
 
     let mut files = Vec::with_capacity(results.len());
     for item in results {
@@ -1329,6 +1625,8 @@ fn scan_directory_for_snapshot(
         files,
         skipped_unstable,
         skipped_ignored,
+        newly_stored_blobs: newly_stored_blobs.load(Ordering::Relaxed),
+        dedup_stored_blobs: dedup_stored_blobs.load(Ordering::Relaxed),
     })
 }
 
@@ -1481,6 +1779,107 @@ mod tests {
         if let AssetLocator::Cas { sha256, .. } = hydrated.asset_ref.locator {
             assert!(engine.resolve_cas_blob(&sha256).unwrap().is_file());
         }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn multi_workspace_r001_isolation_and_legacy_db_migration() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexel_snapshot_mig_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let src_a = tmp.join("ws_a");
+        let src_b = tmp.join("ws_b");
+        let snap_root = tmp.join("snapshots");
+        fs::create_dir_all(&src_a).unwrap();
+        fs::create_dir_all(&src_b).unwrap();
+        fs::create_dir_all(&snap_root).unwrap();
+        fs::write(src_a.join("a.txt"), b"hello_a").unwrap();
+        fs::write(src_b.join("b.txt"), b"hello_b").unwrap();
+
+        // Simulate legacy snapshots.db with global `id TEXT PRIMARY KEY` containing ws_old/r001
+        let db_path = snap_root.join("snapshots.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE snapshot_workspaces (
+                     workspace_id TEXT PRIMARY KEY,
+                     baseline_rev_id TEXT,
+                     large_file_threshold_mb INTEGER NOT NULL DEFAULT 50,
+                     stability_window_secs INTEGER NOT NULL DEFAULT 3,
+                     ignore_globs_json TEXT NOT NULL DEFAULT '[]',
+                     created_ms INTEGER NOT NULL,
+                     updated_ms INTEGER NOT NULL
+                 );
+                 CREATE TABLE revisions (
+                     id TEXT PRIMARY KEY,
+                     workspace_id TEXT NOT NULL,
+                     seq_no INTEGER NOT NULL,
+                     label TEXT NOT NULL,
+                     note TEXT NOT NULL DEFAULT '',
+                     trigger_kind TEXT NOT NULL DEFAULT 'manual',
+                     created_ms INTEGER NOT NULL,
+                     total_files INTEGER NOT NULL DEFAULT 0,
+                     total_bytes INTEGER NOT NULL DEFAULT 0,
+                     added_count INTEGER NOT NULL DEFAULT 0,
+                     modified_count INTEGER NOT NULL DEFAULT 0,
+                     deleted_count INTEGER NOT NULL DEFAULT 0,
+                     renamed_count INTEGER NOT NULL DEFAULT 0,
+                     UNIQUE(workspace_id, seq_no)
+                 );
+                 CREATE TABLE revision_entries (
+                     revision_id TEXT NOT NULL,
+                     workspace_id TEXT NOT NULL,
+                     rel_path TEXT NOT NULL,
+                     sha256 TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     mime_type TEXT NOT NULL,
+                     size_bytes INTEGER NOT NULL,
+                     modified_ms INTEGER NOT NULL,
+                     width INTEGER,
+                     height INTEGER,
+                     metadata_only INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY(revision_id, rel_path)
+                 );
+                 INSERT INTO revisions (id, workspace_id, seq_no, label, created_ms, total_files)
+                 VALUES ('r001', 'ws_legacy', 1, 'r001', 1000, 1);
+                 INSERT INTO revision_entries (revision_id, workspace_id, rel_path, sha256, kind, mime_type, size_bytes, modified_ms)
+                 VALUES ('r001', 'ws_legacy', 'a.txt', 'deadbeef', 'text', 'text/plain', 7, 1000);",
+            )
+            .unwrap();
+        }
+
+        // Opening engine should auto-migrate without losing ws_legacy and allow ws_a & ws_b to create r001
+        let engine = SnapshotEngine::open(&snap_root).unwrap();
+        assert_eq!(engine.list_revisions_sync("ws_legacy").unwrap().len(), 1);
+
+        let mut cfg_a = SnapshotConfig::default_for("ws_a");
+        cfg_a.stability_window_secs = 0;
+        engine.attach_workspace(cfg_a).unwrap();
+        let res_a = engine
+            .create_snapshot("ws_a", &src_a, "A init", "manual", false, true)
+            .unwrap();
+        assert_eq!(res_a.revision.unwrap().id, "r001");
+
+        let mut cfg_b = SnapshotConfig::default_for("ws_b");
+        cfg_b.stability_window_secs = 0;
+        engine.attach_workspace(cfg_b).unwrap();
+        let res_b = engine
+            .create_snapshot("ws_b", &src_b, "B init", "manual", false, true)
+            .unwrap();
+        assert_eq!(res_b.revision.unwrap().id, "r001");
+
+        // File history must stay isolated by workspace_id
+        let hist_a = engine.file_history("ws_a", "a.txt", Some(&src_a)).unwrap();
+        assert_eq!(hist_a.len(), 1);
+        assert_eq!(hist_a[0].asset.asset_ref.workspace_id, "ws_a");
+
+        // Storage stats must reflect workspace blobs cleanly
+        let st = engine.storage_stats("ws_a").unwrap();
+        assert_eq!(st.revision_count, 1);
+        assert_eq!(st.cas_blob_count, 1);
+        assert_eq!(st.cas_total_bytes, 7);
 
         let _ = fs::remove_dir_all(&tmp);
     }

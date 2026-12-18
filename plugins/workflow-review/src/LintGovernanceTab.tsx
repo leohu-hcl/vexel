@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertTriangle, Copy, Play, Save, ShieldCheck } from "lucide-react";
 import { Button, Input, NumericField, StatusPill } from "@vexel/ui-kit";
 import type {
@@ -75,9 +76,21 @@ export function LintGovernanceTab({
     [ctx, workspace.id, config, rules, skipText, exemptText, onSaveConfig],
   );
 
-  const filteredIssues = (report?.issues ?? []).filter(
-    (i) => sevFilter === "all" || i.severity === sevFilter,
+  const filteredIssues = useMemo(
+    () =>
+      (report?.issues ?? []).filter(
+        (i) => sevFilter === "all" || i.severity === sevFilter,
+      ),
+    [report?.issues, sevFilter],
   );
+
+  const issuesScrollRef = useRef<HTMLDivElement | null>(null);
+  const issuesVirtualizer = useVirtualizer({
+    count: filteredIssues.length,
+    getScrollElement: () => issuesScrollRef.current,
+    estimateSize: () => 82,
+    overscan: 6,
+  });
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4 bg-vx-ground/90">
@@ -261,36 +274,60 @@ export function LintGovernanceTab({
                   ))}
                 </div>
               </div>
-              <div className="max-h-[360px] overflow-y-auto divide-y divide-vx-line">
+              <div ref={issuesScrollRef} className="max-h-[360px] overflow-y-auto">
                 {filteredIssues.length === 0 ? (
                   <div className="p-6 text-center text-[12px] text-vx-ok">
                     全部通过，当前筛选项无规范问题！
                   </div>
                 ) : (
-                  filteredIssues.map((iss, idx) => (
-                    <div key={`${iss.relPath}-${iss.ruleCode}-${idx}`} className="px-3.5 py-2 flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <StatusPill
-                            tone={
-                              iss.severity === "error"
-                                ? "rejected"
-                                : iss.severity === "warning"
-                                  ? "pending"
-                                  : "neutral"
-                            }
-                          >
-                            {iss.ruleCode}
-                          </StatusPill>
-                          <span className="vx-mono text-[11.5px] text-vx-ink truncate">
-                            {iss.relPath}
-                          </span>
+                  <div
+                    style={{
+                      height: `${issuesVirtualizer.getTotalSize()}px`,
+                      width: "100%",
+                      position: "relative",
+                    }}
+                  >
+                    {issuesVirtualizer.getVirtualItems().map((vRow) => {
+                      const iss = filteredIssues[vRow.index];
+                      if (!iss) return null;
+                      return (
+                        <div
+                          key={`${iss.relPath}-${iss.ruleCode}-${vRow.index}`}
+                          data-index={vRow.index}
+                          ref={issuesVirtualizer.measureElement}
+                          style={{
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            width: "100%",
+                            transform: `translateY(${vRow.start}px)`,
+                          }}
+                          className="px-3.5 py-2 border-b border-vx-line flex items-start justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <StatusPill
+                                tone={
+                                  iss.severity === "error"
+                                    ? "rejected"
+                                    : iss.severity === "warning"
+                                      ? "pending"
+                                      : "neutral"
+                                }
+                              >
+                                {iss.ruleCode}
+                              </StatusPill>
+                              <span className="vx-mono text-[11.5px] text-vx-ink truncate">
+                                {iss.relPath}
+                              </span>
+                            </div>
+                            <div className="text-[12px] text-vx-ink-soft mt-1">{iss.message}</div>
+                            <div className="text-[11px] text-vx-ink-muted">{iss.detail}</div>
+                          </div>
                         </div>
-                        <div className="text-[12px] text-vx-ink-soft mt-1">{iss.message}</div>
-                        <div className="text-[11px] text-vx-ink-muted">{iss.detail}</div>
-                      </div>
-                    </div>
-                  ))
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </div>

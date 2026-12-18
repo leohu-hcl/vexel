@@ -42,6 +42,7 @@ interface PluginManagerState {
 const activeInstances = new Map<string, ActiveInstance>();
 let builtinModules: Record<string, VexelPlugin> = {};
 let toastSink: (kind: "info" | "success" | "error", text: string) => void = () => {};
+let bootstrapPromise: Promise<void> | null = null;
 
 function extensionOf(relPath: string): string {
   const base = relPath.split("/").pop() ?? relPath;
@@ -142,32 +143,50 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
   loading: false,
 
   bootstrap: async (builtins, onToast) => {
-    initSharedPluginRuntime();
     builtinModules = builtins;
     toastSink = onToast;
-    set({ loading: true });
-
-    try {
-      const records = await hostApi.listPlugins();
-      const statuses: Record<string, RuntimeStatus> = {};
-      for (const rec of records) {
-        statuses[rec.manifest.id] = rec.enabled
-          ? shouldActivateOnStartup(rec.manifest)
-            ? "inactive"
-            : "lazy"
-          : "inactive";
-      }
-      set({ records, statuses, loading: false });
-
-      for (const rec of records) {
-        if (rec.enabled && shouldActivateOnStartup(rec.manifest)) {
-          await get().activatePlugin(rec.manifest.id);
-        }
-      }
-    } catch (err) {
-      set({ loading: false });
-      toastSink("error", `插件系统初始化失败: ${String(err)}`);
+    if (bootstrapPromise) {
+      return bootstrapPromise;
     }
+
+    bootstrapPromise = (async () => {
+      initSharedPluginRuntime();
+      set({ loading: true });
+
+      try {
+        const records = await hostApi.listPlugins();
+        const prevStatuses = get().statuses;
+        const statuses: Record<string, RuntimeStatus> = {};
+        for (const rec of records) {
+          const id = rec.manifest.id;
+          if (activeInstances.has(id)) {
+            statuses[id] = "active";
+          } else if (prevStatuses[id] === "error") {
+            statuses[id] = "error";
+          } else {
+            statuses[id] = rec.enabled
+              ? shouldActivateOnStartup(rec.manifest)
+                ? "inactive"
+                : "lazy"
+              : "inactive";
+          }
+        }
+        set({ records, statuses, loading: false });
+
+        for (const rec of records) {
+          if (rec.enabled && shouldActivateOnStartup(rec.manifest)) {
+            await get().activatePlugin(rec.manifest.id);
+          }
+        }
+      } catch (err) {
+        set({ loading: false });
+        toastSink("error", `插件系统初始化失败: ${String(err)}`);
+      } finally {
+        bootstrapPromise = null;
+      }
+    })();
+
+    return bootstrapPromise;
   },
 
   activateByEvent: async (event) => {
@@ -183,7 +202,12 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
   },
 
   activatePlugin: async (pluginId) => {
-    if (activeInstances.has(pluginId)) return;
+    if (activeInstances.has(pluginId)) {
+      if (get().statuses[pluginId] !== "active") {
+        set((s) => ({ statuses: { ...s.statuses, [pluginId]: "active" } }));
+      }
+      return;
+    }
     const rec = get().records.find((r) => r.manifest.id === pluginId);
     if (!rec || !rec.enabled) return;
 

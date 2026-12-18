@@ -15,7 +15,7 @@ use vexel_kernel::{
     PluginRegistry, PluginTier, WorkspaceConfig, WorkspaceStore, CURRENT_PLUGIN_API_VERSION,
 };
 use vexel_plugin_agent::AgentEngine;
-use vexel_plugin_local::{build_adhoc_diff, scan_local_folder};
+use vexel_plugin_local::{build_adhoc_diff, scan_local_folder, scan_local_folder_with_hints};
 use vexel_plugin_media::{
     compute_pixel_diff_with_ext, extension_lower, inspect_psd_details, MediaCache,
 };
@@ -851,6 +851,7 @@ fn host_register_workspace(
 
 #[tauri::command]
 fn host_remove_workspace(state: State<'_, HostState>, workspace_id: String) -> Result<(), String> {
+    let _ = state.snapshots.delete_workspace_data(&workspace_id);
     state
         .workspaces
         .remove(&workspace_id)
@@ -974,7 +975,34 @@ async fn plugin_dispatch(
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| "workspace missing rootPath".to_string())?;
                 let norm = normalize_nas_path(root);
-                let scan = scan_local_folder(&ws.id, &norm).map_err(|e| e.to_string())?;
+                // Seed dimension hints from the latest CAS snapshot if present so SMB files aren't re-opened
+                let dim_hints = if ws.version_provider.is_some() {
+                    snapshots
+                        .list_revisions_sync(&ws.id)
+                        .ok()
+                        .and_then(|revs| revs.into_iter().next())
+                        .and_then(|latest| {
+                            snapshots
+                                .list_revision_entries(&ws.id, &latest.id, Some(&norm))
+                                .ok()
+                        })
+                        .map(|entries| {
+                            let mut map = std::collections::HashMap::with_capacity(entries.len());
+                            for e in entries {
+                                if let (Some(w), Some(h)) = (e.width, e.height) {
+                                    map.insert(
+                                        (e.asset_ref.rel_path, e.size_bytes, e.modified_ms),
+                                        (w, h),
+                                    );
+                                }
+                            }
+                            map
+                        })
+                } else {
+                    None
+                };
+                let scan = scan_local_folder_with_hints(&ws.id, &norm, dim_hints.as_ref())
+                    .map_err(|e| e.to_string())?;
                 serde_json::to_value(scan).map_err(|e| e.to_string())
             }
             ("local", "createAdhocDiff") => {

@@ -20,7 +20,7 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       role="tablist"
-      className={`inline-flex items-center gap-0.5 rounded-[7px] border border-vx-line bg-vx-surface p-0.5 ${className}`}
+      className={`inline-flex items-center gap-0.5 rounded-[7px] border border-vx-line bg-vx-surface p-0.5 shrink-0 ${className}`}
     >
       {options.map((opt) => {
         const active = opt.value === value;
@@ -31,7 +31,7 @@ export function SegmentedControl<T extends string>({
             type="button"
             aria-selected={active}
             onClick={() => onChange(opt.value)}
-            className={`h-6 px-2.5 rounded-[5px] text-[11.5px] font-medium leading-none inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-120 focus-visible:outline-2 focus-visible:outline-vx-studio focus-visible:outline-offset-1 ${
+            className={`h-6 px-2.5 rounded-[5px] text-[11.5px] font-medium leading-none whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-120 focus-visible:outline-2 focus-visible:outline-vx-studio focus-visible:outline-offset-1 ${
               active
                 ? "bg-vx-elevated text-vx-ink"
                 : "bg-transparent text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.04]"
@@ -114,7 +114,7 @@ export function NumericField({
     >
       <span
         onPointerDown={handleScrubStart}
-        className={`vx-mono text-[10px] text-vx-ink-muted select-none ${
+        className={`vx-mono text-[10px] text-vx-ink-muted select-none whitespace-nowrap shrink-0 ${
           canScrub ? "cursor-ew-resize hover:text-vx-ink" : ""
         }`}
       >

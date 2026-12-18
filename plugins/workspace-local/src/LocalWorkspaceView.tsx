@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Bone,
   Camera,
+  ChevronDown,
   ChevronRight,
   Database,
   Eye,
@@ -15,6 +16,8 @@ import {
   Grid2X2,
   History,
   List,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   Search,
   Server,
@@ -46,6 +49,84 @@ function fileNameOf(relPath: string): string {
 function parentDirOf(relPath: string): string {
   const idx = relPath.lastIndexOf("/");
   return idx >= 0 ? relPath.slice(0, idx) : "";
+}
+
+interface FolderNode {
+  path: string;
+  name: string;
+  depth: number;
+  totalCount: number;
+  directCount: number;
+  children: FolderNode[];
+}
+
+function buildFolderTree(entries: AssetEntry[], directories: string[]): FolderNode[] {
+  const rootChildren: FolderNode[] = [];
+  const map = new Map<string, FolderNode>();
+
+  const ensureNode = (dirPath: string): FolderNode => {
+    const existing = map.get(dirPath);
+    if (existing) return existing;
+    const parts = dirPath.split("/");
+    let acc = "";
+    let parentList = rootChildren;
+    let node!: FolderNode;
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      acc = acc ? `${acc}/${seg}` : seg;
+      let cur = map.get(acc);
+      if (!cur) {
+        cur = {
+          path: acc,
+          name: seg,
+          depth: i,
+          totalCount: 0,
+          directCount: 0,
+          children: [],
+        };
+        map.set(acc, cur);
+        parentList.push(cur);
+      }
+      parentList = cur.children;
+      node = cur;
+    }
+    return node;
+  };
+
+  for (const dir of directories) {
+    if (dir) ensureNode(dir);
+  }
+
+  for (const e of entries) {
+    const dir = parentDirOf(e.assetRef.relPath);
+    if (!dir) continue;
+    const parts = dir.split("/");
+    let acc = "";
+    for (let i = 0; i < parts.length; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      const node = ensureNode(acc);
+      node.totalCount += 1;
+      if (i === parts.length - 1) {
+        node.directCount += 1;
+      }
+    }
+  }
+
+  const sortRec = (nodes: FolderNode[]) => {
+    nodes.sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"));
+    for (const n of nodes) sortRec(n.children);
+  };
+  sortRec(rootChildren);
+  return rootChildren;
+}
+
+function collectExpandablePaths(nodes: FolderNode[], out: Set<string>) {
+  for (const n of nodes) {
+    if (n.children.length > 0) {
+      out.add(n.path);
+      collectExpandablePaths(n.children, out);
+    }
+  }
 }
 
 function AssetFallbackGlyph({ kind }: { kind: AssetKind }) {
@@ -163,6 +244,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
 
   // Filters & view state
   const [selectedDir, setSelectedDir] = useState<string>("");
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
   const [includeSubdirs, setIncludeSubdirs] = useState(true);
   const [kindFilter, setKindFilter] = useState<"all" | AssetKind>("all");
   const [query, setQuery] = useState("");
@@ -205,6 +287,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     let alive = true;
     setScanning(true);
     setSelectedDir("");
+    setExpandedDirs(new Set());
     setCheckedPaths([]);
     ctx.host
       .call<LocalScanResult>("local", "scan", { workspaceId: activeWorkspaceId })
@@ -317,6 +400,44 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
       ctx.host.toast("error", `目录对比失败: ${String(err)}`);
     }
   };
+
+  const folderTree = useMemo(
+    () => (scan ? buildFolderTree(scan.entries, scan.directories) : []),
+    [scan],
+  );
+
+  const visibleFolders = useMemo(() => {
+    const flat: FolderNode[] = [];
+    const walk = (nodes: FolderNode[]) => {
+      for (const n of nodes) {
+        flat.push(n);
+        if (n.children.length > 0 && expandedDirs.has(n.path)) {
+          walk(n.children);
+        }
+      }
+    };
+    walk(folderTree);
+    return flat;
+  }, [folderTree, expandedDirs]);
+
+  const toggleExpandDir = useCallback((dirPath: string) => {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(dirPath)) next.delete(dirPath);
+      else next.add(dirPath);
+      return next;
+    });
+  }, []);
+
+  const expandAllDirs = useCallback(() => {
+    const all = new Set<string>();
+    collectExpandablePaths(folderTree, all);
+    setExpandedDirs(all);
+  }, [folderTree]);
+
+  const collapseAllDirs = useCallback(() => {
+    setExpandedDirs(new Set());
+  }, []);
 
   const filteredEntries = useMemo(() => {
     const raw = scan?.entries ?? [];
@@ -517,61 +638,111 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
         )}
       </div>
 
-      {/* Hierarchical Directory Tree for active local workspace */}
+      {/* Collapsible Hierarchical Directory Tree for active workspace */}
       {scan && (
         <div className="flex-1 min-h-0 flex flex-col p-2 overflow-hidden">
-          <div className="flex items-center justify-between px-1.5 mb-1.5">
-            <span className="text-[10px] font-semibold tracking-[0.06em] uppercase text-vx-ink-muted">
+          <div className="flex items-center justify-between gap-1 px-1.5 mb-1.5">
+            <span className="text-[10px] font-semibold tracking-[0.06em] uppercase text-vx-ink-muted truncate">
               Folders ({scan.directories.length})
             </span>
-            <button
-              type="button"
-              onClick={() => setIncludeSubdirs((v) => !v)}
-              className={`text-[10px] px-1.5 py-0.5 rounded-[4px] border cursor-pointer ${
-                includeSubdirs
-                  ? "border-vx-studio/40 bg-vx-studio/12 text-[#67c2ff]"
-                  : "border-vx-line bg-vx-surface text-vx-ink-muted"
-              }`}
-            >
-              {includeSubdirs ? "含子目录" : "仅当前层"}
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                title="全部展开子目录"
+                onClick={expandAllDirs}
+                className="w-5 h-5 rounded-[4px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer"
+              >
+                <Maximize2 className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                title="全部收起子目录"
+                onClick={collapseAllDirs}
+                className="w-5 h-5 rounded-[4px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer"
+              >
+                <Minimize2 className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIncludeSubdirs((v) => !v)}
+                className={`text-[10px] px-1.5 py-0.5 rounded-[4px] border whitespace-nowrap cursor-pointer ${
+                  includeSubdirs
+                    ? "border-vx-studio/40 bg-vx-studio/12 text-[#67c2ff]"
+                    : "border-vx-line bg-vx-surface text-vx-ink-muted"
+                }`}
+              >
+                {includeSubdirs ? "含子目录" : "仅当前层"}
+              </button>
+            </div>
           </div>
           <div className="flex-1 overflow-y-auto flex flex-col gap-0.5">
             <button
               type="button"
               onClick={() => setSelectedDir("")}
-              className={`h-6 px-2 rounded-[5px] flex items-center justify-between text-[11.5px] cursor-pointer ${
+              className={`h-6 px-2 rounded-[5px] flex items-center justify-between text-[11.5px] cursor-pointer shrink-0 ${
                 selectedDir === ""
                   ? "bg-vx-studio/16 text-vx-ink font-medium"
                   : "text-vx-ink-soft hover:bg-white/[0.04]"
               }`}
             >
               <span className="inline-flex items-center gap-1.5 truncate">
-                <Folder className="w-3 h-3 shrink-0" />
+                <FolderOpen className="w-3 h-3 text-vx-studio shrink-0" />
                 <span>全部根目录</span>
               </span>
               <span className="vx-mono text-[10px] text-vx-ink-muted">{scan.totalFiles}</span>
             </button>
 
-            {scan.directories.map((dir) => {
-              const depth = dir.split("/").length - 1;
-              const name = fileNameOf(dir);
-              const active = selectedDir === dir;
+            {visibleFolders.map((node) => {
+              const hasChildren = node.children.length > 0;
+              const isExpanded = hasChildren && expandedDirs.has(node.path);
+              const active = selectedDir === node.path;
+              const displayCount = includeSubdirs ? node.totalCount : node.directCount;
               return (
-                <button
-                  key={dir}
-                  type="button"
-                  onClick={() => setSelectedDir(dir)}
-                  style={{ paddingLeft: `${8 + depth * 12}px` }}
-                  className={`h-6 pr-2 rounded-[5px] flex items-center gap-1.5 text-[11.5px] cursor-pointer text-left ${
+                <div
+                  key={node.path}
+                  onClick={() => setSelectedDir(node.path)}
+                  onDoubleClick={() => {
+                    if (hasChildren) toggleExpandDir(node.path);
+                  }}
+                  style={{ paddingLeft: `${6 + node.depth * 12}px` }}
+                  className={`h-6 pr-2 rounded-[5px] flex items-center justify-between gap-1 text-[11.5px] cursor-pointer shrink-0 select-none ${
                     active
                       ? "bg-vx-studio/16 text-vx-ink font-medium"
                       : "text-vx-ink-soft hover:bg-white/[0.04] hover:text-vx-ink"
                   }`}
                 >
-                  <ChevronRight className="w-3 h-3 text-vx-ink-muted shrink-0" />
-                  <span className="truncate">{name}</span>
-                </button>
+                  <span className="inline-flex items-center gap-1 min-w-0 flex-1">
+                    {hasChildren ? (
+                      <button
+                        type="button"
+                        aria-label={isExpanded ? "收起目录" : "展开目录"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleExpandDir(node.path);
+                        }}
+                        className="w-4 h-4 rounded-[3px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.08] shrink-0 cursor-pointer"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="w-3 h-3" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3" />
+                        )}
+                      </button>
+                    ) : (
+                      <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                        <Folder
+                          className={`w-3 h-3 ${active ? "text-vx-studio" : "text-vx-ink-muted/75"}`}
+                        />
+                      </span>
+                    )}
+                    <span className="truncate" title={node.path}>
+                      {node.name}
+                    </span>
+                  </span>
+                  <span className="vx-mono text-[10px] text-vx-ink-muted shrink-0">
+                    {displayCount}
+                  </span>
+                </div>
               );
             })}
           </div>

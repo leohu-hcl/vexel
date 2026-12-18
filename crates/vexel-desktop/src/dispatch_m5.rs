@@ -647,20 +647,25 @@ pub fn try_dispatch_m5(
                 .map_err(|e| e.to_string())?;
             let _ = reviews.record_sync_result(&res);
 
-            if sync_cfg.auto_mark_synced {
-                for item in &items {
-                    if res.marked_synced_paths.contains(&item.rel_path) {
-                        let _ = reviews.set_review_sync(
-                            &ws.id,
-                            &item.rel_path,
-                            &item.content_hash,
-                            ReviewStatus::Synced,
-                            None,
-                            Some(format!("Synced -> {}", res.target_root)),
-                            "sync",
-                        );
-                    }
-                }
+            if sync_cfg.auto_mark_synced && !res.marked_synced_paths.is_empty() {
+                let synced_set: HashSet<&str> = res
+                    .marked_synced_paths
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect();
+                let consumer_note = format!("Synced -> {}", res.target_root);
+                let batch: Vec<BatchReviewItemInput> = items
+                    .iter()
+                    .filter(|item| synced_set.contains(item.rel_path.as_str()))
+                    .map(|item| BatchReviewItemInput {
+                        rel_path: item.rel_path.clone(),
+                        content_hash: item.content_hash.clone(),
+                        status: ReviewStatus::Synced,
+                        human_note: None,
+                        consumer_note: Some(consumer_note.clone()),
+                    })
+                    .collect();
+                let _ = reviews.batch_set_review(&ws.id, &batch, "sync");
             }
 
             if req.notify_webhook.unwrap_or(false) && ws_cfg.webhook.enabled {
@@ -997,8 +1002,8 @@ pub fn try_dispatch_m5(
     }
 }
 
-/// Polls SQLite WAL marker of `reviews.db` every 3 seconds so external `vexel-cli` mutations
-/// trigger an automatic live refresh in the desktop Review Gate UI.
+/// Polls SQLite `PRAGMA data_version` of `reviews.db` every 3 seconds so external `vexel-cli`
+/// mutations trigger an automatic live refresh in the desktop Review Gate UI without self-refresh loops.
 pub fn start_review_wal_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let reviews = {
@@ -1006,27 +1011,27 @@ pub fn start_review_wal_watcher(app: AppHandle) {
             state.reviews.clone()
         };
         let reviews_init = reviews.clone();
-        let mut last_marker = tokio::task::spawn_blocking(move || {
-            reviews_init.db_change_marker().unwrap_or_default()
+        let mut last_version = tokio::task::spawn_blocking(move || {
+            reviews_init.external_data_version().unwrap_or(0)
         })
         .await
-        .unwrap_or_default();
+        .unwrap_or(0);
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         interval.tick().await;
         loop {
             interval.tick().await;
             let reviews_poll = reviews.clone();
             let current = tokio::task::spawn_blocking(move || {
-                reviews_poll.db_change_marker().unwrap_or_default()
+                reviews_poll.external_data_version().unwrap_or(last_version)
             })
             .await
-            .unwrap_or_default();
-            if !current.is_empty() && current != last_marker {
-                last_marker = current.clone();
+            .unwrap_or(last_version);
+            if current != last_version {
+                last_version = current;
                 let _ = app.emit(
                     "vexel:review-external-change",
                     json!({
-                        "marker": current,
+                        "dataVersion": current,
                         "timestampMs": chrono::Utc::now().timestamp_millis(),
                     }),
                 );
