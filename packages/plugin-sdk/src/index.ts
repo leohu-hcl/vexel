@@ -756,6 +756,7 @@ export interface WorkspaceServices {
   setActive(id: string | null): void;
   refresh(): Promise<WorkspaceConfig[]>;
   remove(id: string): Promise<void>;
+  rename(id: string, name: string): Promise<WorkspaceConfig>;
   subscribe(listener: () => void): Disposable;
 }
 
@@ -784,6 +785,8 @@ export interface HostServices {
   goBack(): void;
   getPreviousViewId(): string | null;
   showContextMenu(x: number, y: number, entries: ContextMenuEntry[]): void;
+  openStorageSettings(): void;
+  getStorageDir(): Promise<string | null>;
   readonly workspaces: WorkspaceServices;
   readonly selection: SelectionServices;
   readonly contributions: ContributionServices;

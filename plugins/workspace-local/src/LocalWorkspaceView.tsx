@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Bone,
   Camera,
+  Check,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -19,6 +20,7 @@ import {
   List,
   Maximize2,
   Minimize2,
+  Pencil,
   RefreshCw,
   Search,
   Server,
@@ -260,6 +262,8 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [confirmRemoveWs, setConfirmRemoveWs] = useState<WorkspaceConfig | null>(null);
   const [removingWs, setRemovingWs] = useState(false);
+  const [renamingWsId, setRenamingWsId] = useState<string | null>(null);
+  const [renameWsDraft, setRenameWsDraft] = useState("");
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const filteredEntriesRef = useRef<AssetEntry[]>([]);
@@ -656,6 +660,22 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     }
   };
 
+  const handleSaveRenameWs = async (wsId: string) => {
+    const trimmed = renameWsDraft.trim();
+    if (!trimmed) {
+      ctx.host.toast("error", "工作区名称不能为空");
+      return;
+    }
+    try {
+      await ctx.host.workspaces.rename(wsId, trimmed);
+      setRenamingWsId(null);
+      setRenameWsDraft("");
+      ctx.host.toast("success", `工作区已重命名为「${trimmed}」`);
+    } catch (err) {
+      ctx.host.toast("error", `重命名工作区失败: ${String(err)}`);
+    }
+  };
+
   // Left Workspace + Folder Tree sidebar
   const renderSidebar = () => (
     <aside className="w-[232px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col overflow-hidden">
@@ -681,45 +701,107 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
           <div className="flex flex-col gap-0.5 max-h-[168px] overflow-y-auto">
             {workspaces.map((ws) => {
               const active = ws.id === activeWsId;
+              const isRenaming = renamingWsId === ws.id;
               return (
                 <div
                   key={ws.id}
                   onClick={() => {
+                    if (isRenaming) return;
                     ctx.host.workspaces.setActive(ws.id);
                     if (ws.sourceKind === "adhoc") ctx.host.focusView("image-diff");
                   }}
-                  className={`group h-7 px-2 rounded-[6px] flex items-center justify-between gap-2 cursor-pointer text-[11.5px] ${
+                  className={`group h-7 px-2 rounded-[6px] flex items-center justify-between gap-1.5 cursor-pointer text-[11.5px] ${
                     active
                       ? "bg-white/[0.08] text-vx-ink font-medium"
                       : "text-vx-ink-soft hover:bg-white/[0.04] hover:text-vx-ink"
                   }`}
                 >
-                  <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                    {ws.sourceKind === "adhoc" ? (
-                      <GitCompareArrows className="w-3.5 h-3.5 text-vx-accent shrink-0" />
-                    ) : ws.sourceKind === "nas" ? (
-                      <Server className="w-3.5 h-3.5 text-vx-ok shrink-0" />
-                    ) : (
-                      <FolderOpen className="w-3.5 h-3.5 text-vx-studio shrink-0" />
-                    )}
-                    <span className="truncate">{ws.name}</span>
-                    {ws.versionProvider === "snapshot" && (
-                      <span className="vx-mono text-[9px] px-1 rounded-[3px] bg-vx-accent/20 text-[#b5bdf8] shrink-0">
-                        CAS
+                  {isRenaming ? (
+                    <div
+                      className="flex items-center gap-1 flex-1 min-w-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        autoFocus
+                        value={renameWsDraft}
+                        onChange={(e) => setRenameWsDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void handleSaveRenameWs(ws.id);
+                          } else if (e.key === "Escape") {
+                            setRenamingWsId(null);
+                            setRenameWsDraft("");
+                          }
+                        }}
+                        className="flex-1 min-w-0 h-5 px-1.5 rounded bg-vx-surface border border-vx-studio/60 text-[11px] text-vx-ink outline-none"
+                      />
+                      <button
+                        type="button"
+                        title="保存名称"
+                        onClick={() => void handleSaveRenameWs(ws.id)}
+                        className="text-vx-studio hover:text-vx-ink cursor-pointer shrink-0"
+                      >
+                        <Check className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="取消"
+                        onClick={() => {
+                          setRenamingWsId(null);
+                          setRenameWsDraft("");
+                        }}
+                        className="text-vx-ink-muted hover:text-vx-ink cursor-pointer shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                        {ws.sourceKind === "adhoc" ? (
+                          <GitCompareArrows className="w-3.5 h-3.5 text-vx-accent shrink-0" />
+                        ) : ws.sourceKind === "nas" ? (
+                          <Server className="w-3.5 h-3.5 text-vx-ok shrink-0" />
+                        ) : (
+                          <FolderOpen className="w-3.5 h-3.5 text-vx-studio shrink-0" />
+                        )}
+                        <span className="truncate" title={ws.name}>
+                          {ws.name}
+                        </span>
+                        {ws.versionProvider === "snapshot" && (
+                          <span className="vx-mono text-[9px] px-1 rounded-[3px] bg-vx-accent/20 text-[#b5bdf8] shrink-0">
+                            CAS
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    title="移除工作区"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConfirmRemoveWs(ws);
-                    }}
-                    className="opacity-0 group-hover:opacity-100 text-vx-ink-muted hover:text-vx-danger cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
+                      <div className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100">
+                        <button
+                          type="button"
+                          title="重命名工作区"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingWsId(ws.id);
+                            setRenameWsDraft(ws.name);
+                          }}
+                          className="text-vx-ink-muted hover:text-vx-ink cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="移除工作区"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmRemoveWs(ws);
+                          }}
+                          className="text-vx-ink-muted hover:text-vx-danger cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               );
             })}

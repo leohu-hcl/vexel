@@ -107,6 +107,15 @@ impl AgentEngine {
         self.root_dir.join("agent_reviews.db")
     }
 
+    pub fn checkpoint_wal(&self) -> KernelResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("agent db lock poisoned".into()))?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
+
     pub fn get_config(&self) -> KernelResult<AgentGlobalConfig> {
         let conn = self
             .conn

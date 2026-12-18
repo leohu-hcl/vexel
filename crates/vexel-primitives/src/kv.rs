@@ -114,4 +114,13 @@ impl PluginKvStore {
         }
         Ok(keys)
     }
+
+    pub fn checkpoint_wal(&self) -> KernelResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("kv lock poisoned".into()))?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
 }

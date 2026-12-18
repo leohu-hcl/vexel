@@ -193,6 +193,15 @@ impl ReviewEngine {
         self.root_dir.join("reviews.db")
     }
 
+    pub fn checkpoint_wal(&self) -> KernelResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("reviews db lock poisoned".into()))?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
+
     /// Lightweight WAL change marker combining SQLite `PRAGMA data_version` and row watermarks
     /// so external `vexel-cli` mutations are detected by desktop within seconds.
     pub fn db_change_marker(&self) -> KernelResult<String> {

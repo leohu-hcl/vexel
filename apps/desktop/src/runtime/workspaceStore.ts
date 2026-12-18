@@ -10,10 +10,13 @@ interface WorkspaceRuntimeState {
   selectedAsset: AssetEntry | null;
   comparePair: ComparePair | null;
   inspectList: AssetEntry[];
+  storageModalOpen: boolean;
 
   refreshWorkspaces: () => Promise<WorkspaceConfig[]>;
   setActiveWorkspace: (id: string | null) => void;
   removeWorkspace: (id: string) => Promise<void>;
+  renameWorkspace: (id: string, name: string) => Promise<WorkspaceConfig>;
+  setStorageModalOpen: (open: boolean) => void;
   focusView: (viewId: string) => void;
   goBack: () => void;
   setSelectedAsset: (asset: AssetEntry | null) => void;
@@ -39,6 +42,7 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   selectedAsset: null,
   comparePair: null,
   inspectList: [],
+  storageModalOpen: false,
 
   refreshWorkspaces: async () => {
     const list = await hostApi.listWorkspaces();
@@ -66,6 +70,16 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
       inspectList: curList.some((a) => a.assetRef.workspaceId === id) ? [] : curList,
     });
   },
+
+  renameWorkspace: async (id, name) => {
+    const updated = await hostApi.renameWorkspace(id, name);
+    set((s) => ({
+      workspaces: s.workspaces.map((w) => (w.id === id ? updated : w)),
+    }));
+    return updated;
+  },
+
+  setStorageModalOpen: (open) => set({ storageModalOpen: open }),
 
   focusView: (viewId) =>
     set((s) => ({

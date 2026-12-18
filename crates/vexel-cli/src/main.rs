@@ -199,14 +199,10 @@ fn resolve_data_dir(cli_dir: Option<PathBuf>) -> PathBuf {
     if let Some(d) = cli_dir {
         return d;
     }
-    if let Ok(custom) = std::env::var("VEXEL_DATA_DIR") {
-        if !custom.trim().is_empty() {
-            return PathBuf::from(custom);
-        }
-    }
-    directories::ProjectDirs::from("com", "vexel", "Vexel")
+    let default_dir = directories::ProjectDirs::from("com", "vexel", "Vexel")
         .map(|d| d.data_local_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(".vexel-data"))
+        .unwrap_or_else(|| PathBuf::from(".vexel-data"));
+    vexel_kernel::resolve_data_dir_with_bootstrap(&default_dir)
 }
 
 fn find_workspace(store: &WorkspaceStore, selector: &str) -> Result<WorkspaceConfig, String> {

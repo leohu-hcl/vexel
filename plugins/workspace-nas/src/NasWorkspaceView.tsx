@@ -2,11 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Camera,
+  Check,
   ClipboardCheck,
   FolderOpen,
   Grid2X2,
+  HardDrive,
   History,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Server,
@@ -14,8 +17,9 @@ import {
   Trash2,
   Wifi,
   WifiOff,
+  X,
 } from "lucide-react";
-import { Button, ConfirmDialog, Input, NumericField, StatusPill } from "@vexel/ui-kit";
+import { Button, ConfirmDialog, Input, NumericField, SegmentedControl, StatusPill } from "@vexel/ui-kit";
 import type {
   NasHealthResult,
   NasPollResult,
@@ -45,6 +49,13 @@ const MODE_LABELS: Record<NasTriggerMode, string> = {
   auto_ingest: "定时自动入库",
 };
 
+function extractFolderBaseName(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/[\\/]+$/, "");
+  if (!cleaned) return "";
+  const parts = cleaned.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? cleaned;
+}
+
 export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceConfig[]>(() => ctx.host.workspaces.list());
   const [healthMap, setHealthMap] = useState<Record<string, NasHealthResult>>({});
@@ -55,7 +66,9 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
   // Add new NAS workspace form
   const [showAdd, setShowAdd] = useState(false);
   const [newPath, setNewPath] = useState("");
+  const [wsNameMode, setWsNameMode] = useState<"default" | "custom">("default");
   const [newName, setNewName] = useState("");
+  const [nameEditedManually, setNameEditedManually] = useState(false);
   const [newMode, setNewMode] = useState<NasTriggerMode>("watch_notify");
   const [newInterval, setNewInterval] = useState(10);
   const [newStability, setNewStability] = useState(5);
@@ -63,6 +76,11 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const [newInitialSnap, setNewInitialSnap] = useState(true);
   const [probeResult, setProbeResult] = useState<NasHealthResult | null>(null);
   const [probing, setProbing] = useState(false);
+  const [storageDir, setStorageDir] = useState<string | null>(null);
+
+  // Inline rename state for existing NAS workspaces
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
 
   // Inline settings editor for an existing NAS workspace
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -71,11 +89,23 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const [removingWs, setRemovingWs] = useState(false);
 
   useEffect(() => {
-    const sync = () => setWorkspaces(ctx.host.workspaces.list());
+    const sync = () => {
+      setWorkspaces(ctx.host.workspaces.list());
+      void ctx.host.getStorageDir().then((d) => setStorageDir(d));
+    };
     const sub = ctx.host.workspaces.subscribe(sync);
     void ctx.host.workspaces.refresh().then(sync);
     return () => sub.dispose();
   }, [ctx]);
+
+  const updateNewPath = (nextPath: string) => {
+    setNewPath(nextPath);
+    if (!nameEditedManually) {
+      setNewName(extractFolderBaseName(nextPath));
+    }
+  };
+
+  const derivedDefaultName = extractFolderBaseName(newPath);
 
   const nasList = useMemo(
     () => workspaces.filter((w) => w.sourceKind === "nas"),
@@ -126,12 +156,16 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
     if (!newPath.trim()) return;
     setBusyId("__add__");
     try {
+      const resolvedName =
+        wsNameMode === "custom"
+          ? newName.trim() || derivedDefaultName || undefined
+          : derivedDefaultName || undefined;
       const res = await ctx.host.call<{
         workspace: WorkspaceConfig;
         health: NasHealthResult;
         initialSnapshotError?: string | null;
       }>("nas", "addWorkspace", {
-        name: newName.trim() || undefined,
+        name: resolvedName,
         rootPath: newPath.trim(),
         triggerMode: newMode,
         pollIntervalMinutes: newInterval,
@@ -144,6 +178,8 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
       setHealthMap((prev) => ({ ...prev, [res.workspace.id]: res.health }));
       setNewPath("");
       setNewName("");
+      setNameEditedManually(false);
+      setWsNameMode("default");
       setProbeResult(null);
       setShowAdd(false);
       if (res.initialSnapshotError) {
@@ -236,6 +272,25 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
     }
   };
 
+  const handleConfirmRename = async (wsId: string) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      ctx.host.toast("error", "工作区名称不能为空");
+      return;
+    }
+    setBusyId(wsId);
+    try {
+      await ctx.host.workspaces.rename(wsId, trimmed);
+      setRenamingId(null);
+      setRenameDraft("");
+      ctx.host.toast("success", `工作区已重命名为「${trimmed}」`);
+    } catch (err) {
+      ctx.host.toast("error", `重命名失败: ${String(err)}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="flex-1 h-full flex flex-col bg-vx-ground overflow-hidden">
       {/* Header Bar */}
@@ -249,6 +304,15 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            title={storageDir ? `当前本地快照存储仓：${storageDir}` : "更改本地快照存储目录或清理空间"}
+            icon={<HardDrive className="w-3.5 h-3.5 text-vx-studio" />}
+            onClick={() => ctx.host.openStorageSettings()}
+          >
+            本地快照仓
+          </Button>
           <Button
             size="sm"
             variant="secondary"
@@ -282,15 +346,15 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 <StatusPill tone="synced">自动挂载 CAS 快照</StatusPill>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div className="md:col-span-2 flex flex-col gap-1">
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-1">
                   <span className="text-[11px] text-vx-ink-soft">
-                    共享路径（支持 Windows UNC `\\Server\Share\中文目录`）
+                    NAS 共享源路径（支持 Windows UNC `\\Server\Share\中文目录`）
                   </span>
                   <div className="flex gap-1.5">
                     <Input
                       value={newPath}
-                      onChange={(e) => setNewPath(e.target.value)}
+                      onChange={(e) => updateNewPath(e.target.value)}
                       placeholder="\\192.168.1.10\ArtVault\UI_Delivery"
                       className="flex-1 vx-mono text-[11.5px]"
                     />
@@ -300,7 +364,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                       icon={<FolderOpen className="w-3.5 h-3.5" />}
                       onClick={async () => {
                         const p = await ctx.host.pickFolder("选择 NAS / 局域网共享目录");
-                        if (p) setNewPath(p);
+                        if (p) updateNewPath(p);
                       }}
                     >
                       选择
@@ -323,13 +387,83 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-1">
-                  <span className="text-[11px] text-vx-ink-soft">工作区名称（可选）</span>
-                  <Input
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder="如：项目A-UI交付"
-                  />
+                {/* Workspace creation mode: default vs custom name */}
+                <div className="rounded-[7px] border border-vx-line bg-vx-surface/80 p-3 flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11.5px] font-medium text-vx-ink">工作区命名方式</span>
+                    <SegmentedControl
+                      value={wsNameMode}
+                      onChange={(next) => {
+                        setWsNameMode(next);
+                        if (next === "custom" && !newName.trim() && derivedDefaultName) {
+                          setNewName(derivedDefaultName);
+                        }
+                      }}
+                      options={[
+                        { value: "default", label: "使用默认工作区" },
+                        { value: "custom", label: "自定义创建工作区" },
+                      ]}
+                    />
+                  </div>
+
+                  {wsNameMode === "default" ? (
+                    <div className="text-[11.5px] text-vx-ink-soft flex items-center justify-between gap-2">
+                      <span>
+                        将按所选目录末级名自动命名：
+                        <strong className="text-vx-ink ml-1">
+                          {derivedDefaultName || "（请先选择或输入上方 NAS 路径）"}
+                        </strong>
+                      </span>
+                      <span className="text-[10.5px] text-vx-ink-muted shrink-0">
+                        创建后仍可随时重命名
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-vx-ink-soft">
+                          自定义工作区显示名称（默认取目录名，可自由手动修改）
+                        </span>
+                        {derivedDefaultName && newName !== derivedDefaultName && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewName(derivedDefaultName);
+                              setNameEditedManually(false);
+                            }}
+                            className="text-[10.5px] text-vx-studio hover:underline cursor-pointer"
+                          >
+                            恢复目录名「{derivedDefaultName}」
+                          </button>
+                        )}
+                      </div>
+                      <Input
+                        value={newName}
+                        onChange={(e) => {
+                          setNewName(e.target.value);
+                          setNameEditedManually(e.target.value.trim().length > 0);
+                        }}
+                        placeholder={derivedDefaultName || "如：项目A-UI交付（仅作显示名称，不是本地存储路径）"}
+                      />
+                    </div>
+                  )}
+
+                  {/* Explicit local CAS vault directory indicator */}
+                  <div className="pt-2 border-t border-vx-line/70 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                    <span className="text-vx-ink-muted truncate">
+                      本地快照存储仓：
+                      <code className="vx-mono text-vx-ink-soft ml-1">
+                        {storageDir ?? "默认本地目录"}
+                      </code>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => ctx.host.openStorageSettings()}
+                      className="text-vx-studio hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      更改快照仓目录…
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -441,7 +575,60 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[13.5px] font-semibold text-vx-ink">{ws.name}</span>
+                      {renamingId === ws.id ? (
+                        <div className="flex items-center gap-1">
+                          <Input
+                            autoFocus
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void handleConfirmRename(ws.id);
+                              } else if (e.key === "Escape") {
+                                setRenamingId(null);
+                                setRenameDraft("");
+                              }
+                            }}
+                            className="h-6 w-48 text-[12px]"
+                          />
+                          <button
+                            type="button"
+                            title="保存新名称"
+                            disabled={isBusy}
+                            onClick={() => void handleConfirmRename(ws.id)}
+                            className="w-6 h-6 rounded-[5px] bg-vx-studio/20 text-vx-studio hover:bg-vx-studio/30 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="取消重命名"
+                            onClick={() => {
+                              setRenamingId(null);
+                              setRenameDraft("");
+                            }}
+                            className="w-6 h-6 rounded-[5px] bg-white/[0.05] text-vx-ink-muted hover:text-vx-ink inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="text-[13.5px] font-semibold text-vx-ink">{ws.name}</span>
+                          <button
+                            type="button"
+                            title="重命名工作区"
+                            onClick={() => {
+                              setRenamingId(ws.id);
+                              setRenameDraft(ws.name);
+                            }}
+                            className="w-5 h-5 rounded-[4px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
                       <StatusPill
                         tone={
                           !health ? "neutral" : health.online ? "approved" : "rejected"

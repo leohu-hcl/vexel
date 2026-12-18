@@ -74,12 +74,22 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
       goBack: () => useWorkspaceStore.getState().goBack(),
       getPreviousViewId: () => useWorkspaceStore.getState().previousViewId,
       showContextMenu: (x, y, entries) => useContextMenuStore.getState().show(x, y, entries),
+      openStorageSettings: () => useWorkspaceStore.getState().setStorageModalOpen(true),
+      getStorageDir: async () => {
+        try {
+          const info = await hostApi.getStorageInfo();
+          return info.configuredDataDir ?? info.currentDataDir;
+        } catch {
+          return null;
+        }
+      },
       workspaces: {
         list: () => useWorkspaceStore.getState().workspaces,
         activeId: () => useWorkspaceStore.getState().activeWorkspaceId,
         setActive: (id) => useWorkspaceStore.getState().setActiveWorkspace(id),
         refresh: () => useWorkspaceStore.getState().refreshWorkspaces(),
         remove: (id) => useWorkspaceStore.getState().removeWorkspace(id),
+        rename: (id, name) => useWorkspaceStore.getState().renameWorkspace(id, name),
         subscribe: (listener) => {
           const unsub = useWorkspaceStore.subscribe(listener);
           return { dispose: unsub };

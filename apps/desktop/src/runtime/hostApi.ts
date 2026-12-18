@@ -49,6 +49,61 @@ export interface MarketplaceIndex {
   plugins: MarketplacePluginItem[];
 }
 
+export interface CasStorageHealth {
+  referencedBlobs: number;
+  referencedBytes: number;
+  diskFiles: number;
+  diskBytes: number;
+  orphanFiles: number;
+  orphanBytes: number;
+  missingBlobs: number;
+}
+
+export interface CasVerifyReport {
+  fullHash: boolean;
+  checkedBlobs: number;
+  okBlobs: number;
+  missingBlobs: string[];
+  corruptedBlobs: string[];
+  orphanFiles: number;
+  orphanBytes: number;
+  durationMs: number;
+}
+
+export interface CasGcReport {
+  removedFiles: number;
+  reclaimedBytes: number;
+  remainingFiles: number;
+  remainingBytes: number;
+  durationMs: number;
+}
+
+export interface StorageInfo {
+  currentDataDir: string;
+  configuredDataDir?: string | null;
+  defaultDataDir: string;
+  envOverride?: string | null;
+  restartRequired: boolean;
+  casHealth: CasStorageHealth;
+  mediaCacheFiles: number;
+  mediaCacheBytes: number;
+  dbBytes: number;
+  totalDataBytes: number;
+}
+
+export interface SetDataDirResult {
+  storageInfo: StorageInfo;
+  copiedFiles: number;
+  copiedBytes: number;
+  skippedFiles: number;
+  restartRequired: boolean;
+}
+
+export interface ClearCacheReport {
+  removedFiles: number;
+  reclaimedBytes: number;
+}
+
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -512,6 +567,87 @@ export const hostApi = {
       return;
     }
     mockWorkspaces = mockWorkspaces.filter((w) => w.id !== workspaceId);
+  },
+
+  async renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceConfig> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("工作区名称不能为空");
+    if (isTauriEnv()) {
+      return invoke<WorkspaceConfig>("host_rename_workspace", { workspaceId, name: trimmed });
+    }
+    const target = mockWorkspaces.find((w) => w.id === workspaceId);
+    if (!target) throw new Error(`workspace not found: ${workspaceId}`);
+    target.name = trimmed;
+    return structuredClone(target);
+  },
+
+  async getStorageInfo(): Promise<StorageInfo> {
+    if (isTauriEnv()) {
+      return invoke<StorageInfo>("host_get_storage_info");
+    }
+    return {
+      currentDataDir: "(Browser Preview Mode)",
+      configuredDataDir: null,
+      defaultDataDir: "(Browser Preview Mode)",
+      envOverride: null,
+      restartRequired: false,
+      casHealth: {
+        referencedBlobs: 0,
+        referencedBytes: 0,
+        diskFiles: 0,
+        diskBytes: 0,
+        orphanFiles: 0,
+        orphanBytes: 0,
+        missingBlobs: 0,
+      },
+      mediaCacheFiles: 0,
+      mediaCacheBytes: 0,
+      dbBytes: 0,
+      totalDataBytes: 0,
+    };
+  },
+
+  async setDataDir(
+    newDir: string | null,
+    migrateExisting: boolean,
+  ): Promise<SetDataDirResult> {
+    if (isTauriEnv()) {
+      return invoke<SetDataDirResult>("host_set_data_dir", { newDir, migrateExisting });
+    }
+    throw new Error("修改本地存储仓目录需在 Tauri 桌面端中运行");
+  },
+
+  async verifyCas(fullHash: boolean): Promise<CasVerifyReport> {
+    if (isTauriEnv()) {
+      return invoke<CasVerifyReport>("host_verify_cas", { fullHash });
+    }
+    throw new Error("CAS 完整性校验需在 Tauri 桌面端中运行");
+  },
+
+  async gcCas(): Promise<CasGcReport> {
+    if (isTauriEnv()) {
+      return invoke<CasGcReport>("host_gc_cas");
+    }
+    throw new Error("CAS 孤立对象清理需在 Tauri 桌面端中运行");
+  },
+
+  async clearMediaCache(): Promise<ClearCacheReport> {
+    if (isTauriEnv()) {
+      return invoke<ClearCacheReport>("host_clear_media_cache");
+    }
+    return { removedFiles: 0, reclaimedBytes: 0 };
+  },
+
+  async revealPath(path: string): Promise<void> {
+    if (isTauriEnv()) {
+      await invoke("host_reveal_path", { path });
+    }
+  },
+
+  async relaunchApp(): Promise<void> {
+    if (isTauriEnv()) {
+      await invoke("host_relaunch_app");
+    }
   },
 
   async dispatch<T = unknown>(

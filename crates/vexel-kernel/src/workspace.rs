@@ -93,6 +93,28 @@ impl WorkspaceStore {
         self.persist()
     }
 
+    pub fn rename(&self, workspace_id: &str, new_name: &str) -> KernelResult<WorkspaceConfig> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(KernelError::InvalidArgument(
+                "工作区名称不能为空".into(),
+            ));
+        }
+        let updated = {
+            let mut map = self
+                .workspaces
+                .write()
+                .map_err(|_| KernelError::Internal("workspaces lock poisoned".into()))?;
+            let ws = map
+                .get_mut(workspace_id)
+                .ok_or_else(|| KernelError::WorkspaceNotFound(workspace_id.to_string()))?;
+            ws.name = trimmed.to_string();
+            ws.clone()
+        };
+        self.persist()?;
+        Ok(updated)
+    }
+
     fn invalidate_root_cache(&self, workspace_id: &str) {
         if let Ok(mut cache) = self.root_canon_cache.write() {
             let prefix = format!("{workspace_id}:");

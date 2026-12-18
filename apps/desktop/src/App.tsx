@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { Blocks, Search } from "lucide-react";
+import { Blocks, HardDrive, Search } from "lucide-react";
 import { Button, IconRailButton, Kbd } from "@vexel/ui-kit";
 import type { CommandRegistration } from "@vexel/sdk";
 import { BUILTIN_PLUGINS } from "./builtins/m1Plugins";
@@ -13,6 +13,7 @@ import { CommandPalette } from "./shell/CommandPalette";
 import { ContextMenuHost } from "./shell/ContextMenuHost";
 import { useContextMenuStore } from "./shell/contextMenuStore";
 import { PluginManagerModal } from "./shell/PluginManagerModal";
+import { StorageSettingsModal } from "./shell/StorageSettingsModal";
 import { ToastHost } from "./shell/ToastHost";
 import { useToastStore } from "./shell/toastStore";
 
@@ -83,6 +84,8 @@ export default function App() {
   const [mountedViewIds, setMountedViewIds] = useState<string[]>(() => [activeViewId]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
+  const storageModalOpen = useWorkspaceStore((s) => s.storageModalOpen);
+  const setStorageModalOpen = useWorkspaceStore((s) => s.setStorageModalOpen);
   const [droppedVpkgPath, setDroppedVpkgPath] = useState<string | null>(null);
   const handleDisablePlugin = useCallback(
     (pid: string) => {
@@ -174,7 +177,7 @@ export default function App() {
         return;
       }
       if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
-      if (paletteOpen || managerOpen) return;
+      if (paletteOpen || managerOpen || storageModalOpen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       for (const reg of pluginCommands) {
@@ -187,10 +190,16 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pluginCommands, paletteOpen, managerOpen]);
+  }, [pluginCommands, paletteOpen, managerOpen, storageModalOpen]);
 
   const hostCommands = useMemo<CommandRegistration[]>(
     () => [
+      {
+        id: "host.openStorageSettings",
+        title: "本地存储仓设置（更改快照目录 / 迁移 / CAS 校验与 GC）",
+        category: "Host",
+        run: () => setStorageModalOpen(true),
+      },
       {
         id: "host.openPluginManager",
         title: "打开 L3 插件管理器（安装 / 启停插件）",
@@ -204,7 +213,7 @@ export default function App() {
         run: () => setActiveViewId(r.item.id),
       })),
     ],
-    [activityRail],
+    [activityRail, setStorageModalOpen],
   );
 
   return (
@@ -220,6 +229,10 @@ export default function App() {
             label: "打开命令面板",
             shortcut: "Ctrl K",
             onClick: () => setPaletteOpen(true),
+          },
+          {
+            label: "本地存储仓与 CAS 治理",
+            onClick: () => setStorageModalOpen(true),
           },
           {
             label: "打开 L3 插件管理器",
@@ -266,6 +279,15 @@ export default function App() {
             <span>搜索…</span>
             <Kbd>Ctrl K</Kbd>
           </button>
+          <Button
+            variant="secondary"
+            size="sm"
+            title="本地快照仓库目录配置、迁移与 CAS 空间治理"
+            icon={<HardDrive className="w-3.5 h-3.5 text-vx-studio" />}
+            onClick={() => setStorageModalOpen(true)}
+          >
+            存储仓
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -339,6 +361,10 @@ export default function App() {
         onClose={() => setManagerOpen(false)}
         droppedVpkgPath={droppedVpkgPath}
         onConsumedDrop={() => setDroppedVpkgPath(null)}
+      />
+      <StorageSettingsModal
+        open={storageModalOpen}
+        onClose={() => setStorageModalOpen(false)}
       />
       <ContextMenuHost />
       <ToastHost />

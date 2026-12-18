@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::http::{Response, StatusCode};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -25,7 +25,7 @@ use vexel_plugin_ocr::{
     OcrModelVariant,
 };
 use vexel_plugin_review::ReviewEngine;
-use vexel_plugin_snapshot::SnapshotEngine;
+use vexel_plugin_snapshot::{CasGcReport, CasStorageHealth, CasVerifyReport, SnapshotEngine};
 use vexel_primitives::{PluginKvStore, PrimitiveDispatcher};
 use vexel_rpc_bridge::{SidecarManager, SidecarRuntimeStatus};
 
@@ -38,6 +38,7 @@ pub struct HostState {
     pub gatekeeper: Arc<CapabilityGatekeeper>,
     pub registry: Arc<PluginRegistry>,
     pub workspaces: Arc<WorkspaceStore>,
+    pub kv: Arc<PluginKvStore>,
     pub dispatcher: Arc<PrimitiveDispatcher>,
     pub media_cache: Arc<MediaCache>,
     pub media_decode_sem: Arc<tokio::sync::Semaphore>,
@@ -61,7 +62,7 @@ impl HostState {
         let dispatcher = Arc::new(PrimitiveDispatcher::new(
             gatekeeper.clone(),
             workspaces.clone(),
-            kv,
+            kv.clone(),
         ));
         let media_cache = Arc::new(
             MediaCache::open(data_dir.join("media-cache")).map_err(|e| e.to_string())?,
@@ -90,6 +91,7 @@ impl HostState {
             gatekeeper,
             registry,
             workspaces,
+            kv,
             dispatcher,
             media_cache,
             media_decode_sem,
@@ -101,15 +103,15 @@ impl HostState {
     }
 }
 
-fn resolve_data_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("VEXEL_DATA_DIR") {
-        if !custom.trim().is_empty() {
-            return PathBuf::from(custom);
-        }
-    }
+fn default_data_dir() -> PathBuf {
     directories::ProjectDirs::from("com", "vexel", "Vexel")
         .map(|d| d.data_local_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from(".vexel-data"))
+}
+
+fn resolve_data_dir() -> PathBuf {
+    let default_dir = default_data_dir();
+    vexel_kernel::resolve_data_dir_with_bootstrap(&default_dir)
 }
 
 fn builtin_plugin_manifests() -> Vec<PluginManifest> {
@@ -858,6 +860,414 @@ fn host_remove_workspace(state: State<'_, HostState>, workspace_id: String) -> R
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn host_rename_workspace(
+    state: State<'_, HostState>,
+    workspace_id: String,
+    name: String,
+) -> Result<WorkspaceConfig, String> {
+    state
+        .workspaces
+        .rename(&workspace_id, &name)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageInfo {
+    current_data_dir: String,
+    configured_data_dir: Option<String>,
+    default_data_dir: String,
+    env_override: Option<String>,
+    restart_required: bool,
+    cas_health: CasStorageHealth,
+    media_cache_files: usize,
+    media_cache_bytes: u64,
+    db_bytes: u64,
+    total_data_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetDataDirResult {
+    storage_info: StorageInfo,
+    copied_files: usize,
+    copied_bytes: u64,
+    skipped_files: usize,
+    restart_required: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClearCacheReport {
+    removed_files: usize,
+    reclaimed_bytes: u64,
+}
+
+fn normalize_cmp_path(p: &Path) -> String {
+    let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = canon.to_string_lossy().to_string();
+    #[cfg(windows)]
+    {
+        s.strip_prefix(r"\\?\")
+            .unwrap_or(&s)
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        s.trim_end_matches('/').to_string()
+    }
+}
+
+fn dir_stats_recursive(root: &Path) -> (usize, u64) {
+    if !root.exists() {
+        return (0, 0);
+    }
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(p);
+            } else if ft.is_file() {
+                files += 1;
+                bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    (files, bytes)
+}
+
+fn compute_storage_info(
+    current_data_dir: &Path,
+    snapshots: &SnapshotEngine,
+) -> Result<StorageInfo, String> {
+    let default_dir = default_data_dir();
+    let configured = vexel_kernel::read_bootstrap_data_dir(&default_dir);
+    let env_override = std::env::var("VEXEL_DATA_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let next_effective = if let Some(ref env_d) = env_override {
+        PathBuf::from(env_d)
+    } else if let Some(ref cfg_d) = configured {
+        cfg_d.clone()
+    } else {
+        default_dir.clone()
+    };
+
+    let restart_required = normalize_cmp_path(current_data_dir) != normalize_cmp_path(&next_effective);
+    let cas_health = snapshots
+        .inspect_storage_health()
+        .map_err(|e| e.to_string())?;
+    let (media_cache_files, media_cache_bytes) =
+        dir_stats_recursive(&current_data_dir.join("media-cache"));
+
+    let db_candidates = [
+        current_data_dir.join("plugin-kv.db"),
+        current_data_dir.join("snapshots/snapshots.db"),
+        current_data_dir.join("reviews/reviews.db"),
+        current_data_dir.join("agent/agent_reviews.db"),
+    ];
+    let db_bytes: u64 = db_candidates
+        .iter()
+        .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+        .sum();
+    let total_data_bytes = cas_health.disk_bytes + media_cache_bytes + db_bytes;
+
+    Ok(StorageInfo {
+        current_data_dir: current_data_dir.to_string_lossy().to_string(),
+        configured_data_dir: configured.map(|p| p.to_string_lossy().to_string()),
+        default_data_dir: default_dir.to_string_lossy().to_string(),
+        env_override,
+        restart_required,
+        cas_health,
+        media_cache_files,
+        media_cache_bytes,
+        db_bytes,
+        total_data_bytes,
+    })
+}
+
+fn copy_data_dir_safe(
+    src_root: &Path,
+    dst_root: &Path,
+) -> Result<(usize, u64, usize), String> {
+    let mut copied_files = 0usize;
+    let mut copied_bytes = 0u64;
+    let mut skipped_files = 0usize;
+
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel_dir) = stack.pop() {
+        let cur_src = if rel_dir.as_os_str().is_empty() {
+            src_root.to_path_buf()
+        } else {
+            src_root.join(&rel_dir)
+        };
+        let Ok(rd) = fs::read_dir(&cur_src) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let rel_child = if rel_dir.as_os_str().is_empty() {
+                PathBuf::from(&name)
+            } else {
+                rel_dir.join(&name)
+            };
+
+            if ft.is_dir() {
+                stack.push(rel_child);
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            // Skip SQLite transient files (WAL already truncated via checkpoint) and temp files
+            if name_str.ends_with("-wal")
+                || name_str.ends_with("-shm")
+                || name_str.ends_with("-journal")
+                || name_str.ends_with(".tmp")
+                || name_str.ends_with(".tmp.png")
+            {
+                continue;
+            }
+
+            let src_file = entry.path();
+            let dst_file = dst_root.join(&rel_child);
+            if let Some(parent) = dst_file.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建目标子目录失败 {}: {e}", parent.display()))?;
+            }
+
+            let src_len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let rel_norm = rel_child.to_string_lossy().replace('\\', "/");
+            // Immutable CAS objects already matching size on target can be skipped safely
+            if rel_norm.starts_with("snapshots/objects/") {
+                if let Ok(dst_meta) = fs::metadata(&dst_file) {
+                    if dst_meta.is_file() && dst_meta.len() == src_len {
+                        skipped_files += 1;
+                        continue;
+                    }
+                }
+            }
+
+            fs::copy(&src_file, &dst_file).map_err(|e| {
+                format!(
+                    "复制数据文件失败 {} -> {}: {e}",
+                    src_file.display(),
+                    dst_file.display()
+                )
+            })?;
+            copied_files += 1;
+            copied_bytes += src_len;
+        }
+    }
+
+    Ok((copied_files, copied_bytes, skipped_files))
+}
+
+#[tauri::command]
+async fn host_get_storage_info(state: State<'_, HostState>) -> Result<StorageInfo, String> {
+    let data_dir = state.data_dir.clone();
+    let snapshots = state.snapshots.clone();
+    tauri::async_runtime::spawn_blocking(move || compute_storage_info(&data_dir, &snapshots))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn host_set_data_dir(
+    state: State<'_, HostState>,
+    new_dir: Option<String>,
+    migrate_existing: bool,
+) -> Result<SetDataDirResult, String> {
+    let current_data_dir = state.data_dir.clone();
+    let snapshots = state.snapshots.clone();
+    let reviews = state.reviews.clone();
+    let agents = state.agents.clone();
+    let kv = state.kv.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let default_dir = default_data_dir();
+        let custom_path: Option<PathBuf> = new_dir
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+
+        let effective_target = custom_path.clone().unwrap_or_else(|| default_dir.clone());
+        fs::create_dir_all(&effective_target)
+            .map_err(|e| format!("无法创建目标存储目录 {}: {e}", effective_target.display()))?;
+
+        // Probe writability before persisting config or copying data
+        let probe = effective_target.join(format!(".vexel_write_probe_{}", std::process::id()));
+        fs::write(&probe, b"ok")
+            .map_err(|e| format!("目标目录不可写 {}: {e}", effective_target.display()))?;
+        let _ = fs::remove_file(&probe);
+
+        let cur_cmp = normalize_cmp_path(&current_data_dir);
+        let dst_cmp = normalize_cmp_path(&effective_target);
+
+        let sep = if cfg!(windows) { "\\" } else { "/" };
+        if cur_cmp != dst_cmp
+            && (dst_cmp.starts_with(&format!("{cur_cmp}{sep}"))
+                || cur_cmp.starts_with(&format!("{dst_cmp}{sep}")))
+        {
+            return Err("目标目录不能与当前数据目录互相嵌套，请选择独立的目录路径".into());
+        }
+
+        let (copied_files, copied_bytes, skipped_files) = if migrate_existing && cur_cmp != dst_cmp
+        {
+            let _ = snapshots.checkpoint_wal();
+            let _ = reviews.checkpoint_wal();
+            let _ = agents.checkpoint_wal();
+            let _ = kv.checkpoint_wal();
+            copy_data_dir_safe(&current_data_dir, &effective_target)?
+        } else {
+            (0, 0, 0)
+        };
+
+        // If the selected path equals the OS default directory, store None to stay clean
+        let persisted = if normalize_cmp_path(&effective_target) == normalize_cmp_path(&default_dir)
+        {
+            None
+        } else {
+            Some(effective_target.as_path())
+        };
+        vexel_kernel::write_bootstrap_data_dir(&default_dir, persisted)
+            .map_err(|e| e.to_string())?;
+
+        let storage_info = compute_storage_info(&current_data_dir, &snapshots)?;
+        let restart_required = storage_info.restart_required;
+        Ok(SetDataDirResult {
+            storage_info,
+            copied_files,
+            copied_bytes,
+            skipped_files,
+            restart_required,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn host_verify_cas(
+    state: State<'_, HostState>,
+    full_hash: bool,
+) -> Result<CasVerifyReport, String> {
+    let snapshots = state.snapshots.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        snapshots.verify_cas(full_hash).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn host_gc_cas(state: State<'_, HostState>) -> Result<CasGcReport, String> {
+    let snapshots = state.snapshots.clone();
+    tauri::async_runtime::spawn_blocking(move || snapshots.gc_orphans().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn host_clear_media_cache(state: State<'_, HostState>) -> Result<ClearCacheReport, String> {
+    let cache_dir = state.data_dir.join("media-cache");
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut removed_files = 0usize;
+        let mut reclaimed_bytes = 0u64;
+        if cache_dir.exists() {
+            let mut stack = vec![cache_dir];
+            while let Some(dir) = stack.pop() {
+                let Ok(rd) = fs::read_dir(&dir) else { continue };
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    let Ok(ft) = entry.file_type() else { continue };
+                    if ft.is_dir() {
+                        stack.push(p);
+                    } else if ft.is_file() {
+                        let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                        if fs::remove_file(&p).is_ok() {
+                            removed_files += 1;
+                            reclaimed_bytes += sz;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(ClearCacheReport {
+            removed_files,
+            reclaimed_bytes,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn host_reveal_path(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    if !target.exists() {
+        return Err(format!("路径不存在: {}", target.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        if target.is_file() {
+            cmd.arg(format!("/select,{}", target.display()));
+        } else {
+            cmd.arg(&target);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("打开资源管理器失败: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if target.is_file() {
+            cmd.arg("-R").arg(&target);
+        } else {
+            cmd.arg(&target);
+        }
+        cmd.spawn().map_err(|e| format!("打开 Finder 失败: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let open_target = if target.is_file() {
+            target.parent().unwrap_or(&target).to_path_buf()
+        } else {
+            target
+        };
+        std::process::Command::new("xdg-open")
+            .arg(&open_target)
+            .spawn()
+            .map_err(|e| format!("打开文件管理器失败: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn host_relaunch_app(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        handle.restart();
+    });
+    Ok(())
+}
+
 /// Unified, capability-enforced dispatch gateway for all L3 plugins (primitives + Tier 0 plugins).
 #[tauri::command]
 async fn plugin_dispatch(
@@ -1249,6 +1659,14 @@ pub fn run() {
             host_list_workspaces,
             host_register_workspace,
             host_remove_workspace,
+            host_rename_workspace,
+            host_get_storage_info,
+            host_set_data_dir,
+            host_verify_cas,
+            host_gc_cas,
+            host_clear_media_cache,
+            host_reveal_path,
+            host_relaunch_app,
             plugin_dispatch,
         ])
         .run(tauri::generate_context!())

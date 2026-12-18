@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -36,6 +36,41 @@ const DEFAULT_IGNORE_GLOBS: &[&str] = &[
     "**/~$*",
     "**/*.meta",
 ];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CasStorageHealth {
+    pub referenced_blobs: usize,
+    pub referenced_bytes: u64,
+    pub disk_files: usize,
+    pub disk_bytes: u64,
+    pub orphan_files: usize,
+    pub orphan_bytes: u64,
+    pub missing_blobs: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CasVerifyReport {
+    pub full_hash: bool,
+    pub checked_blobs: usize,
+    pub ok_blobs: usize,
+    pub missing_blobs: Vec<String>,
+    pub corrupted_blobs: Vec<String>,
+    pub orphan_files: usize,
+    pub orphan_bytes: u64,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CasGcReport {
+    pub removed_files: usize,
+    pub reclaimed_bytes: u64,
+    pub remaining_files: usize,
+    pub remaining_bytes: u64,
+    pub duration_ms: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1063,6 +1098,211 @@ impl SnapshotEngine {
             cas_total_bytes: cas_total_bytes.max(0) as u64,
         })
     }
+
+    pub fn checkpoint_wal(&self) -> KernelResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
+
+    fn referenced_blobs_map(&self) -> KernelResult<HashMap<String, u64>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("snapshot db lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT sha256, MAX(size_bytes)
+                 FROM revision_entries
+                 WHERE metadata_only = 0 AND sha256 NOT LIKE 'meta:%' AND length(sha256) >= 4
+                 GROUP BY sha256",
+            )
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let sha: String = r.get(0)?;
+                let sz: i64 = r.get(1)?;
+                Ok((sha, sz.max(0) as u64))
+            })
+            .map_err(|e| KernelError::Internal(e.to_string()))?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (sha, sz) = row.map_err(|e| KernelError::Internal(e.to_string()))?;
+            map.insert(sha, sz);
+        }
+        Ok(map)
+    }
+
+    /// Scans `objects/` on disk vs referenced `revision_entries` across all workspaces.
+    pub fn inspect_storage_health(&self) -> KernelResult<CasStorageHealth> {
+        let referenced = self.referenced_blobs_map()?;
+        let referenced_blobs = referenced.len();
+        let referenced_bytes: u64 = referenced.values().copied().sum();
+
+        let mut present: HashSet<String> = HashSet::with_capacity(referenced_blobs);
+        let mut disk_files = 0usize;
+        let mut disk_bytes = 0u64;
+        let mut orphan_files = 0usize;
+        let mut orphan_bytes = 0u64;
+
+        let obj_root = &self.objects_dir;
+        if obj_root.exists() {
+            for entry in WalkDir::new(obj_root).into_iter().flatten() {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                disk_files += 1;
+                disk_bytes += sz;
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if referenced.contains_key(&fname) {
+                    present.insert(fname);
+                } else {
+                    orphan_files += 1;
+                    orphan_bytes += sz;
+                }
+            }
+        }
+
+        let missing_blobs = referenced
+            .keys()
+            .filter(|sha| !present.contains(*sha))
+            .count();
+
+        Ok(CasStorageHealth {
+            referenced_blobs,
+            referenced_bytes,
+            disk_files,
+            disk_bytes,
+            orphan_files,
+            orphan_bytes,
+            missing_blobs,
+        })
+    }
+
+    /// Verifies CAS object integrity (presence + byte size, and optionally full SHA-256 re-hash).
+    pub fn verify_cas(&self, full_hash: bool) -> KernelResult<CasVerifyReport> {
+        let start = Instant::now();
+        let referenced = self.referenced_blobs_map()?;
+        let checked_blobs = referenced.len();
+        let mut ok_blobs = 0usize;
+        let mut missing_blobs = Vec::new();
+        let mut corrupted_blobs = Vec::new();
+
+        for (sha, expected_size) in &referenced {
+            let Ok(path) = self.blob_path(sha) else {
+                corrupted_blobs.push(sha.clone());
+                continue;
+            };
+            let Ok(meta) = fs::metadata(&path) else {
+                missing_blobs.push(sha.clone());
+                continue;
+            };
+            if !meta.is_file() {
+                missing_blobs.push(sha.clone());
+                continue;
+            }
+            if meta.len() != *expected_size {
+                corrupted_blobs.push(sha.clone());
+                continue;
+            }
+            if full_hash {
+                match hash_file_sha256(&path) {
+                    Ok(actual) if actual == *sha => ok_blobs += 1,
+                    _ => corrupted_blobs.push(sha.clone()),
+                }
+            } else {
+                ok_blobs += 1;
+            }
+        }
+
+        let mut orphan_files = 0usize;
+        let mut orphan_bytes = 0u64;
+        let obj_root = &self.objects_dir;
+        if obj_root.exists() {
+            for entry in WalkDir::new(obj_root).into_iter().flatten() {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy();
+                if !referenced.contains_key(fname.as_ref()) {
+                    orphan_files += 1;
+                    orphan_bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                }
+            }
+        }
+
+        missing_blobs.sort();
+        corrupted_blobs.sort();
+
+        Ok(CasVerifyReport {
+            full_hash,
+            checked_blobs,
+            ok_blobs,
+            missing_blobs,
+            corrupted_blobs,
+            orphan_files,
+            orphan_bytes,
+            duration_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
+    /// Removes unreferenced orphan blobs and leftover `.tmp` files from `objects/` safely.
+    pub fn gc_orphans(&self) -> KernelResult<CasGcReport> {
+        let start = Instant::now();
+        let referenced = self.referenced_blobs_map()?;
+        let mut removed_files = 0usize;
+        let mut reclaimed_bytes = 0u64;
+        let mut remaining_files = 0usize;
+        let mut remaining_bytes = 0u64;
+        let mut dirs: Vec<PathBuf> = Vec::new();
+
+        let obj_root = &self.objects_dir;
+        if obj_root.exists() {
+            for entry in WalkDir::new(obj_root).into_iter().flatten() {
+                let p = entry.path().to_path_buf();
+                if entry.file_type().is_dir() {
+                    if p != *obj_root {
+                        dirs.push(p);
+                    }
+                    continue;
+                }
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let fname = entry.file_name().to_string_lossy();
+                if referenced.contains_key(fname.as_ref()) {
+                    remaining_files += 1;
+                    remaining_bytes += sz;
+                } else if fs::remove_file(&p).is_ok() {
+                    removed_files += 1;
+                    reclaimed_bytes += sz;
+                } else {
+                    remaining_files += 1;
+                    remaining_bytes += sz;
+                }
+            }
+            // Remove empty shard directories deepest-first
+            dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+            for d in dirs {
+                let _ = fs::remove_dir(&d);
+            }
+        }
+
+        let _ = self.checkpoint_wal();
+
+        Ok(CasGcReport {
+            removed_files,
+            reclaimed_bytes,
+            remaining_files,
+            remaining_bytes,
+            duration_ms: start.elapsed().as_millis() as u64,
+        })
+    }
 }
 
 #[async_trait]
@@ -1880,6 +2120,59 @@ mod tests {
         assert_eq!(st.revision_count, 1);
         assert_eq!(st.cas_blob_count, 1);
         assert_eq!(st.cas_total_bytes, 7);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cas_verify_and_gc_orphans_work() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexel_snapshot_gc_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let src = tmp.join("src");
+        let snap_root = tmp.join("snapshots");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("hero.txt"), b"vexel-cas-payload").unwrap();
+
+        let engine = SnapshotEngine::open(&snap_root).unwrap();
+        let mut cfg = SnapshotConfig::default_for("ws_gc");
+        cfg.stability_window_secs = 0;
+        engine.attach_workspace(cfg).unwrap();
+        engine
+            .create_snapshot("ws_gc", &src, "init", "manual", false, true)
+            .unwrap();
+
+        // Plant an orphan blob in objects/ff/
+        let orphan_dir = engine.objects_dir.join("ff");
+        fs::create_dir_all(&orphan_dir).unwrap();
+        let orphan_file = orphan_dir.join("ff00deadbeeforphan");
+        fs::write(&orphan_file, b"unused-orphan-bytes").unwrap();
+
+        let health = engine.inspect_storage_health().unwrap();
+        assert_eq!(health.referenced_blobs, 1);
+        assert_eq!(health.orphan_files, 1);
+        assert_eq!(health.missing_blobs, 0);
+
+        let verify_ok = engine.verify_cas(true).unwrap();
+        assert_eq!(verify_ok.ok_blobs, 1);
+        assert!(verify_ok.missing_blobs.is_empty());
+        assert!(verify_ok.corrupted_blobs.is_empty());
+        assert_eq!(verify_ok.orphan_files, 1);
+
+        let gc = engine.gc_orphans().unwrap();
+        assert_eq!(gc.removed_files, 1);
+        assert_eq!(gc.reclaimed_bytes, 19);
+        assert_eq!(gc.remaining_files, 1);
+        assert!(!orphan_file.exists());
+
+        // Corrupt the remaining valid blob and confirm full-hash verify catches it
+        let entries = engine.list_revision_entries("ws_gc", "r001", None).unwrap();
+        let sha = entries[0].asset_ref.content_hash.clone().unwrap();
+        let blob_path = engine.resolve_cas_blob(&sha).unwrap();
+        fs::write(&blob_path, b"corrupted-payload").unwrap(); // same 17-byte length, different hash
+        let verify_bad = engine.verify_cas(true).unwrap();
+        assert_eq!(verify_bad.corrupted_blobs, vec![sha]);
 
         let _ = fs::remove_dir_all(&tmp);
     }
