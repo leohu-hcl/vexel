@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Bot, Check, FolderSearch, Image as ImageIcon, Play } from "lucide-react";
+import { Bot, Check, Crosshair, FolderSearch, Image as ImageIcon, Play, Search } from "lucide-react";
 import { Button, Input, NumericField, SegmentedControl, StatusPill, type StatusTone } from "@vexel/ui-kit";
 import type {
   AgentDirectoryReviewRecord,
@@ -37,11 +37,34 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     const [runningRunId, setRunningRunId] = useState<string | null>(null);
     const [mode, setMode] = useState<"single" | "directory">("single");
     const [workspaceAssets, setWorkspaceAssets] = useState<string[]>([]);
+    const [assetSearch, setAssetSearch] = useState("");
     const [selectedRelPath, setSelectedRelPath] = useState("");
     const [dirPrefix, setDirPrefix] = useState("");
     const [maxImages, setMaxImages] = useState(12);
     const [itemReviews, setItemReviews] = useState<AgentItemReviewRecord[]>([]);
     const [dirReviews, setDirReviews] = useState<AgentDirectoryReviewRecord[]>([]);
+    const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceConfig[]>(() =>
+      ctx.host.workspaces.list(),
+    );
+
+    useEffect(() => {
+      const sync = () => setAllWorkspaces(ctx.host.workspaces.list());
+      const sub = ctx.host.workspaces.subscribe(sync);
+      return () => sub.dispose();
+    }, []);
+
+    const selectableWorkspaces = useMemo(
+      () => allWorkspaces.filter((w) => w.sourceKind !== "adhoc"),
+      [allWorkspaces],
+    );
+
+    const activeWs = useMemo(
+      () =>
+        workspace && workspace.sourceKind !== "adhoc"
+          ? workspace
+          : (selectableWorkspaces[0] ?? null),
+      [workspace, selectableWorkspaces],
+    );
 
     const loadMeta = useCallback(async () => {
       try {
@@ -57,16 +80,16 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     }, []);
 
     const loadWorkspaceData = useCallback(async () => {
-      if (!workspace) return;
+      if (!activeWs) return;
       try {
         const [revList, items, dirs] = await Promise.all([
-          ctx.host.call<ReviewListResult>("review", "list", { workspaceId: workspace.id }),
+          ctx.host.call<ReviewListResult>("review", "list", { workspaceId: activeWs.id }),
           ctx.host.call<AgentItemReviewRecord[]>("agent", "listItemReviews", {
-            workspaceId: workspace.id,
+            workspaceId: activeWs.id,
             limit: 40,
           }),
           ctx.host.call<AgentDirectoryReviewRecord[]>("agent", "listDirectoryReviews", {
-            workspaceId: workspace.id,
+            workspaceId: activeWs.id,
             limit: 20,
           }),
         ]);
@@ -76,15 +99,17 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
         setDirReviews(dirs);
 
         const sel = ctx.host.selection.getAsset();
-        if (sel && sel.assetRef.workspaceId === workspace.id) {
+        if (sel && sel.assetRef.workspaceId === activeWs.id) {
           setSelectedRelPath(sel.assetRef.relPath);
-        } else if (paths.length > 0 && !selectedRelPath) {
-          setSelectedRelPath(paths[0]);
+        } else if (paths.length > 0) {
+          setSelectedRelPath((prev) => (prev && paths.includes(prev) ? prev : paths[0]));
+        } else {
+          setSelectedRelPath("");
         }
       } catch {
         // ignore
       }
-    }, [workspace?.id]);
+    }, [activeWs?.id]);
 
     useEffect(() => {
       void loadMeta();
@@ -100,6 +125,33 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
       });
       return () => sub.dispose();
     }, []);
+
+    const filteredAssets = useMemo(() => {
+      const q = assetSearch.trim().toLowerCase();
+      const matched = q
+        ? workspaceAssets.filter((p) => p.toLowerCase().includes(q))
+        : workspaceAssets;
+      const capped = matched.slice(0, 200);
+      if (selectedRelPath && matched.includes(selectedRelPath) && !capped.includes(selectedRelPath)) {
+        capped.unshift(selectedRelPath);
+      }
+      return { total: matched.length, options: capped };
+    }, [workspaceAssets, assetSearch, selectedRelPath]);
+
+    const handleUseSelectedAsset = () => {
+      const sel = ctx.host.selection.getAsset();
+      if (!activeWs || !sel) {
+        ctx.host.toast("info", "当前尚未选中任何资产，请先在画廊或审核门禁点击目标图片");
+        return;
+      }
+      if (sel.assetRef.workspaceId !== activeWs.id) {
+        ctx.host.toast("info", "当前选中资产属于其他工作区，请先切换工作区");
+        return;
+      }
+      setAssetSearch("");
+      setSelectedRelPath(sel.assetRef.relPath);
+      ctx.host.toast("success", `已锁定目标资产：${sel.assetRef.relPath}`);
+    };
 
     const dirOptions = useMemo(() => {
       const set = new Set<string>([""]);
@@ -117,7 +169,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     }, []);
 
     const handleRunSingle = async () => {
-      if (!workspace || !selectedRelPath) {
+      if (!activeWs || !selectedRelPath) {
         ctx.host.toast("error", "请先选择要审阅的目标资产");
         return;
       }
@@ -128,7 +180,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
         await ctx.host.call("agent", "setConfig", config);
         const rec = await ctx.host.call<AgentItemReviewRecord>("agent", "runSingle", {
           runId,
-          workspaceId: workspace.id,
+          workspaceId: activeWs.id,
           relPath: selectedRelPath,
           tool: config.activeTool,
         });
@@ -142,7 +194,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     };
 
     const handleRunDirectory = async () => {
-      if (!workspace) return;
+      if (!activeWs) return;
       const runId = `dir-${Date.now()}`;
       setRunningRunId(runId);
       setEvents([]);
@@ -150,7 +202,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
         await ctx.host.call("agent", "setConfig", config);
         const rec = await ctx.host.call<AgentDirectoryReviewRecord>("agent", "runDirectory", {
           runId,
-          workspaceId: workspace.id,
+          workspaceId: activeWs.id,
           dirPrefix,
           tool: config.activeTool,
           maxImages,
@@ -174,7 +226,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     };
 
     const applyToReviewGate = async (rec: AgentItemReviewRecord) => {
-      if (!workspace) return;
+      if (!activeWs) return;
       const status =
         rec.verdict === "approve"
           ? "approved"
@@ -183,7 +235,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
             : "pending";
       try {
         await ctx.host.call("review", "set", {
-          workspaceId: workspace.id,
+          workspaceId: activeWs.id,
           relPath: rec.relPath,
           contentHash: rec.contentHash,
           status,
@@ -199,10 +251,28 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
     return (
       <div className="flex-1 min-h-0 flex flex-col bg-vx-ground/92">
         <div className="h-10 px-4 border-b border-vx-line bg-vx-rail flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <Bot className="w-4 h-4 text-vx-studio" />
-            <span className="text-[12.5px] font-semibold text-vx-ink">
-              {workspace ? `${workspace.name} · AI Agent 联合审图` : "AI Agent 多 CLI 联合审图"}
+          <div className="flex items-center gap-2 min-w-0">
+            <Bot className="w-4 h-4 text-vx-studio shrink-0" />
+            {selectableWorkspaces.length > 0 ? (
+              <select
+                value={activeWs?.id ?? ""}
+                onChange={(e) => {
+                  if (e.target.value) ctx.host.workspaces.setActive(e.target.value);
+                }}
+                title="切换当前 AI 审图工作区"
+                className="h-7 px-2 max-w-[240px] rounded-[6px] border border-vx-line bg-vx-surface text-[12px] font-medium text-vx-ink outline-none cursor-pointer"
+              >
+                {!activeWs && <option value="">选择工作区…</option>}
+                {selectableWorkspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.sourceKind === "nas" ? "[NAS] " : "[Local] "}
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <span className="text-[12.5px] font-semibold text-vx-ink truncate">
+              AI Agent 多 CLI 联合审图
             </span>
           </div>
           <SegmentedControl
@@ -226,36 +296,75 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
           />
 
           {/* Task launcher */}
-          {!workspace ? (
+          {!activeWs ? (
             <div className="rounded-[8px] border border-vx-line bg-vx-rail p-6 text-center text-[12px] text-vx-ink-muted">
               请先打开任意本地或 NAS 工作区，即可对单张切图或整个子目录发起 AI 联合审图。
             </div>
           ) : (
             <div className="rounded-[8px] border border-vx-line bg-vx-rail p-4 flex flex-col gap-3">
               {mode === "single" ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <ImageIcon className="w-4 h-4 text-vx-ink-soft shrink-0" />
-                  <select
-                    value={selectedRelPath}
-                    onChange={(e) => setSelectedRelPath(e.target.value)}
-                    className="flex-1 min-w-[260px] h-7 rounded-[6px] border border-vx-line bg-vx-surface px-2 vx-mono text-[12px] text-vx-ink"
-                  >
-                    {workspaceAssets.length === 0 && <option value="">当前工作区暂无资产</option>}
-                    {workspaceAssets.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={Boolean(runningRunId) || !selectedRelPath}
-                    icon={<Play className="w-3.5 h-3.5" />}
-                    onClick={() => void handleRunSingle()}
-                  >
-                    启动单图 AI 审阅
-                  </Button>
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-vx-ink-muted absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Input
+                        value={assetSearch}
+                        onChange={(e) => {
+                          const nextQ = e.target.value;
+                          setAssetSearch(nextQ);
+                          const lower = nextQ.trim().toLowerCase();
+                          if (lower) {
+                            const firstHit = workspaceAssets.find((p) =>
+                              p.toLowerCase().includes(lower),
+                            );
+                            if (firstHit) setSelectedRelPath(firstHit);
+                          }
+                        }}
+                        placeholder="搜索文件名过滤…"
+                        className="pl-7 w-[190px]"
+                      />
+                    </div>
+                    <ImageIcon className="w-4 h-4 text-vx-ink-soft shrink-0" />
+                    <select
+                      value={selectedRelPath}
+                      onChange={(e) => setSelectedRelPath(e.target.value)}
+                      className="flex-1 min-w-[240px] h-7 rounded-[6px] border border-vx-line bg-vx-surface px-2 vx-mono text-[12px] text-vx-ink"
+                    >
+                      {filteredAssets.options.length === 0 && (
+                        <option value="">
+                          {workspaceAssets.length === 0 ? "当前工作区暂无资产" : "无匹配资产"}
+                        </option>
+                      )}
+                      {filteredAssets.options.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<Crosshair className="w-3.5 h-3.5" />}
+                      onClick={handleUseSelectedAsset}
+                      title="同步画廊或审核页当前选中的资产"
+                    >
+                      跟随当前选中
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={Boolean(runningRunId) || !selectedRelPath}
+                      icon={<Play className="w-3.5 h-3.5" />}
+                      onClick={() => void handleRunSingle()}
+                    >
+                      启动单图 AI 审阅
+                    </Button>
+                  </div>
+                  {filteredAssets.total > 200 && (
+                    <div className="text-[10.5px] vx-mono text-vx-ink-muted">
+                      匹配 {filteredAssets.total} 项（下拉仅渲染前 200 项，请输入左侧关键词缩小范围，或点「跟随当前选中」）
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
@@ -305,7 +414,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
           />
 
           {/* Persisted review history */}
-          {workspace && (
+          {activeWs && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* Single asset history */}
               <div className="rounded-[8px] border border-vx-line bg-vx-rail overflow-hidden flex flex-col">

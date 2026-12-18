@@ -165,6 +165,19 @@ export interface CommandRegistration {
   run: () => void | Promise<void>;
 }
 
+export type ContextMenuEntry =
+  | { type: "header"; label: string }
+  | { type: "separator" }
+  | {
+      type?: "item";
+      label: string;
+      shortcut?: string;
+      icon?: ReactNode;
+      danger?: boolean;
+      disabled?: boolean;
+      onClick: () => void;
+    };
+
 export interface ComparePair {
   left: AssetEntry | null;
   right: AssetEntry | null;
@@ -751,8 +764,10 @@ export interface SelectionServices {
   setAsset(asset: AssetEntry | null): void;
   getCompare(): ComparePair | null;
   setCompare(pair: ComparePair | null): void;
-  openInspect(asset: AssetEntry): void;
+  openInspect(asset: AssetEntry, list?: AssetEntry[]): void;
   openCompare(pair: ComparePair): void;
+  getInspectList(): AssetEntry[];
+  stepInspect(delta: -1 | 1): boolean;
   subscribe(listener: () => void): Disposable;
 }
 
@@ -766,6 +781,9 @@ export interface HostServices {
   saveFile(title?: string, defaultPath?: string): Promise<string | null>;
   onEvent<T = unknown>(eventName: string, listener: (payload: T) => void): Disposable;
   focusView(viewId: string): void;
+  goBack(): void;
+  getPreviousViewId(): string | null;
+  showContextMenu(x: number, y: number, entries: ContextMenuEntry[]): void;
   readonly workspaces: WorkspaceServices;
   readonly selection: SelectionServices;
   readonly contributions: ContributionServices;

@@ -5,6 +5,7 @@ import {
   Camera,
   ChevronDown,
   ChevronRight,
+  Copy,
   Database,
   Eye,
   FileCode2,
@@ -23,8 +24,9 @@ import {
   Server,
   Trash2,
   Type,
+  X,
 } from "lucide-react";
-import { Button, Input, StatusPill } from "@vexel/ui-kit";
+import { Button, ConfirmDialog, Input, StatusPill } from "@vexel/ui-kit";
 import type {
   AdhocDiffSummary,
   AssetEntry,
@@ -155,6 +157,7 @@ const AssetGridCard = memo(function AssetGridCard({
   onSelect,
   onInspect,
   onToggleCheck,
+  onContextMenu,
 }: {
   entry: AssetEntry;
   thumbUrl: string | null;
@@ -164,6 +167,7 @@ const AssetGridCard = memo(function AssetGridCard({
   onSelect: (entry: AssetEntry) => void;
   onInspect: (entry: AssetEntry) => void;
   onToggleCheck: (relPath: string) => void;
+  onContextMenu: (e: React.MouseEvent, entry: AssetEntry) => void;
 }) {
   const rel = entry.assetRef.relPath;
   const name = fileNameOf(rel);
@@ -171,6 +175,7 @@ const AssetGridCard = memo(function AssetGridCard({
     <div
       onClick={() => onSelect(entry)}
       onDoubleClick={() => onInspect(entry)}
+      onContextMenu={(e) => onContextMenu(e, entry)}
       className={`group rounded-[7px] border overflow-hidden flex flex-col cursor-pointer transition-colors ${
         isSelected
           ? "border-vx-studio bg-vx-studio/10"
@@ -253,8 +258,12 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const [cardSize, setCardSize] = useState(168);
   const [checkedPaths, setCheckedPaths] = useState<string[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [confirmRemoveWs, setConfirmRemoveWs] = useState<WorkspaceConfig | null>(null);
+  const [removingWs, setRemovingWs] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const filteredEntriesRef = useRef<AssetEntry[]>([]);
+  const checkedPathsRef = useRef<string[]>([]);
   const [containerWidth, setContainerWidth] = useState(860);
 
   useEffect(() => {
@@ -475,6 +484,8 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
   }, [scan, selectedDir, includeSubdirs, kindFilter, query, sortBy]);
 
   const checkedSet = useMemo(() => new Set(checkedPaths), [checkedPaths]);
+  filteredEntriesRef.current = filteredEntries;
+  checkedPathsRef.current = checkedPaths;
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
@@ -506,9 +517,87 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
 
   const handleInspectEntry = useCallback(
     (entry: AssetEntry) => {
-      ctx.host.selection.openInspect(entry);
+      ctx.host.selection.openInspect(entry, filteredEntriesRef.current);
     },
     [ctx],
+  );
+
+  const copyToClipboard = useCallback(
+    (text: string, label: string) => {
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => ctx.host.toast("success", `已复制${label}：${text}`))
+          .catch(() => ctx.host.toast("error", "写入剪贴板失败"));
+      }
+    },
+    [ctx],
+  );
+
+  const handleEntryContextMenu = useCallback(
+    (e: React.MouseEvent, entry: AssetEntry) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handleSelectEntry(entry);
+      const rel = entry.assetRef.relPath;
+      const curChecked = checkedPathsRef.current;
+      const isChecked = curChecked.includes(rel);
+      const otherChecked = curChecked.filter((p) => p !== rel);
+      const otherEntry =
+        otherChecked.length === 1
+          ? (scan?.entries.find((it) => it.assetRef.relPath === otherChecked[0]) ?? null)
+          : null;
+
+      ctx.host.showContextMenu(e.clientX, e.clientY, [
+        { type: "header", label: fileNameOf(rel) },
+        {
+          label: "在舞台检视",
+          icon: <Eye className="w-3.5 h-3.5 text-vx-studio" />,
+          onClick: () => handleInspectEntry(entry),
+        },
+        {
+          label: isChecked ? "取消对比勾选" : "勾选用于对比",
+          icon: <GitCompareArrows className="w-3.5 h-3.5 text-vx-accent" />,
+          onClick: () => toggleCheck(rel),
+        },
+        ...(otherEntry
+          ? [
+              {
+                label: `与 ${fileNameOf(otherEntry.assetRef.relPath)} 对比`,
+                icon: <GitCompareArrows className="w-3.5 h-3.5 text-vx-studio" />,
+                onClick: () =>
+                  ctx.host.selection.openCompare({
+                    left: otherEntry,
+                    right: entry,
+                    leftLabel: fileNameOf(otherEntry.assetRef.relPath),
+                    rightLabel: fileNameOf(rel),
+                    title: `${fileNameOf(otherEntry.assetRef.relPath)} ⇄ ${fileNameOf(rel)}`,
+                  }),
+              },
+            ]
+          : []),
+        { type: "separator" },
+        {
+          label: "复制相对路径",
+          icon: <Copy className="w-3.5 h-3.5 text-vx-ink-muted" />,
+          onClick: () => copyToClipboard(rel, "相对路径"),
+        },
+        ...(entry.assetRef.locator.kind === "disk"
+          ? [
+              {
+                label: "复制本机绝对路径",
+                icon: <Copy className="w-3.5 h-3.5 text-vx-ink-muted" />,
+                onClick: () => {
+                  if (entry.assetRef.locator.kind === "disk") {
+                    copyToClipboard(entry.assetRef.locator.absPath, "绝对路径");
+                  }
+                },
+              },
+            ]
+          : []),
+      ]);
+    },
+    [ctx, scan, handleSelectEntry, handleInspectEntry, toggleCheck, copyToClipboard],
   );
 
   const compareTwoChecked = () => {
@@ -625,7 +714,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     title="移除工作区"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void ctx.host.workspaces.remove(ws.id);
+                      setConfirmRemoveWs(ws);
                     }}
                     className="opacity-0 group-hover:opacity-100 text-vx-ink-muted hover:text-vx-danger cursor-pointer"
                   >
@@ -636,6 +725,27 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
             })}
           </div>
         )}
+
+        <div className="pt-1 mt-0.5 border-t border-vx-line/60 grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            onClick={handleAdhocCompareFiles}
+            title="任选 2 张本地图片进入 4 模式视觉 Diff"
+            className="h-6 px-1.5 rounded-[5px] border border-vx-line bg-vx-surface/70 hover:bg-white/[0.06] text-[10.5px] text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <GitCompareArrows className="w-3 h-3 text-vx-accent shrink-0" />
+            <span>双图对比</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleAdhocCompareFolders}
+            title="选择新旧 2 个本地文件夹自动配对差异"
+            className="h-6 px-1.5 rounded-[5px] border border-vx-line bg-vx-surface/70 hover:bg-white/[0.06] text-[10.5px] text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Database className="w-3 h-3 text-vx-ok shrink-0" />
+            <span>双目录对比</span>
+          </button>
+        </div>
       </div>
 
       {/* Collapsible Hierarchical Directory Tree for active workspace */}
@@ -751,6 +861,42 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     </aside>
   );
 
+  const removeConfirmModal = (
+    <ConfirmDialog
+      open={Boolean(confirmRemoveWs)}
+      title="确认移除工作区"
+      description={
+        confirmRemoveWs ? (
+          <span>
+            即将从 Vexel 移除工作区 <strong className="text-vx-ink">{confirmRemoveWs.name}</strong>
+            。源目录中的原始文件不会被删除
+            {confirmRemoveWs.versionProvider === "snapshot"
+              ? "，但该工作区在 Vexel 内的 CAS 快照版本记录将被一并清理"
+              : ""}
+            。
+          </span>
+        ) : null
+      }
+      confirmText="确认移除"
+      danger
+      busy={removingWs}
+      onCancel={() => setConfirmRemoveWs(null)}
+      onConfirm={async () => {
+        if (!confirmRemoveWs) return;
+        setRemovingWs(true);
+        try {
+          await ctx.host.workspaces.remove(confirmRemoveWs.id);
+          ctx.host.toast("info", `已移除工作区：${confirmRemoveWs.name}`);
+          setConfirmRemoveWs(null);
+        } catch (err) {
+          ctx.host.toast("error", `移除工作区失败: ${String(err)}`);
+        } finally {
+          setRemovingWs(false);
+        }
+      }}
+    />
+  );
+
   // Zero-Config Launchpad when no local or NAS browsable workspace is active
   if (
     !activeWorkspace ||
@@ -759,6 +905,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     return (
       <div className="flex-1 h-full flex min-h-0">
         {renderSidebar()}
+        {removeConfirmModal}
         <div className="flex-1 flex flex-col items-center justify-center p-10 bg-vx-ground/95">
           <div className="w-full max-w-[680px] flex flex-col gap-6">
             <div>
@@ -822,6 +969,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
   return (
     <div className="flex-1 h-full flex min-h-0 bg-vx-ground">
       {renderSidebar()}
+      {removeConfirmModal}
 
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Filter & Toolbar */}
@@ -896,20 +1044,37 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
               </Button>
             )}
 
-            {checkedPaths.length === 2 && (
-              <Button
-                variant="studio"
-                size="sm"
-                icon={<GitCompareArrows className="w-3.5 h-3.5" />}
-                onClick={compareTwoChecked}
-              >
-                对比选中 2 项
-              </Button>
+            {checkedPaths.length > 0 && (
+              <div className="flex items-center gap-1">
+                {checkedPaths.length === 2 ? (
+                  <Button
+                    variant="studio"
+                    size="sm"
+                    icon={<GitCompareArrows className="w-3.5 h-3.5" />}
+                    onClick={compareTwoChecked}
+                  >
+                    对比选中 2 项
+                  </Button>
+                ) : (
+                  <span className="h-6 px-2 rounded-[5px] border border-vx-studio/35 bg-vx-studio/10 text-[11px] vx-mono text-vx-ink-soft inline-flex items-center whitespace-nowrap">
+                    已选 {checkedPaths.length} 项{checkedPaths.length > 2 ? "（限 2 项对比）" : ""}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  title="清空已勾选条目"
+                  onClick={() => setCheckedPaths([])}
+                  className="w-6 h-6 rounded-[5px] border border-vx-line bg-vx-surface hover:bg-white/[0.06] text-vx-ink-muted hover:text-vx-ink inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
             )}
 
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              title="资产排序方式"
               className="h-6 px-2 rounded-[5px] border border-vx-line bg-vx-surface text-[11px] text-vx-ink-soft outline-none"
             >
               <option value="name">按路径</option>
@@ -921,6 +1086,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
             <div className="inline-flex rounded-[5px] border border-vx-line bg-vx-surface p-0.5">
               <button
                 type="button"
+                title="缩略图网格视图"
                 onClick={() => setViewMode("grid")}
                 className={`w-6 h-5 rounded-[4px] inline-flex items-center justify-center cursor-pointer ${
                   viewMode === "grid" ? "bg-vx-elevated text-vx-ink" : "text-vx-ink-muted"
@@ -930,6 +1096,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
               </button>
               <button
                 type="button"
+                title="紧凑列表视图"
                 onClick={() => setViewMode("list")}
                 className={`w-6 h-5 rounded-[4px] inline-flex items-center justify-center cursor-pointer ${
                   viewMode === "list" ? "bg-vx-elevated text-vx-ink" : "text-vx-ink-muted"
@@ -942,6 +1109,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
             <Button
               variant="ghost"
               size="sm"
+              title="重新扫描当前工作区目录"
               icon={<RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />}
               onClick={async () => {
                 setScanning(true);
@@ -1002,6 +1170,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                       }}
                       onClick={() => handleSelectEntry(entry)}
                       onDoubleClick={() => handleInspectEntry(entry)}
+                      onContextMenu={(e) => handleEntryContextMenu(e, entry)}
                       className={`px-2.5 flex items-center justify-between gap-3 rounded-[5px] cursor-pointer text-[12px] ${
                         isSel ? "bg-vx-studio/18 text-vx-ink" : "text-vx-ink-soft hover:bg-white/[0.04]"
                       }`}
@@ -1054,6 +1223,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           onSelect={handleSelectEntry}
                           onInspect={handleInspectEntry}
                           onToggleCheck={toggleCheck}
+                          onContextMenu={handleEntryContextMenu}
                         />
                       );
                     })}

@@ -6,25 +6,39 @@ interface WorkspaceRuntimeState {
   workspaces: WorkspaceConfig[];
   activeWorkspaceId: string | null;
   activeViewId: string;
+  previousViewId: string | null;
   selectedAsset: AssetEntry | null;
   comparePair: ComparePair | null;
+  inspectList: AssetEntry[];
 
   refreshWorkspaces: () => Promise<WorkspaceConfig[]>;
   setActiveWorkspace: (id: string | null) => void;
   removeWorkspace: (id: string) => Promise<void>;
   focusView: (viewId: string) => void;
+  goBack: () => void;
   setSelectedAsset: (asset: AssetEntry | null) => void;
   setComparePair: (pair: ComparePair | null) => void;
-  openInspect: (asset: AssetEntry) => void;
+  openInspect: (asset: AssetEntry, list?: AssetEntry[]) => void;
   openCompare: (pair: ComparePair) => void;
+  stepInspect: (delta: -1 | 1) => boolean;
+}
+
+function sameAsset(a: AssetEntry, b: AssetEntry): boolean {
+  return (
+    a.assetRef.workspaceId === b.assetRef.workspaceId &&
+    a.assetRef.relPath === b.assetRef.relPath &&
+    (a.assetRef.revisionId ?? null) === (b.assetRef.revisionId ?? null)
+  );
 }
 
 export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   workspaces: [],
   activeWorkspaceId: null,
   activeViewId: "launchpad",
+  previousViewId: null,
   selectedAsset: null,
   comparePair: null,
+  inspectList: [],
 
   refreshWorkspaces: async () => {
     const list = await hostApi.listWorkspaces();
@@ -43,27 +57,73 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
     await hostApi.removeWorkspace(id);
     const list = await hostApi.listWorkspaces();
     const cur = get().activeWorkspaceId;
+    const sel = get().selectedAsset;
+    const curList = get().inspectList;
     set({
       workspaces: list,
       activeWorkspaceId: cur === id ? (list[0]?.id ?? null) : cur,
+      selectedAsset: sel?.assetRef.workspaceId === id ? null : sel,
+      inspectList: curList.some((a) => a.assetRef.workspaceId === id) ? [] : curList,
     });
   },
 
-  focusView: (viewId) => set({ activeViewId: viewId }),
+  focusView: (viewId) =>
+    set((s) => ({
+      activeViewId: viewId,
+      previousViewId:
+        s.activeViewId && s.activeViewId !== viewId ? s.activeViewId : s.previousViewId,
+    })),
+
+  goBack: () =>
+    set((s) => {
+      const target =
+        s.previousViewId && s.previousViewId !== s.activeViewId
+          ? s.previousViewId
+          : "launchpad";
+      return {
+        activeViewId: target,
+        previousViewId: null,
+      };
+    }),
+
   setSelectedAsset: (asset) => set({ selectedAsset: asset }),
   setComparePair: (pair) => set({ comparePair: pair }),
 
-  openInspect: (asset) =>
-    set({
-      selectedAsset: asset,
-      comparePair: null,
-      activeViewId: "image-diff",
+  openInspect: (asset, list) =>
+    set((s) => {
+      const nextList =
+        list !== undefined
+          ? list
+          : s.inspectList.some((it) => sameAsset(it, asset))
+            ? s.inspectList
+            : [];
+      return {
+        selectedAsset: asset,
+        comparePair: null,
+        inspectList: nextList,
+        previousViewId:
+          s.activeViewId !== "image-diff" ? s.activeViewId : s.previousViewId,
+        activeViewId: "image-diff",
+      };
     }),
 
   openCompare: (pair) =>
-    set({
+    set((s) => ({
       comparePair: pair,
       selectedAsset: pair.right ?? pair.left,
+      previousViewId:
+        s.activeViewId !== "image-diff" ? s.activeViewId : s.previousViewId,
       activeViewId: "image-diff",
-    }),
+    })),
+
+  stepInspect: (delta) => {
+    const { inspectList, selectedAsset } = get();
+    if (inspectList.length < 2 || !selectedAsset) return false;
+    const idx = inspectList.findIndex((it) => sameAsset(it, selectedAsset));
+    if (idx < 0) return false;
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= inspectList.length) return false;
+    set({ selectedAsset: inspectList[nextIdx], comparePair: null });
+    return true;
+  },
 }));

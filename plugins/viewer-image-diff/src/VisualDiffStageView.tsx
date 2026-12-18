@@ -1,6 +1,9 @@
 import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   GitCompareArrows,
   Grid3X3,
@@ -17,6 +20,7 @@ import {
   HudButton,
   HudDivider,
   InspectorSection,
+  Kbd,
   SegmentedControl,
   StatusPill,
 } from "@vexel/ui-kit";
@@ -84,8 +88,14 @@ class SlotErrorBoundary extends Component<
 export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   const [asset, setAsset] = useState<AssetEntry | null>(() => ctx.host.selection.getAsset());
   const [compare, setCompare] = useState<ComparePair | null>(() => ctx.host.selection.getCompare());
+  const [inspectList, setInspectList] = useState<AssetEntry[]>(() =>
+    ctx.host.selection.getInspectList(),
+  );
+  const [prevViewId, setPrevViewId] = useState<string | null>(() => ctx.host.getPreviousViewId());
   const [adhocDiff, setAdhocDiff] = useState<AdhocDiffSummary | null>(null);
   const [activeWsId, setActiveWsId] = useState<string | null>(() => ctx.host.workspaces.activeId());
+
+  const stageRootRef = useRef<HTMLDivElement | null>(null);
 
   // Pluggable viewer & canvas tool contributions from other L3 plugins
   const [contribTick, setContribTick] = useState(0);
@@ -115,6 +125,8 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     const subSel = ctx.host.selection.subscribe(() => {
       setAsset(ctx.host.selection.getAsset());
       setCompare(ctx.host.selection.getCompare());
+      setInspectList(ctx.host.selection.getInspectList());
+      setPrevViewId(ctx.host.getPreviousViewId());
     });
     const subWs = ctx.host.workspaces.subscribe(() => {
       setActiveWsId(ctx.host.workspaces.activeId());
@@ -202,12 +214,86 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
 
   const isDiffMode = Boolean(compare?.left || compare?.right);
 
-  // Keyboard shortcuts: 1-4 diff modes, 0 reset view, Space flash old in onion mode, canvas tool shortcuts
+  const inspectIdx = useMemo(() => {
+    if (!asset || inspectList.length < 2) return -1;
+    return inspectList.findIndex(
+      (it) =>
+        it.assetRef.workspaceId === asset.assetRef.workspaceId &&
+        it.assetRef.relPath === asset.assetRef.relPath &&
+        (it.assetRef.revisionId ?? null) === (asset.assetRef.revisionId ?? null),
+    );
+  }, [asset, inspectList]);
+
+  const adhocIdx = useMemo(() => {
+    if (!adhocDiff || !compare?.title) return -1;
+    return adhocDiff.items.findIndex((it) => it.relPath === compare.title);
+  }, [adhocDiff, compare?.title]);
+
+  const stepAdhocDiff = (delta: -1 | 1) => {
+    if (!adhocDiff || adhocDiff.items.length < 2 || adhocIdx < 0) return;
+    const nextIdx = adhocIdx + delta;
+    if (nextIdx < 0 || nextIdx >= adhocDiff.items.length) return;
+    const item = adhocDiff.items[nextIdx];
+    ctx.host.selection.setCompare({
+      left: item.oldAsset ?? null,
+      right: item.newAsset ?? null,
+      leftLabel: adhocDiff.leftLabel,
+      rightLabel: adhocDiff.rightLabel,
+      title: item.relPath,
+    });
+  };
+
+  const backLabel =
+    prevViewId === "workflow-review"
+      ? "返回审核"
+      : prevViewId === "versioning"
+        ? "返回时间轴"
+        : prevViewId === "workspace-nas"
+          ? "返回 NAS"
+          : prevViewId === "launchpad"
+            ? "返回画廊"
+            : "返回";
+
+  // Keyboard shortcuts: Esc back/close, Left/Right prev/next asset, 1-4 diff modes, 0 reset view, Space flash old
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
+      if (!stageRootRef.current || stageRootRef.current.offsetParent === null) return;
+      if (document.querySelector('[role="dialog"], [data-context-menu="true"]')) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === "Escape") {
+        if (!isDiffMode && activeToolId) {
+          e.preventDefault();
+          ctx.host.contributions.setActiveCanvasToolId(null);
+          return;
+        }
+        if (prevViewId && prevViewId !== "image-diff") {
+          e.preventDefault();
+          ctx.host.goBack();
+          return;
+        }
+        if (isDiffMode) {
+          e.preventDefault();
+          ctx.host.selection.setCompare(null);
+          return;
+        }
+      }
+
+      if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && activeToolId !== "sequence-player") {
+        const delta: -1 | 1 = e.key === "ArrowLeft" ? -1 : 1;
+        if (!isDiffMode && inspectList.length > 1) {
+          e.preventDefault();
+          ctx.host.selection.stepInspect(delta);
+          return;
+        }
+        if (isDiffMode && adhocDiff && adhocDiff.items.length > 1 && adhocIdx >= 0) {
+          e.preventDefault();
+          stepAdhocDiff(delta);
+          return;
+        }
+      }
 
       if (isDiffMode) {
         if (e.key === "1") setMode("side");
@@ -228,10 +314,6 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
           toggleCanvasTool(hitTool);
           return;
         }
-        if (e.key === "Escape" && activeToolId) {
-          ctx.host.contributions.setActiveCanvasToolId(null);
-          return;
-        }
       }
 
       if (e.key === "0") {
@@ -248,7 +330,19 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
       window.removeEventListener("keydown", onDown);
       window.removeEventListener("keyup", onUp);
     };
-  }, [mode, isDiffMode, selectedViewer, asset, matchingCanvasTools, activeToolId]);
+  }, [
+    mode,
+    isDiffMode,
+    selectedViewer,
+    asset,
+    matchingCanvasTools,
+    activeToolId,
+    prevViewId,
+    inspectList.length,
+    adhocDiff,
+    adhocIdx,
+    ctx,
+  ]);
 
   // Compute Rust RGBA pixel diff when in mode 4
   useEffect(() => {
@@ -335,7 +429,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   const stageLayerTools = matchingCanvasTools.filter(({ tool }) => tool.layer === "stage");
 
   return (
-    <div className="flex-1 h-full flex min-h-0 overflow-hidden">
+    <div ref={stageRootRef} className="flex-1 h-full flex min-h-0 overflow-hidden">
       {/* Ad-hoc Multi-File Folder Diff Queue */}
       {adhocDiff && adhocDiff.items.length > 1 && (
         <aside className="w-[224px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col">
@@ -387,6 +481,76 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
 
       {/* Main Studio Inspection / Diff Viewport */}
       <div className={`flex-1 min-w-0 relative flex flex-col overflow-hidden ${BG_CLASSES[bg]}`}>
+        {/* Top-left Floating Back & Prev/Next Asset Navigation Pill */}
+        {(asset || isDiffMode) && (
+          <div className="absolute top-3 left-3 z-30 flex items-center gap-1 rounded-[7px] border border-vx-line-strong bg-vx-hud backdrop-blur-md px-1 py-0.5 shadow-lg">
+            <button
+              type="button"
+              onClick={() => ctx.host.goBack()}
+              title={`${backLabel} (Esc)`}
+              className="h-6 px-2 rounded-[5px] inline-flex items-center gap-1.5 text-[11px] text-vx-ink hover:bg-white/[0.08] cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-vx-studio" />
+              <span>{backLabel}</span>
+              <Kbd>Esc</Kbd>
+            </button>
+
+            {!isDiffMode && inspectIdx >= 0 && inspectList.length > 1 && (
+              <>
+                <span className="w-px h-3.5 bg-vx-line mx-0.5" />
+                <button
+                  type="button"
+                  disabled={inspectIdx <= 0}
+                  title="上一张 (←)"
+                  onClick={() => ctx.host.selection.stepInspect(-1)}
+                  className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.08] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="vx-mono text-[10.5px] text-vx-ink-soft px-1 whitespace-nowrap">
+                  {inspectIdx + 1}/{inspectList.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={inspectIdx >= inspectList.length - 1}
+                  title="下一张 (→)"
+                  onClick={() => ctx.host.selection.stepInspect(1)}
+                  className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.08] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+
+            {isDiffMode && adhocDiff && adhocDiff.items.length > 1 && adhocIdx >= 0 && (
+              <>
+                <span className="w-px h-3.5 bg-vx-line mx-0.5" />
+                <button
+                  type="button"
+                  disabled={adhocIdx <= 0}
+                  title="上一差异项 (←)"
+                  onClick={() => stepAdhocDiff(-1)}
+                  className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.08] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="vx-mono text-[10.5px] text-vx-ink-soft px-1 whitespace-nowrap">
+                  {adhocIdx + 1}/{adhocDiff.items.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={adhocIdx >= adhocDiff.items.length - 1}
+                  title="下一差异项 (→)"
+                  onClick={() => stepAdhocDiff(1)}
+                  className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.08] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
         {/* Top Floating Mode Switcher when comparing */}
         {isDiffMode && (
           <div className="absolute top-3.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">

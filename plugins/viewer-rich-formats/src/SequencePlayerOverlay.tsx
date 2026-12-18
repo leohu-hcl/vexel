@@ -161,6 +161,8 @@ export function SequencePlayerOverlay({
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (!canvasRef.current || canvasRef.current.offsetParent === null) return;
+      if (document.querySelector('[role="dialog"], [data-context-menu="true"]')) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "SELECT") return;
       if (e.code === "Space") {

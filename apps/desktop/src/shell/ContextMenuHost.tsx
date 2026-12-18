@@ -20,11 +20,12 @@ export function ContextMenuHost() {
 
   if (!open || entries.length === 0) return null;
 
-  const left = Math.min(x, window.innerWidth - 220);
-  const top = Math.min(y, window.innerHeight - 240);
+  const left = Math.max(8, Math.min(x, window.innerWidth - 228));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 280));
 
   return (
     <div
+      data-context-menu="true"
       style={{ left, top }}
       onPointerDown={(e) => e.stopPropagation()}
       className="fixed z-[95] min-w-[200px] py-1 rounded-[8px] border border-vx-line-strong bg-vx-hud shadow-[0_14px_38px_rgba(0,0,0,0.55)]"

@@ -9,6 +9,7 @@ import {
 } from "./hostApi";
 import { initSharedPluginRuntime } from "./sharedModules";
 import { useWorkspaceStore } from "./workspaceStore";
+import { useContextMenuStore } from "../shell/contextMenuStore";
 
 export type RuntimeStatus = "inactive" | "lazy" | "active" | "error";
 
@@ -70,6 +71,9 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
       saveFile: (title, defaultPath) => hostApi.saveFile(title, defaultPath),
       onEvent: (eventName, listener) => track(hostApi.onEvent(eventName, listener)),
       focusView: (viewId) => useWorkspaceStore.getState().focusView(viewId),
+      goBack: () => useWorkspaceStore.getState().goBack(),
+      getPreviousViewId: () => useWorkspaceStore.getState().previousViewId,
+      showContextMenu: (x, y, entries) => useContextMenuStore.getState().show(x, y, entries),
       workspaces: {
         list: () => useWorkspaceStore.getState().workspaces,
         activeId: () => useWorkspaceStore.getState().activeWorkspaceId,
@@ -86,8 +90,10 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
         setAsset: (a) => useWorkspaceStore.getState().setSelectedAsset(a),
         getCompare: () => useWorkspaceStore.getState().comparePair,
         setCompare: (p) => useWorkspaceStore.getState().setComparePair(p),
-        openInspect: (a) => useWorkspaceStore.getState().openInspect(a),
+        openInspect: (a, list) => useWorkspaceStore.getState().openInspect(a, list),
         openCompare: (p) => useWorkspaceStore.getState().openCompare(p),
+        getInspectList: () => useWorkspaceStore.getState().inspectList,
+        stepInspect: (delta) => useWorkspaceStore.getState().stepInspect(delta),
         subscribe: (listener) => {
           const unsub = useWorkspaceStore.subscribe(listener);
           return { dispose: unsub };

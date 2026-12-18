@@ -1,18 +1,7 @@
 import { create } from "zustand";
-import type { ReactNode } from "react";
+import type { ContextMenuEntry } from "@vexel/sdk";
 
-export type ContextMenuEntry =
-  | { type: "header"; label: string }
-  | { type: "separator" }
-  | {
-      type?: "item";
-      label: string;
-      shortcut?: string;
-      icon?: ReactNode;
-      danger?: boolean;
-      disabled?: boolean;
-      onClick: () => void;
-    };
+export type { ContextMenuEntry };
 
 interface ContextMenuState {
   open: boolean;

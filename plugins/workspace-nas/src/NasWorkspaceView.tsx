@@ -15,7 +15,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { Button, Input, NumericField, StatusPill } from "@vexel/ui-kit";
+import { Button, ConfirmDialog, Input, NumericField, StatusPill } from "@vexel/ui-kit";
 import type {
   NasHealthResult,
   NasPollResult,
@@ -67,6 +67,8 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
   // Inline settings editor for an existing NAS workspace
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<NasWorkspaceSettings | null>(null);
+  const [confirmRemoveWs, setConfirmRemoveWs] = useState<WorkspaceConfig | null>(null);
+  const [removingWs, setRemovingWs] = useState(false);
 
   useEffect(() => {
     const sync = () => setWorkspaces(ctx.host.workspaces.list());
@@ -524,6 +526,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     <Button
                       size="sm"
                       variant="ghost"
+                      title="编辑巡检、防半图与大文件策略"
                       icon={<SlidersHorizontal className="w-3 h-3" />}
                       onClick={() => {
                         if (isEditing) {
@@ -538,8 +541,9 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     <Button
                       size="sm"
                       variant="ghost"
+                      title="解绑并移除此 NAS 工作区"
                       icon={<Trash2 className="w-3 h-3 text-vx-danger" />}
-                      onClick={() => void ctx.host.workspaces.remove(ws.id)}
+                      onClick={() => setConfirmRemoveWs(ws)}
                     />
                   </div>
                 </div>
@@ -641,6 +645,37 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
           })}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(confirmRemoveWs)}
+        title="确认解绑并移除 NAS 工作区"
+        description={
+          confirmRemoveWs ? (
+            <span>
+              即将解绑 NAS 工作区 <strong className="text-vx-ink">{confirmRemoveWs.name}</strong>
+              。NAS 共享目录上的原始文件不会被删除，但 Vexel 本地的同步配置与该工作区对应的 CAS
+              快照版本记录将被一并清除。
+            </span>
+          ) : null
+        }
+        confirmText="确认移除"
+        danger
+        busy={removingWs}
+        onCancel={() => setConfirmRemoveWs(null)}
+        onConfirm={async () => {
+          if (!confirmRemoveWs) return;
+          setRemovingWs(true);
+          try {
+            await ctx.host.workspaces.remove(confirmRemoveWs.id);
+            ctx.host.toast("info", `已解绑 NAS 工作区：${confirmRemoveWs.name}`);
+            setConfirmRemoveWs(null);
+          } catch (err) {
+            ctx.host.toast("error", `移除失败: ${String(err)}`);
+          } finally {
+            setRemovingWs(false);
+          }
+        }}
+      />
     </div>
   );
 }

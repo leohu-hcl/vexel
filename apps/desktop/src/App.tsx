@@ -71,6 +71,7 @@ export default function App() {
     (s) => Object.values(s.statuses).filter((st) => st === "active").length,
   );
   const activityRail = useContributionRegistry((s) => s.activityRail);
+  const pluginCommands = useContributionRegistry((s) => s.commands);
   const pushToast = useToastStore((s) => s.push);
   const showContextMenu = useContextMenuStore((s) => s.show);
 
@@ -79,6 +80,7 @@ export default function App() {
   const activeWorkspace = useWorkspaceStore(
     (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null,
   );
+  const [mountedViewIds, setMountedViewIds] = useState<string[]>(() => [activeViewId]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [droppedVpkgPath, setDroppedVpkgPath] = useState<string | null>(null);
@@ -125,17 +127,67 @@ export default function App() {
     }
   }, [activityRail, activeViewId]);
 
-  // Global Ctrl+K Command Palette shortcut
+  const activeEntry = activityRail.find((r) => r.item.id === activeViewId) ?? activityRail[0];
+
+  // Keep visited views mounted (preserve gallery scroll/tree/filters & review selection across tab switches)
   useEffect(() => {
+    if (!activeEntry) return;
+    setMountedViewIds((prev) =>
+      prev.includes(activeEntry.item.id) ? prev : [...prev, activeEntry.item.id],
+    );
+  }, [activeEntry?.item.id]);
+
+  const mountedEntries = useMemo(() => {
+    const wanted = new Set(mountedViewIds);
+    if (activeEntry) wanted.add(activeEntry.item.id);
+    return activityRail.filter((r) => wanted.has(r.item.id));
+  }, [activityRail, mountedViewIds, activeEntry]);
+
+  // Global Ctrl+K Command Palette & registered command shortcuts (e.g. Ctrl+O)
+  useEffect(() => {
+    const matchesShortcut = (e: KeyboardEvent, shortcut: string): boolean => {
+      const tokens = shortcut
+        .trim()
+        .toLowerCase()
+        .split(/[\s+]+/)
+        .filter(Boolean);
+      if (tokens.length === 0) return false;
+      const needCtrl = tokens.includes("ctrl") || tokens.includes("cmd") || tokens.includes("meta");
+      const needShift = tokens.includes("shift");
+      const needAlt = tokens.includes("alt");
+      const keyToken = tokens.find(
+        (t) => t !== "ctrl" && t !== "cmd" && t !== "meta" && t !== "shift" && t !== "alt",
+      );
+      if (!keyToken) return false;
+      return (
+        (e.ctrlKey || e.metaKey) === needCtrl &&
+        e.shiftKey === needShift &&
+        e.altKey === needAlt &&
+        e.key.toLowerCase() === keyToken
+      );
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
+      if (paletteOpen || managerOpen) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      for (const reg of pluginCommands) {
+        if (reg.item.shortcut && matchesShortcut(e, reg.item.shortcut)) {
+          e.preventDefault();
+          void reg.item.run();
+          return;
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [pluginCommands, paletteOpen, managerOpen]);
 
   const hostCommands = useMemo<CommandRegistration[]>(
     () => [
@@ -154,8 +206,6 @@ export default function App() {
     ],
     [activityRail],
   );
-
-  const activeEntry = activityRail.find((r) => r.item.id === activeViewId) ?? activityRail[0];
 
   return (
     <div
@@ -249,14 +299,23 @@ export default function App() {
 
         <main className="flex-1 min-w-0 relative flex flex-col bg-vx-canvas vx-checkerboard overflow-auto">
           {activeEntry ? (
-            <PluginErrorBoundary
-              key={`${activeEntry.pluginId}:${activeEntry.item.id}`}
-              pluginId={activeEntry.pluginId}
-              slotName={`activityRail:${activeEntry.item.id}`}
-              onDisablePlugin={handleDisablePlugin}
-            >
-              <activeEntry.item.renderView workspace={activeWorkspace} />
-            </PluginErrorBoundary>
+            mountedEntries.map((entry) => {
+              const isCurrent = entry.item.id === activeEntry.item.id;
+              return (
+                <div
+                  key={`${entry.pluginId}:${entry.item.id}`}
+                  className={isCurrent ? "flex-1 min-h-0 flex flex-col" : "hidden"}
+                >
+                  <PluginErrorBoundary
+                    pluginId={entry.pluginId}
+                    slotName={`activityRail:${entry.item.id}`}
+                    onDisablePlugin={handleDisablePlugin}
+                  >
+                    <entry.item.renderView workspace={activeWorkspace} />
+                  </PluginErrorBoundary>
+                </div>
+              );
+            })
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground/94 text-vx-ink-soft text-[12.5px]">
               <span>当前没有已启用的工作台视图插件</span>

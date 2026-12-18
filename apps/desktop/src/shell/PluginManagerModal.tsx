@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   Button,
+  ConfirmDialog,
   Input,
   PermissionDialog,
   SegmentedControl,
@@ -71,6 +72,9 @@ export function PluginManagerModal({
 
   const [tab, setTab] = useState<"installed" | "marketplace" | "dev">("installed");
   const [pendingInstall, setPendingInstall] = useState<PendingInstall | null>(null);
+  const [pendingUninstall, setPendingUninstall] = useState<{ id: string; name: string } | null>(
+    null,
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [sidecars, setSidecars] = useState<SidecarRuntimeStatus[]>([]);
   const [indexUrl, setIndexUrl] = useState(
@@ -92,6 +96,22 @@ export function PluginManagerModal({
     if (!open) return;
     void refreshSidecars();
   }, [open, refreshSidecars]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (pendingUninstall) return; // ConfirmDialog handles its own Escape
+      e.preventDefault();
+      if (pendingInstall) {
+        setPendingInstall(null);
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, pendingInstall, pendingUninstall, onClose]);
 
   useEffect(() => {
     if (!open || !droppedVpkgPath) return;
@@ -344,7 +364,9 @@ export function PluginManagerModal({
                             variant="danger"
                             size="sm"
                             icon={<Trash2 className="w-3 h-3" />}
-                            onClick={() => void uninstallPlugin(id)}
+                            onClick={() =>
+                              setPendingUninstall({ id, name: rec.manifest.name })
+                            }
                           >
                             卸载
                           </Button>
@@ -510,6 +532,36 @@ export function PluginManagerModal({
           onApprove={() => void handleApproveInstall()}
         />
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingUninstall)}
+        title="确认卸载外部插件"
+        description={
+          pendingUninstall ? (
+            <span>
+              即将停用并卸载插件 <strong className="text-vx-ink">{pendingUninstall.name}</strong>
+              （<code className="vx-mono text-vx-ink">{pendingUninstall.id}</code>
+              ）。本地源码开发目录不会被删除，但已安装缓存与运行槽位将被清理。
+            </span>
+          ) : null
+        }
+        confirmText="确认卸载"
+        danger
+        busy={Boolean(pendingUninstall && busyId === pendingUninstall.id)}
+        onCancel={() => setPendingUninstall(null)}
+        onConfirm={async () => {
+          if (!pendingUninstall) return;
+          const targetId = pendingUninstall.id;
+          setBusyId(targetId);
+          try {
+            await uninstallPlugin(targetId);
+            await refreshSidecars();
+            setPendingUninstall(null);
+          } finally {
+            setBusyId(null);
+          }
+        }}
+      />
     </>
   );
 }

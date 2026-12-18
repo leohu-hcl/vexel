@@ -4,6 +4,7 @@ import {
   Check,
   CheckCheck,
   CheckSquare,
+  Copy,
   Eye,
   Folder,
   GitCompare,
@@ -130,6 +131,7 @@ interface QueueRowProps {
   onSelect: (idx: number) => void;
   onDoubleClick: (item: ReviewQueueItem) => void;
   onToggleCheck: (idx: number, shiftKey: boolean) => void;
+  onContextMenu: (e: React.MouseEvent, item: ReviewQueueItem, idx: number) => void;
 }
 
 const QueueRow = memo(function QueueRow({
@@ -141,6 +143,7 @@ const QueueRow = memo(function QueueRow({
   onSelect,
   onDoubleClick,
   onToggleCheck,
+  onContextMenu,
 }: QueueRowProps) {
   const meta = STATUS_META[item.status];
   return (
@@ -149,6 +152,7 @@ const QueueRow = memo(function QueueRow({
       tabIndex={0}
       onClick={() => onSelect(idx)}
       onDoubleClick={() => onDoubleClick(item)}
+      onContextMenu={(e) => onContextMenu(e, item, idx)}
       onKeyDown={(e) => {
         if (e.key === "Enter") onSelect(idx);
       }}
@@ -241,8 +245,10 @@ export function ReviewGateTab({
   const [undoStack, setUndoStack] = useState<UndoEntry[][]>([]);
   const [lastExternalSync, setLastExternalSync] = useState<string | null>(null);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const filteredItemsRef = useRef<ReviewQueueItem[]>([]);
   const lastCheckedIdxRef = useRef<number | null>(null);
   const userPickedModeRef = useRef(false);
   const skipNextLoadRef = useRef(false);
@@ -375,6 +381,7 @@ export function ReviewGateTab({
 
   const safeIdx = Math.min(selectedIdx, Math.max(0, filteredItems.length - 1));
   const current: ReviewQueueItem | null = filteredItems[safeIdx] ?? null;
+  filteredItemsRef.current = filteredItems;
 
   const rowVirtualizer = useVirtualizer({
     count: filteredItems.length,
@@ -603,9 +610,11 @@ export function ReviewGateTab({
     }
   }, [ctx, workspace.id, undoStack, applyLocalPatches]);
 
-  // Keyboard review workflow: J / K / A / R / S / Ctrl+Z
+  // Keyboard review workflow: J / K / A / R / S / Ctrl+Z (guarded when tab is hidden or dialog open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!rootRef.current || rootRef.current.offsetParent === null) return;
+      if (document.querySelector('[role="dialog"], [data-context-menu="true"]')) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 
@@ -649,16 +658,79 @@ export function ReviewGateTab({
           title: item.relPath,
         });
       } else {
-        ctx.host.selection.openInspect(item.asset);
+        ctx.host.selection.openInspect(
+          item.asset,
+          filteredItemsRef.current.map((it) => it.asset),
+        );
       }
     },
     [ctx],
   );
 
+  const handleRowContextMenu = useCallback(
+    (e: React.MouseEvent, item: ReviewQueueItem, idx: number) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setSelectedIdx(idx);
+      ctx.host.showContextMenu(e.clientX, e.clientY, [
+        { type: "header", label: item.relPath },
+        {
+          label: "放行",
+          shortcut: "A",
+          icon: <Check className="w-3.5 h-3.5 text-vx-ok" />,
+          onClick: () => void applyStatus(item, "approved", item.humanNote),
+        },
+        {
+          label: "打回返修",
+          shortcut: "R",
+          icon: <X className="w-3.5 h-3.5 text-vx-danger" />,
+          onClick: () => void applyStatus(item, "rejected", item.humanNote),
+        },
+        {
+          label: "标为已同步",
+          shortcut: "S",
+          icon: <CheckCheck className="w-3.5 h-3.5 text-vx-studio" />,
+          onClick: () => void applyStatus(item, "synced", item.humanNote),
+        },
+        {
+          label: "忽略",
+          onClick: () => void applyStatus(item, "ignored", item.humanNote),
+        },
+        {
+          label: "重置为待审核",
+          onClick: () => void applyStatus(item, "pending", item.humanNote),
+        },
+        { type: "separator" },
+        {
+          label: item.oldAsset ? "进入 4 模式视觉 Diff" : "在专业舞台检视",
+          icon: item.oldAsset ? (
+            <GitCompare className="w-3.5 h-3.5 text-vx-studio" />
+          ) : (
+            <Eye className="w-3.5 h-3.5 text-vx-studio" />
+          ),
+          onClick: () => openInStage(item),
+        },
+        {
+          label: "复制相对路径",
+          icon: <Copy className="w-3.5 h-3.5 text-vx-ink-muted" />,
+          onClick: () => {
+            if (navigator.clipboard?.writeText) {
+              void navigator.clipboard
+                .writeText(item.relPath)
+                .then(() => ctx.host.toast("success", `已复制路径：${item.relPath}`))
+                .catch(() => ctx.host.toast("error", "写入剪贴板失败"));
+            }
+          },
+        },
+      ]);
+    },
+    [ctx, applyStatus, openInStage],
+  );
+
   const stats = data?.stats;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
+    <div ref={rootRef} className="flex-1 min-h-0 flex flex-col">
       {/* Top toolbar */}
       <div className="px-4 py-2 border-b border-vx-line bg-vx-rail/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 flex-wrap">
@@ -942,6 +1014,7 @@ export function ReviewGateTab({
                         onSelect={setSelectedIdx}
                         onDoubleClick={openInStage}
                         onToggleCheck={handleToggleCheck}
+                        onContextMenu={handleRowContextMenu}
                       />
                     </div>
                   );

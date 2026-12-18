@@ -16,3 +16,4 @@ export {
   type StatusTone,
 } from "./components/StudioChrome";
 export { PermissionDialog, type PermissionItem } from "./components/PermissionDialog";
+export { ConfirmDialog, type ConfirmDialogProps } from "./components/ConfirmDialog";
