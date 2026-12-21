@@ -47,7 +47,7 @@ flowchart TB
 
     subgraph L1["L1 通用基础设施 & 无横向依赖的领域插件 Crates"]
         Infra["vexel-media-core / vexel-primitives / vexel-rpc-bridge"]
-        Domain["vexel-plugin-* (local / media / ocr / snapshot / nas / review / agent)"]
+        Domain["vexel-plugin-* (local / media / ocr / snapshot / nas / review)"]
     end
 
     subgraph L0["L0 零业务微内核 crates/vexel-kernel"]
@@ -297,20 +297,28 @@ export interface AssetActionRegistration {
 | `registerStatusBadge` | 画廊缩略图卡片角标 / 列表行状态列 | 按插件启停动态渲染审核状态圆点、AI 风险标记或版本变更角标 |
 | 声明式 `contributes.contextMenus` | 配合 `manifest.json` 静态声明 | 懒加载插件在激活前即可在右键菜单占位展示 |
 
-### 2.4 内置插件扩展点注册全景表
+### 2.4 官方插件扩展点注册全景表
+
+**核心内置插件（主仓 Tier 0，7 个）：**
 
 | 插件 ID | 名称 | ActivityRail (`order`) | InspectorPanel (`order`) | Viewer (`priority`) | CanvasTool (`order`) | Settings / Action 扩展 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `vexel.workspace.local` | 本地目录与零配置启动台 | `launchpad` (`10`) | — | — | — | WorkspaceAction: `open-folder` (`10`), `compare-files` (`30`), `compare-folders` (`40`) |
 | `vexel.viewer.image-diff` | 图像画廊与 4 模式视觉 Diff | `image-diff` (`20`) | `image-diff.telemetry` (`10`) | — | — | — |
 | `vexel.versioning` | CAS 快照与版本时间轴 | `versioning` (`25`) | `file-history` (`60`) | — | — | SettingsSection: `cas-governance` (`storage`/`20`); ToolbarAction: `gallery-snapshot` (`20`); AssetAction: `hydrate` (`20`) |
-| `vexel.workflow.review` | 审核门禁、切图体检与 Unity 同步 | `workflow-review` (`30`) | `workflow-review.gate` (`25`) | — | — | — |
-| `vexel.workflow.agent` | AI Agent 多 CLI 联合审图 | `workflow-agent` (`35`) | `workflow-agent.inspect` (`30`) | — | — | — |
-| `vexel.viewer.spine` | Spine 3.8–4.3 WebGL 播放器 | — | — | `spine-webgl` (`100`), `spine-webgl-json` (`70`) | — | — |
+| `vexel.workflow.review` | 审核门禁、切图体检与 Unity 同步 | `workflow-review` (`30`) | `workflow-review.gate` (`25`) | — | — | Intent: `review.applyVerdict` |
 | `vexel.viewer.rich-formats` | 多格式专业预览 | — | `psd-layers` (`20`) | `rich-font`/`audio`/`video` (`90`), `rich-text` (`60`) | `sequence-player` (`40`, `stage`) | — |
 | `vexel.tools.canvas` | 画布专业工具套件 | — | `nine-slice` (`30`), `annotation` (`40`), `ocr` (`50`) | — | `nine-slice` (`10`), `annotation` (`20`), `ocr` (`30`) | — |
 | `vexel.workspace.nas` | NAS 共享目录同步源 | `nas-sync` (`82`) | — | — | — | WorkspaceAction: `bind-source` (`20`) |
-| `vexel.tools.diagnostics` | L3 插件沙箱自检面板 | `diagnostics` (`90`, 仅 `Ctrl+K` 入口) | — | — | — | — |
+
+**官方外部扩展插件（托管于 `leohu-hcl/vexel-plugins`，`.vpkg` 按需安装与热更新）：**
+
+| 插件 ID | 形态 | 名称 | 主要扩展点 |
+| --- | --- | --- | --- |
+| `com.leohu.nas-push` | Tier 2 Sidecar | 本地资产推送到 NAS | ActivityRail `nas-push` (`40`)、画廊工具栏 & 右键单文件推送 |
+| `vexel.workflow.agent` | Tier 2 Sidecar | AI Agent 多 CLI 联合审图 | ActivityRail `workflow-agent` (`35`)、InspectorPanel `workflow-agent.inspect` (`30`) |
+| `vexel.viewer.spine` | Tier 1 ESM | Spine 3.8–4.3 WebGL 播放器 | Viewer `spine-webgl` (`100`), `spine-webgl-json` (`70`) |
+| `vexel.tools.diagnostics` | Tier 1 ESM | L3 插件沙箱自检面板 | ActivityRail `diagnostics` (`90`, 仅 `Ctrl+K` 入口) |
 
 ### 2.5 视觉规范与 UI 红线
 
@@ -381,7 +389,6 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | `vexel://large-cache-progress` | `asset.cacheLargeFile` | `LargeCacheProgressEvent`（大文件单槽下载实时字节/速度/百分比进度） |
 | `vexel:nas-poll-event` | NAS 后台巡检线程 | `NasPollResult`（仅当 `vexel.workspace.nas` 启用时触发） |
 | `vexel:review-external-change` | `reviews.db` WAL 监听 | `{ dataVersion: number; timestampMs: number }`（CLI 修改审核表后通知桌面端刷新） |
-| `vexel:agent-stream` | `agent.runSingle` / `runDirectory` | `AgentStreamEvent`（本地 AI CLI 实时流式输出与工具调用日志） |
 
 ---
 
@@ -389,7 +396,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 
 ### 4.1 9 项系统能力（`Capability`）
 
-所有插件（**包含 Tier 0 内置插件与外部 `.vpkg` 插件**）在每次 `ctx.host.call` 时均由 Rust `CapabilityGatekeeper::require(plugin_id, cap)` 强制校验其声明并获批的能力；此外，`snapshot.*`、`nas.*`、`review.*`、`agent.*` 领域命名空间同时受所属核心插件启用状态守卫（停用后对应后端路由与后台监听均立即停止工作）。外部插件安装前还必须通过宿主 `PermissionDialog` 经用户逐项授权并持久化至 `PluginRegistry`。
+所有插件（**包含 Tier 0 内置插件与外部 `.vpkg` 插件**）在每次 `ctx.host.call` 时均由 Rust `CapabilityGatekeeper::require(plugin_id, cap)` 强制校验其声明并获批的能力；此外，`snapshot.*`、`nas.*`、`review.*` 领域命名空间同时受所属核心插件启用状态守卫（停用后对应后端路由与后台监听均立即停止工作）。外部插件安装前还必须通过宿主 `PermissionDialog` 经用户逐项授权并持久化至 `PluginRegistry`。
 
 | Capability | 风险级别 | 权限说明 |
 | --- | --- | --- |
@@ -415,7 +422,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | **`image`** | `convert` | `image:primitives` + `fs:workspace-write` | 批量转换为 WebP / PNG / JPEG（可选最大边长缩放），受路径清洗保护 |
 | **`local`** | `openFolder`, `scan`, `createAdhocDiff`, `loadAdhocDiff` | `fs:workspace-read` | 本地目录直连扫描、大文件缓存状态标注与临时双图/双目录对比 |
 | **`asset`** | `exportFile`, `cacheLargeFile`, `evictLargeCache` | `assets:read` | 导出原文件到本地路径、大文件单槽下载缓存（带进度事件）与缓存清理 |
-| **`media`** | `pixelDiff`, `inspectPsd`, `renderPsdLayers` | `image:primitives` | 像素差计算、PSD/PSB 结构解析与实时图层显隐合成（均通过 `vexel://` 临时流式 `AssetRef` 返回，零 Base64） |
+| **`media`** | `pixelDiff`, `inspectPsd`, `renderPsdLayers` | `image:primitives` | 像素差计算（支持 `__ext:<pluginId>` 指向插件 `.cache/` 内的虚拟资产）、PSD/PSB 结构解析与实时图层显隐合成（均通过 `vexel://` 流式返回，零 Base64） |
 | **`ocr`** | `status`, `recognize` | `image:primitives` | 查询本地 PP-OCRv5 模型状态与离线图片文字识别 |
 | **`ocr`** | `downloadModels` | `http:fetch` | 下载本地 PP-OCRv5 ONNX 模型文件 |
 | **`snapshot`** | `config`, `listRevisions`, `getBaseline`, `listEntries`, `diff`, `fileHistory`, `stats`, `verifyCas` | `assets:read`（需 `vexel.versioning` 已启用） | 读取快照版本、跨版本 Diff、单文件演变历史与 CAS 完整性校验 |
@@ -427,11 +434,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | **`review`** | `generateReport` | `assets:read`（写文件额外需 `fs:workspace-write`） | 生成独立 HTML / Markdown 审核报告 |
 | **`review`** | `executeSync` | `fs:workspace-write`（发通知额外检查 `http:fetch`） | 执行资产裁边/4 像素对齐/Unity `.meta` 回写与备份同步 |
 | **`review`** | `sendWebhook` | `http:fetch`（需 `vexel.workflow.review` 已启用） | 推送飞书 / 企微 / 钉钉 / 通用 Webhook 通知 |
-| **`agent`** | `getConfig`, `listItemReviews`, `listDirectoryReviews` | `assets:read`（需 `vexel.workflow.agent` 已启用） | 读取 AI 审图配置及历史审图记录 |
-| **`agent`** | `setConfig` | `assets:read` + `storage:plugin-kv`（需 `vexel.workflow.agent` 已启用） | 保存 AI 审图全局配置 |
-| **`agent`** | `detectTools`, `fetchModels`, `testTool`, `cancel` | `process:sidecar`（需 `vexel.workflow.agent` 已启用） | 探测本地 AI CLI、拉取模型列表、连通性测试与取消运行 |
-| **`agent`** | `runSingle`, `runDirectory` | `process:sidecar` + `fs:workspace-read`（需 `vexel.workflow.agent` 已启用） | 单图/对比图及整包目录多 CLI 联合审图（流式推送 `vexel:agent-stream`） |
-| **`rpc`** | `<任意自定义方法名>` | `process:sidecar` | Tier 2 插件专属：将调用转发至插件自带的 JSON-RPC 2.0 Sidecar 进程 |
+| **`rpc`** | `<任意自定义方法名>` | `process:sidecar` | Tier 2 插件专属：将调用转发至插件自带的 JSON-RPC 2.0 Sidecar 进程（如 `com.leohu.nas-push`、`vexel.workflow.agent`） |
 
 ### 4.3 运行时崩溃隔离
 
@@ -447,7 +450,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 
 | 等级 | `tier` 值 | 适用场景 | 前端加载方式 | 后端运行方式 |
 | --- | --- | --- | --- | --- |
-| **Tier 0 内置插件** | `"built_in"` | 官方核心工作台模块 | 统一以 `plugins/*/manifest.json` 为单一事实源；核心插件启动激活，专用插件（Spine / 多格式预览 / 沙箱自检）通过 `() => import(...)` + `activationEvents` 按需懒激活 | 进程内 `BackendPlugin` 自注册到 `vexel-runtime`，仍经由 `CapabilityGatekeeper` 鉴权 |
+| **Tier 0 内置插件** | `"built_in"` | 官方核心工作台底座模块（7 个） | 统一以 `plugins/*/manifest.json` 为单一事实源；核心模块启动激活，专用模块（如多格式预览）通过 `() => import(...)` + `activationEvents` 按需懒激活 | 进程内 `BackendPlugin` 自注册到 `vexel-runtime`，仍经由 `CapabilityGatekeeper` 鉴权 |
 | **Tier 1 外部纯 ESM** | `"external_esm"` | 90% 第三方工具插件（批量处理、格式检查、自定义预览器、报告导出等） | 经 `vexel://plugin/{id}/{entry}` 原生 ESM 动态加载，消费 `window.__VEXEL_SHARED__` | 复用宿主 Rust 原语（`kv` / `fs` / `image` 等）或浏览器 WASM/Worker |
 | **Tier 2 外部 Sidecar** | `"external_bridge"` | 需要对接外部系统或私有 SDK（Git、Perforce、SVN、DCC、内部中台等） | 同 Tier 1 | 独立进程外 JSON-RPC 2.0 stdio Sidecar，通过 `ctx.host.call("rpc", method, params)` 调用 |
 
@@ -511,12 +514,13 @@ const { Button, Input, InspectorSection, StatusPill } = uiKit;
 - **二进制资产零 Base64 铁律**：严禁在 JSON-RPC 响应中内联 Base64 图片。Sidecar 应将二进制文件物化至 `${VEXEL_PLUGIN_DIR}/.cache/...` 并返回相对路径 `cacheRelPath`，前端构造如下 `AssetRef` 交由宿主 `vexel://` 流式解码与缩略图缓存：
   ```js
   const assetRef = {
-    workspaceId: "ext",
-    relPath: "UI/icon.png",
+    workspaceId: `__ext:${ctx.pluginId}`,
+    relPath: cacheRelPath, // 必须位于 .cache/ 下（如 ".cache/compare/remote.png"）
     locator: { kind: "virtual", pluginId: ctx.pluginId, uri: cacheRelPath },
   };
   const previewUrl = ctx.host.assetUrl("preview", assetRef);
   ```
+- **热升级保留数据约定**：插件运行期状态与缓存应分别写入 `${VEXEL_PLUGIN_DIR}/.data/` 与 `${VEXEL_PLUGIN_DIR}/.cache/`。宿主在 `install_vpkg` 覆盖升级同 ID 插件时会自动先停用旧 Sidecar 并保留 `.data/` 与 `.cache/` 目录（同时拒绝 `.vpkg` 压缩包直接包含 `.data/` 或 `.cache/` 条目）。
 
 ### 5.5 插件生命周期
 
@@ -615,8 +619,9 @@ npm run v2:pack:plugins
 ```
 
 分发与安装方式：
+- **官方静态市场索引**（桌面端已预填）：`https://leohu-hcl.github.io/vexel-plugins/marketplace-index.json`（源码托管于 `leohu-hcl/vexel-plugins`，支持纯零构建 ESM 与基于 `esbuild` 的 React/TS 共享运行时构建）。打开「插件管理器 → 插件市场索引」会自动拉取，并支持一键安装与保留 `.data/` 数据的原地热升级。
 - **拖拽安装**：将任意 `.vpkg` 文件直接拖入 Vexel 窗口即可唤起权限审阅并热安装。
-- **静态市场索引**：将 `marketplace-index.json` 与 `.vpkg` 文件托管于团队内网静态 HTTP 服务或 GitHub Releases，用户在「插件管理器 → 插件市场索引」填入索引地址即可一键安装与更新。
+- **团队内网 / 自定义源**：可将任意 `marketplace-index.json` 与 `.vpkg` 托管于内网 HTTP 服务或本地目录，在市场索引输入框替换即可。
 
 ### 6.4 仓库参考样板
 
