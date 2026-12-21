@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use vexel_kernel::{AssetEntry, AssetKind};
-use vexel_plugin_media::extension_lower;
+use vexel_media_core::extension_lower;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

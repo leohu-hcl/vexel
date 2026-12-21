@@ -1,0 +1,23 @@
+{
+  "id": "vexel.viewer.spine",
+  "name": "Spine 3.8–4.3 WebGL 骨骼动画播放器",
+  "version": "2.0.0",
+  "apiVersion": "1.0",
+  "tier": "built_in",
+  "author": "Vexel Core",
+  "description": "自动识别骨骼版本、配对同目录图集与贴图页，支持动作/皮肤/倍速/PMA/骨骼线框与抓帧。",
+  "activationEvents": [
+    "onAssetKind:spine",
+    "onFileExt:skel",
+    "onFileExt:atlas",
+    "onFileExt:skel.bytes",
+    "onFileExt:atlas.txt",
+    "onFileExt:json"
+  ],
+  "capabilities": [
+    "assets:read",
+    "fs:workspace-read",
+    "clipboard:write",
+    "ui:toast"
+  ]
+}

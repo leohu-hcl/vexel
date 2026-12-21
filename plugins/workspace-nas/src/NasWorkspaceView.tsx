@@ -30,14 +30,13 @@ import {
   StatusPill,
   ViewHeader,
 } from "@vexel/ui-kit";
+import type { PluginContext, WorkspaceConfig } from "@vexel/sdk";
 import type {
   NasHealthResult,
   NasPollResult,
   NasTriggerMode,
   NasWorkspaceSettings,
-  PluginContext,
-  WorkspaceConfig,
-} from "@vexel/sdk";
+} from "./types";
 
 function readNasSettings(ws: WorkspaceConfig): NasWorkspaceSettings {
   const s = ws.settings as Partial<NasWorkspaceSettings>;
@@ -115,17 +114,17 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
 
   const hasLaunchpad = useMemo(() => {
     void contribTick;
-    return ctx.host.contributions.hasView("launchpad");
+    return ctx.host.intents.canHandle("workspace.openGallery");
   }, [contribTick, ctx]);
 
   const hasVersioning = useMemo(() => {
     void contribTick;
-    return ctx.host.contributions.hasView("versioning");
+    return ctx.host.intents.canHandle("versioning.openTimeline");
   }, [contribTick, ctx]);
 
   const hasReview = useMemo(() => {
     void contribTick;
-    return ctx.host.contributions.hasView("workflow-review");
+    return ctx.host.intents.canHandle("review.openGate");
   }, [contribTick, ctx]);
 
   const updateNewPath = (nextPath: string) => {
@@ -698,7 +697,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         icon={<Grid2X2 className="w-3 h-3" />}
                         onClick={() => {
                           ctx.host.workspaces.setActive(ws.id);
-                          ctx.host.focusView("launchpad");
+                          void ctx.host.intents.invoke("workspace.openGallery");
                         }}
                       >
                         浏览资产
@@ -729,7 +728,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         icon={<History className="w-3 h-3" />}
                         onClick={() => {
                           ctx.host.workspaces.setActive(ws.id);
-                          ctx.host.focusView("versioning");
+                          void ctx.host.intents.invoke("versioning.openTimeline");
                         }}
                       >
                         时间轴
@@ -742,7 +741,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         icon={<ClipboardCheck className="w-3 h-3" />}
                         onClick={() => {
                           ctx.host.workspaces.setActive(ws.id);
-                          ctx.host.focusView("workflow-review");
+                          void ctx.host.intents.invoke("review.openGate");
                         }}
                       >
                         审核门禁

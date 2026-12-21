@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::WorkspaceConfig;
 use crate::error::{KernelError, KernelResult};
+use crate::path::normalize_os_path;
 use crate::registry::sanitize_rel_subpath;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -128,7 +129,7 @@ impl WorkspaceStore {
                 return Ok(hit.clone());
             }
         }
-        let root_norm = normalize_root_path(raw_root);
+        let root_norm = normalize_os_path(raw_root);
         let canon = fs::canonicalize(&root_norm)?;
         if let Ok(mut cache) = self.root_canon_cache.write() {
             cache.insert(cache_key.to_string(), canon.clone());
@@ -209,24 +210,5 @@ impl WorkspaceStore {
             .map_err(|e| KernelError::Internal(e.to_string()))?;
         fs::write(&self.state_file, json)?;
         Ok(())
-    }
-}
-
-fn normalize_root_path(raw: &str) -> PathBuf {
-    let trimmed = raw.trim().trim_matches('"');
-    #[cfg(windows)]
-    {
-        let replaced = trimmed.replace('/', "\\");
-        if replaced.starts_with(r"\\?\") {
-            return PathBuf::from(replaced);
-        }
-        if let Some(unc_rest) = replaced.strip_prefix(r"\\") {
-            return PathBuf::from(format!(r"\\?\UNC\{unc_rest}"));
-        }
-        PathBuf::from(replaced)
-    }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from(trimmed)
     }
 }

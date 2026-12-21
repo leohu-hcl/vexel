@@ -17,9 +17,19 @@ const versioningPlugin: VexelPlugin = {
       id: "versioning",
       title: "版本时间轴",
       shortLabel: "版本",
+      roles: ["timeline"],
+      handlesIntents: ["versioning.openTimeline"],
       icon: <History className="w-4 h-4" />,
       order: 25,
       renderView: () => <VersioningView ctx={ctx} />,
+    });
+
+    ctx.registerWorkspaceBadge({
+      id: "cas-badge",
+      label: "CAS",
+      tone: "accent",
+      order: 10,
+      when: (ws) => ws.versionProvider === "snapshot",
     });
 
     ctx.registerInspectorPanel({

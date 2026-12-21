@@ -18,9 +18,12 @@ use walkdir::WalkDir;
 
 use vexel_kernel::{
     AssetEntry, AssetKind, AssetLocator, AssetRef, ChangeKind, DiffBundle, DiffEntry, KernelError,
-    KernelResult, RevisionMeta, VersionProvider,
+    KernelResult, RevisionMeta, SnapshotAttachSettings, SnapshotIngestOutcome,
+    SnapshotPreviewSummary, SnapshotRevisionBrief, SnapshotService, StorageContributor,
+    StorageContributorAction, StorageContributorReport, StorageMetricCard, VersionProvider,
+    WorkspaceConfig,
 };
-use vexel_plugin_media::{classify_asset, extension_lower, probe_dimensions_fast};
+use vexel_media_core::{classify_asset, extension_lower, probe_dimensions_fast};
 
 pub mod diff;
 pub use diff::{compute_revision_diff, count_diff_stats};
@@ -1818,6 +1821,370 @@ impl SnapshotEngine {
             remaining_bytes,
             duration_ms: start.elapsed().as_millis() as u64,
         })
+    }
+}
+
+impl From<RevisionSummary> for SnapshotRevisionBrief {
+    fn from(r: RevisionSummary) -> Self {
+        Self {
+            id: r.id,
+            workspace_id: r.workspace_id,
+            seq_no: r.seq_no,
+            label: r.label,
+            note: r.note,
+            trigger_kind: r.trigger_kind,
+            created_ms: r.created_ms,
+            is_baseline: r.is_baseline,
+            total_files: r.total_files,
+            total_bytes: r.total_bytes,
+            added: r.added,
+            modified: r.modified,
+            deleted: r.deleted,
+            renamed: r.renamed,
+        }
+    }
+}
+
+impl SnapshotService for SnapshotEngine {
+    fn sync_workspace_settings(
+        &self,
+        workspace_id: &str,
+        settings: SnapshotAttachSettings,
+    ) -> KernelResult<()> {
+        let mut cfg = self.get_config(workspace_id)?;
+        cfg.large_file_threshold_mb = settings.large_file_threshold_mb;
+        cfg.stability_window_secs = settings.stability_window_secs;
+        if !settings.ignore_globs.is_empty() {
+            cfg.ignore_globs = settings.ignore_globs;
+        }
+        self.attach_workspace(cfg)?;
+        Ok(())
+    }
+
+    fn preview_changes(
+        &self,
+        workspace_id: &str,
+        root: &Path,
+        force_strict: bool,
+    ) -> KernelResult<SnapshotPreviewSummary> {
+        let p = self.scan_preview(workspace_id, root, force_strict)?;
+        Ok(SnapshotPreviewSummary {
+            has_changes: p.has_changes,
+            added: p.added,
+            modified: p.modified,
+            deleted: p.deleted,
+            renamed: p.renamed,
+            skipped_unstable: p.skipped_unstable,
+        })
+    }
+
+    fn ingest_snapshot(
+        &self,
+        workspace_id: &str,
+        root: &Path,
+        note: &str,
+        trigger_kind: &str,
+        force_strict: bool,
+        allow_empty_diff: bool,
+    ) -> KernelResult<SnapshotIngestOutcome> {
+        let res = self.create_snapshot(
+            workspace_id,
+            root,
+            note,
+            trigger_kind,
+            force_strict,
+            allow_empty_diff,
+        )?;
+        Ok(SnapshotIngestOutcome {
+            created: res.created,
+            revision: res.revision.map(SnapshotRevisionBrief::from),
+            skipped_unstable: res.skipped_unstable,
+        })
+    }
+
+    fn resolve_cas_blob(&self, sha256: &str) -> KernelResult<PathBuf> {
+        SnapshotEngine::resolve_cas_blob(self, sha256)
+    }
+
+    fn list_revision_ids(&self, workspace_id: &str) -> KernelResult<Vec<(String, String)>> {
+        let revs = self.list_revisions_sync(workspace_id)?;
+        Ok(revs.into_iter().map(|r| (r.id, r.label)).collect())
+    }
+
+    fn list_revision_entries(
+        &self,
+        workspace_id: &str,
+        rev_id: &str,
+        root_hint: Option<&Path>,
+    ) -> KernelResult<Vec<AssetEntry>> {
+        SnapshotEngine::list_revision_entries(self, workspace_id, rev_id, root_hint)
+    }
+
+    fn diff_revisions(
+        &self,
+        workspace_id: &str,
+        from_rev: &str,
+        to_rev: &str,
+        root_hint: Option<&Path>,
+    ) -> KernelResult<(Option<String>, String, Vec<DiffEntry>)> {
+        let d = self.diff_revisions_sync(workspace_id, from_rev, to_rev, root_hint)?;
+        Ok((d.from_rev.map(|r| r.id), d.to_rev.id, d.items))
+    }
+
+    fn effective_large_threshold_mb(&self, ws: &WorkspaceConfig) -> u64 {
+        if let Some(mb) = ws
+            .settings
+            .get("largeFileThresholdMb")
+            .and_then(|v| v.as_u64())
+        {
+            if mb > 0 {
+                return mb;
+            }
+        }
+        if ws.version_provider.is_some() {
+            if let Ok(cfg) = self.get_config(&ws.id) {
+                if cfg.large_file_threshold_mb > 0 {
+                    return cfg.large_file_threshold_mb;
+                }
+            }
+        }
+        50
+    }
+
+    fn annotate_large_cache(&self, ws: &WorkspaceConfig, entries: &mut [AssetEntry]) {
+        let threshold_mb = self.effective_large_threshold_mb(ws);
+        let threshold_bytes = threshold_mb.saturating_mul(1024 * 1024);
+        let cached_map = self.list_large_cache_map(&ws.id).unwrap_or_default();
+
+        for entry in entries.iter_mut() {
+            let rel = &entry.asset_ref.rel_path;
+            let is_large = threshold_bytes > 0 && entry.size_bytes >= threshold_bytes;
+            if let Some(rec) = cached_map.get(rel) {
+                let blob_ok = self
+                    .resolve_cas_blob(&rec.sha256)
+                    .map(|p| p.is_file())
+                    .unwrap_or(false);
+                if blob_ok
+                    && rec.size_bytes == entry.size_bytes
+                    && rec.modified_ms == entry.modified_ms
+                {
+                    entry.asset_ref.locator = AssetLocator::Cas {
+                        vault_id: ws.id.clone(),
+                        sha256: rec.sha256.clone(),
+                    };
+                    entry.asset_ref.content_hash = Some(rec.sha256.clone());
+                    entry
+                        .extra
+                        .insert("largeCacheState".into(), serde_json::json!("cached"));
+                    entry
+                        .extra
+                        .insert("largeCacheSha256".into(), serde_json::json!(rec.sha256));
+                    entry
+                        .extra
+                        .insert("largeCacheThresholdMb".into(), serde_json::json!(threshold_mb));
+                    entry
+                        .extra
+                        .insert("largeCacheCachedMs".into(), serde_json::json!(rec.cached_ms));
+                } else if blob_ok {
+                    entry
+                        .extra
+                        .insert("largeCacheState".into(), serde_json::json!("stale"));
+                    entry
+                        .extra
+                        .insert("largeCacheSha256".into(), serde_json::json!(rec.sha256));
+                    entry
+                        .extra
+                        .insert("largeCacheThresholdMb".into(), serde_json::json!(threshold_mb));
+                    entry
+                        .extra
+                        .insert("largeCacheCachedMs".into(), serde_json::json!(rec.cached_ms));
+                } else if is_large {
+                    entry
+                        .extra
+                        .insert("largeCacheState".into(), serde_json::json!("uncached"));
+                    entry
+                        .extra
+                        .insert("largeCacheThresholdMb".into(), serde_json::json!(threshold_mb));
+                }
+            } else if is_large {
+                entry
+                    .extra
+                    .insert("largeCacheState".into(), serde_json::json!("uncached"));
+                entry
+                    .extra
+                    .insert("largeCacheThresholdMb".into(), serde_json::json!(threshold_mb));
+            }
+        }
+    }
+
+    fn cache_large_file(
+        &self,
+        workspace_id: &str,
+        rel_path: &str,
+        source_root: &Path,
+        threshold_mb: u64,
+        force: bool,
+        on_progress: &(dyn Fn(u64, u64, &str) + Send + Sync),
+    ) -> KernelResult<serde_json::Value> {
+        let res = self.cache_large_file_with_progress(
+            workspace_id,
+            rel_path,
+            source_root,
+            threshold_mb,
+            force,
+            |copied, total, phase| on_progress(copied, total, phase),
+        )?;
+        serde_json::to_value(res).map_err(|e| KernelError::Internal(e.to_string()))
+    }
+
+    fn evict_large_cache(
+        &self,
+        workspace_id: Option<&str>,
+        rel_path: Option<&str>,
+    ) -> KernelResult<serde_json::Value> {
+        let report = SnapshotEngine::evict_large_cache(self, workspace_id, rel_path)?;
+        serde_json::to_value(report).map_err(|e| KernelError::Internal(e.to_string()))
+    }
+
+    fn delete_workspace_data(&self, workspace_id: &str) -> KernelResult<()> {
+        SnapshotEngine::delete_workspace_data(self, workspace_id)
+    }
+}
+
+fn format_bytes_human(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+impl StorageContributor for SnapshotEngine {
+    fn contributor_id(&self) -> &'static str {
+        "cas-snapshots"
+    }
+
+    fn plugin_id(&self) -> &'static str {
+        "vexel.versioning"
+    }
+
+    fn checkpoint_wal(&self) -> KernelResult<()> {
+        SnapshotEngine::checkpoint_wal(self)
+    }
+
+    fn inspect_storage(&self) -> KernelResult<StorageContributorReport> {
+        let health = self.inspect_storage_health()?;
+        let db_bytes = fs::metadata(self.root_dir().join("snapshots.db"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let orphan_suffix = if health.orphan_files > 0 {
+            format!("，含 {} 个孤立文件", health.orphan_files)
+        } else {
+            String::new()
+        };
+        let residual_summary = format!("{} 个快照对象{}", health.snapshot_blobs, orphan_suffix);
+        let residual_detail = "检测到数据目录的 snapshots/objects 中仍保留此前创建的历史快照文件。如需查看版本时间轴或执行完整校验，可在插件管理器重新启用版本插件。".to_string();
+
+        let metrics = vec![StorageMetricCard {
+            id: "large-cache".into(),
+            label: "大文件本地缓存".into(),
+            bytes: health.large_cache_bytes,
+            subtitle: format!(
+                "{} 项单槽缓存 · 大 PSD / 远端大文件本地副本",
+                health.large_cache_files
+            ),
+            action_id: Some("clear_large_cache".into()),
+            action_label: Some("清理缓存".into()),
+            action_disabled: health.large_cache_files == 0,
+        }];
+
+        let mut residual_actions = Vec::new();
+        if health.orphan_files > 0 {
+            let orphan_fmt = format_bytes_human(health.orphan_bytes);
+            residual_actions.push(StorageContributorAction {
+                id: "gc_orphans".into(),
+                label: format!("回收孤立历史对象 ({} · {})", health.orphan_files, orphan_fmt),
+                danger: true,
+                confirm_title: Some("确认回收孤立历史对象".into()),
+                confirm_description: Some(format!(
+                    "即将删除 {} 个未被任何历史快照引用的孤立对象文件，预计释放 {}。现有大文件本地缓存不受影响。",
+                    health.orphan_files, orphan_fmt
+                )),
+            });
+        }
+
+        let details = serde_json::to_value(&health).unwrap_or(serde_json::Value::Null);
+
+        Ok(StorageContributorReport {
+            id: self.contributor_id().into(),
+            plugin_id: self.plugin_id().into(),
+            label: "已停用版本插件的历史快照数据".into(),
+            disk_bytes: health.disk_bytes,
+            db_bytes,
+            has_residual_data: health.snapshot_blobs > 0
+                || health.snapshot_bytes > 0
+                || health.orphan_files > 0,
+            residual_bytes: health.snapshot_bytes + health.orphan_bytes,
+            residual_summary,
+            residual_detail,
+            metrics,
+            residual_actions,
+            details,
+        })
+    }
+
+    fn run_storage_action(
+        &self,
+        action: &str,
+        _payload: serde_json::Value,
+    ) -> KernelResult<serde_json::Value> {
+        match action {
+            "clear_large_cache" => {
+                let rep = self.evict_large_cache(None, None)?;
+                let message = format!(
+                    "已清理 {} 项大文件本地缓存（删除 {} 个未引用对象，释放 {}）",
+                    rep.evicted_entries,
+                    rep.removed_blobs,
+                    format_bytes_human(rep.reclaimed_bytes)
+                );
+                Ok(serde_json::json!({
+                    "message": message,
+                    "tone": "success",
+                    "report": rep,
+                }))
+            }
+            "gc_orphans" => {
+                let rep = self.gc_orphans()?;
+                let (tone, message) = if rep.removed_files > 0 {
+                    (
+                        "success",
+                        format!(
+                            "已回收 {} 个未引用历史对象，释放 {}",
+                            rep.removed_files,
+                            format_bytes_human(rep.reclaimed_bytes)
+                        ),
+                    )
+                } else {
+                    ("info", "暂无可回收的孤立历史对象".to_string())
+                };
+                Ok(serde_json::json!({
+                    "message": message,
+                    "tone": tone,
+                    "report": rep,
+                }))
+            }
+            other => Err(KernelError::InvalidArgument(format!(
+                "unknown storage action 'cas-snapshots.{other}'"
+            ))),
+        }
+    }
+
+    fn on_workspace_removed(&self, workspace_id: &str) -> KernelResult<()> {
+        SnapshotEngine::delete_workspace_data(self, workspace_id)
     }
 }
 

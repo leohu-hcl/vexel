@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { Button, Checkbox, ConfirmDialog, Input } from "@vexel/ui-kit";
+import type { StorageContributorAction, StorageContributorReport } from "@vexel/sdk";
 import { useContributionRegistry } from "../runtime/contributionRegistry";
 import { hostApi, type StorageInfo } from "../runtime/hostApi";
 import { PluginErrorBoundary } from "../runtime/PluginErrorBoundary";
@@ -26,6 +27,11 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+interface PendingContributorAction {
+  contributor: StorageContributorReport;
+  action: StorageContributorAction;
 }
 
 export function StorageSettingsModal({
@@ -47,11 +53,10 @@ export function StorageSettingsModal({
   const [migrateExisting, setMigrateExisting] = useState(true);
   const [savingDir, setSavingDir] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
-  const [clearingLargeCache, setClearingLargeCache] = useState(false);
+  const [runningActionKey, setRunningActionKey] = useState<string | null>(null);
   const [busySectionKeys, setBusySectionKeys] = useState<string[]>([]);
-  const [legacyExpanded, setLegacyExpanded] = useState(false);
-  const [confirmLegacyGcOpen, setConfirmLegacyGcOpen] = useState(false);
-  const [legacyGcRunning, setLegacyGcRunning] = useState(false);
+  const [expandedResiduals, setExpandedResiduals] = useState<Record<string, boolean>>({});
+  const [pendingConfirm, setPendingConfirm] = useState<PendingContributorAction | null>(null);
 
   const visibleStorageSections = useMemo(
     () =>
@@ -63,13 +68,29 @@ export function StorageSettingsModal({
     [allSettingsSections, info],
   );
 
-  const hasCasSection = useMemo(
-    () =>
-      visibleStorageSections.some((entry) =>
-        entry.item.handles?.includes("cas-snapshots"),
-      ),
-    [visibleStorageSections],
-  );
+  const claimedContributorIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of visibleStorageSections) {
+      for (const tag of entry.item.handles ?? []) {
+        ids.add(tag);
+      }
+    }
+    return ids;
+  }, [visibleStorageSections]);
+
+  const contributorMetrics = useMemo(() => {
+    if (!info) return [];
+    return info.contributors.flatMap((contributor) =>
+      (contributor.metrics ?? []).map((metric) => ({ contributor, metric })),
+    );
+  }, [info]);
+
+  const unclaimedResiduals = useMemo(() => {
+    if (!info) return [];
+    return info.contributors.filter(
+      (c) => c.hasResidualData && !claimedContributorIds.has(c.id),
+    );
+  }, [info, claimedContributorIds]);
 
   const updatePluginBusy = useCallback((sectionKey: string, nextBusy: boolean) => {
     setBusySectionKeys((prev) => {
@@ -95,29 +116,25 @@ export function StorageSettingsModal({
 
   useEffect(() => {
     if (!open) return;
-    setLegacyExpanded(false);
+    setExpandedResiduals({});
+    setPendingConfirm(null);
     void loadInfo();
   }, [open, loadInfo]);
 
   const pluginBusy = busySectionKeys.length > 0;
-  const busy =
-    savingDir ||
-    clearingCache ||
-    clearingLargeCache ||
-    legacyGcRunning ||
-    pluginBusy;
+  const busy = savingDir || clearingCache || runningActionKey !== null || pluginBusy;
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (confirmLegacyGcOpen || busy) return;
+      if (pendingConfirm || busy) return;
       e.preventDefault();
       onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, confirmLegacyGcOpen, busy, onClose]);
+  }, [open, pendingConfirm, busy, onClose]);
 
   if (!open) return null;
 
@@ -170,52 +187,21 @@ export function StorageSettingsModal({
     }
   };
 
-  const handleClearLargeCache = async () => {
-    setClearingLargeCache(true);
+  const executeContributorAction = async (contributorId: string, actionId: string) => {
+    const key = `${contributorId}:${actionId}`;
+    setPendingConfirm(null);
+    setRunningActionKey(key);
     try {
-      const rep = await hostApi.clearLargeCache();
-      pushToast(
-        "success",
-        `已清理 ${rep.evictedEntries} 项大文件本地缓存（删除 ${rep.removedBlobs} 个未引用对象，释放 ${formatBytes(rep.reclaimedBytes)}）`,
-      );
+      const res = await hostApi.runStorageAction(contributorId, actionId);
+      const tone = res?.tone ?? "success";
+      pushToast(tone, res?.message ?? "存储维护操作已完成");
       await loadInfo();
     } catch (err) {
-      pushToast("error", `清理大文件缓存失败: ${String(err)}`);
+      pushToast("error", `执行存储维护操作失败: ${String(err)}`);
     } finally {
-      setClearingLargeCache(false);
+      setRunningActionKey(null);
     }
   };
-
-  const handleLegacyGc = async () => {
-    setConfirmLegacyGcOpen(false);
-    setLegacyGcRunning(true);
-    try {
-      const rep = await hostApi.gcCas();
-      if (rep.removedFiles > 0) {
-        pushToast(
-          "success",
-          `已回收 ${rep.removedFiles} 个未引用历史对象，释放 ${formatBytes(rep.reclaimedBytes)}`,
-        );
-      } else {
-        pushToast("info", "暂无可回收的孤立历史对象");
-      }
-      await loadInfo();
-    } catch (err) {
-      pushToast("error", `回收历史对象失败: ${String(err)}`);
-    } finally {
-      setLegacyGcRunning(false);
-    }
-  };
-
-  const legacySnapshotBlobs = info?.casHealth.snapshotBlobs ?? 0;
-  const legacySnapshotBytes = info?.casHealth.snapshotBytes ?? 0;
-  const legacyOrphanFiles = info?.casHealth.orphanFiles ?? 0;
-  const legacyOrphanBytes = info?.casHealth.orphanBytes ?? 0;
-  const legacyTotalBytes = legacySnapshotBytes + legacyOrphanBytes;
-  const showLegacyResidualNotice =
-    Boolean(info) &&
-    !hasCasSection &&
-    (legacySnapshotBlobs > 0 || legacySnapshotBytes > 0 || legacyOrphanFiles > 0);
 
   return (
     <>
@@ -240,7 +226,7 @@ export function StorageSettingsModal({
                   存储与缓存设置
                 </h2>
                 <p className="text-[11px] text-vx-ink-muted">
-                  自定义本地数据、缩略图与大文件缓存的磁盘目录，避免占用 C 盘
+                  自定义本地数据、缩略图与插件缓存的磁盘目录，避免占用系统盘
                 </p>
               </div>
             </div>
@@ -377,7 +363,7 @@ export function StorageSettingsModal({
               </div>
             </div>
 
-            {/* Host Base Section 2: General caches (Thumbnails & Large-file cache) */}
+            {/* Host Base Section 2: Media cache + generic plugin-contributed cache metrics */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3.5 flex flex-col justify-between gap-3">
                 <div>
@@ -412,38 +398,51 @@ export function StorageSettingsModal({
                 </div>
               </div>
 
-              <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3.5 flex flex-col justify-between gap-3">
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11.5px] font-medium text-vx-ink-soft">
-                      大文件本地缓存
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy || (info?.casHealth.largeCacheFiles ?? 0) === 0}
-                      icon={
-                        clearingLargeCache ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Trash2 className="w-3 h-3" />
-                        )
-                      }
-                      onClick={() => void handleClearLargeCache()}
-                    >
-                      {clearingLargeCache ? "清理中…" : "清理缓存"}
-                    </Button>
+              {contributorMetrics.map(({ contributor, metric }) => {
+                const actionKey = metric.actionId
+                  ? `${contributor.id}:${metric.actionId}`
+                  : null;
+                const isRunning = actionKey !== null && runningActionKey === actionKey;
+                return (
+                  <div
+                    key={`${contributor.id}:${metric.id}`}
+                    className="rounded-[8px] border border-vx-line bg-vx-surface p-3.5 flex flex-col justify-between gap-3"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-medium text-vx-ink-soft">
+                          {metric.label}
+                        </span>
+                        {metric.actionId && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy || Boolean(metric.actionDisabled)}
+                            icon={
+                              isRunning ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3 h-3" />
+                              )
+                            }
+                            onClick={() =>
+                              void executeContributorAction(contributor.id, metric.actionId!)
+                            }
+                          >
+                            {isRunning ? "清理中…" : metric.actionLabel || "清理"}
+                          </Button>
+                        )}
+                      </div>
+                      <div className="text-[18px] font-semibold vx-mono text-vx-ink mt-1">
+                        {formatBytes(metric.bytes)}
+                      </div>
+                      <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
+                        {metric.subtitle}
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-[18px] font-semibold vx-mono text-vx-ink mt-1">
-                    {info ? formatBytes(info.casHealth.largeCacheBytes) : "—"}
-                  </div>
-                  <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
-                    {info
-                      ? `${info.casHealth.largeCacheFiles} 项单槽缓存 · 大 PSD / 远端大文件本地副本`
-                      : "读取中…"}
-                  </div>
-                </div>
-              </div>
+                );
+              })}
             </div>
 
             {/* Plugin Extension Slot: SettingsSection (scope: "storage") */}
@@ -467,86 +466,111 @@ export function StorageSettingsModal({
               );
             })}
 
-            {/* Collapsed Legacy Residual Data Notice (only when no CAS plugin is active & historical files occupy disk) */}
-            {showLegacyResidualNotice && info && (
-              <div className="rounded-[8px] border border-vx-line bg-vx-surface/65 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setLegacyExpanded((v) => !v)}
-                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/[0.03] cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Archive className="w-3.5 h-3.5 text-vx-ink-muted shrink-0" />
-                    <span className="text-[11.5px] text-vx-ink-soft truncate">
-                      已停用版本插件的历史快照数据：
-                      <span className="vx-mono text-vx-ink ml-1">
-                        {formatBytes(legacyTotalBytes)}
+            {/* Generic Unclaimed Residual Data Notices (driven entirely by StorageContributor reports) */}
+            {info &&
+              unclaimedResiduals.map((contributor) => {
+                const expanded = Boolean(expandedResiduals[contributor.id]);
+                return (
+                  <div
+                    key={contributor.id}
+                    className="rounded-[8px] border border-vx-line bg-vx-surface/65 overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedResiduals((prev) => ({
+                          ...prev,
+                          [contributor.id]: !prev[contributor.id],
+                        }))
+                      }
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/[0.03] cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Archive className="w-3.5 h-3.5 text-vx-ink-muted shrink-0" />
+                        <span className="text-[11.5px] text-vx-ink-soft truncate">
+                          {contributor.label}：
+                          <span className="vx-mono text-vx-ink ml-1">
+                            {formatBytes(contributor.residualBytes)}
+                          </span>
+                          {contributor.residualSummary && (
+                            <span className="vx-mono text-vx-ink-muted ml-1.5">
+                              （{contributor.residualSummary}）
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-vx-ink-muted inline-flex items-center gap-1 shrink-0">
+                        {expanded ? "收起" : "展开管理"}
+                        {expanded ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
                       </span>
-                      <span className="vx-mono text-vx-ink-muted ml-1.5">
-                        （{legacySnapshotBlobs} 个快照对象
-                        {legacyOrphanFiles > 0 ? `，含 ${legacyOrphanFiles} 个孤立文件` : ""}）
-                      </span>
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-vx-ink-muted inline-flex items-center gap-1 shrink-0">
-                    {legacyExpanded ? "收起" : "展开管理"}
-                    {legacyExpanded ? (
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    )}
-                  </span>
-                </button>
+                    </button>
 
-                {legacyExpanded && (
-                  <div className="px-3.5 pb-3 pt-2 border-t border-vx-line flex flex-col gap-2.5">
-                    <p className="text-[11px] text-vx-ink-muted leading-relaxed">
-                      检测到数据目录的 <code className="vx-mono text-vx-ink-soft">snapshots/objects</code>{" "}
-                      中仍保留此前创建的历史快照文件。如需查看版本时间轴或执行完整校验，可在插件管理器重新启用版本插件。
-                    </p>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {legacyOrphanFiles > 0 && (
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          disabled={busy}
-                          icon={
-                            legacyGcRunning ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="w-3.5 h-3.5" />
-                            )
-                          }
-                          onClick={() => setConfirmLegacyGcOpen(true)}
-                        >
-                          回收孤立历史对象 ({legacyOrphanFiles} · {formatBytes(legacyOrphanBytes)})
-                        </Button>
-                      )}
-                      {onOpenPluginManager && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={busy}
-                          icon={<Blocks className="w-3.5 h-3.5 text-vx-studio" />}
-                          onClick={onOpenPluginManager}
-                        >
-                          前往插件管理器
-                        </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        icon={<FolderOpen className="w-3.5 h-3.5" />}
-                        onClick={() => void hostApi.revealPath(info.currentDataDir)}
-                      >
-                        打开数据目录
-                      </Button>
-                    </div>
+                    {expanded && (
+                      <div className="px-3.5 pb-3 pt-2 border-t border-vx-line flex flex-col gap-2.5">
+                        {contributor.residualDetail && (
+                          <p className="text-[11px] text-vx-ink-muted leading-relaxed">
+                            {contributor.residualDetail}
+                          </p>
+                        )}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {contributor.residualActions.map((act) => {
+                            const key = `${contributor.id}:${act.id}`;
+                            const isRunning = runningActionKey === key;
+                            return (
+                              <Button
+                                key={act.id}
+                                size="sm"
+                                variant={act.danger ? "danger" : "secondary"}
+                                disabled={busy}
+                                icon={
+                                  isRunning ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  )
+                                }
+                                onClick={() => {
+                                  if (act.confirmTitle) {
+                                    setPendingConfirm({ contributor, action: act });
+                                  } else {
+                                    void executeContributorAction(contributor.id, act.id);
+                                  }
+                                }}
+                              >
+                                {act.label}
+                              </Button>
+                            );
+                          })}
+                          {onOpenPluginManager && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={busy}
+                              icon={<Blocks className="w-3.5 h-3.5 text-vx-studio" />}
+                              onClick={onOpenPluginManager}
+                            >
+                              前往插件管理器
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            icon={<FolderOpen className="w-3.5 h-3.5" />}
+                            onClick={() => void hostApi.revealPath(info.currentDataDir)}
+                          >
+                            打开数据目录
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+                );
+              })}
 
             {/* Compact Footer Summary */}
             <div className="flex items-center justify-between gap-2 flex-wrap px-1 pt-1 border-t border-vx-line text-[11px] vx-mono text-vx-ink-muted">
@@ -558,21 +582,24 @@ export function StorageSettingsModal({
       </div>
 
       <ConfirmDialog
-        open={confirmLegacyGcOpen}
-        title="确认回收孤立历史对象"
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.action.confirmTitle ?? "确认操作"}
         description={
-          <span>
-            即将删除 <strong className="text-vx-ink">{legacyOrphanFiles}</strong>{" "}
-            个未被任何历史快照引用的孤立对象文件，预计释放{" "}
-            <strong className="text-vx-ink">{formatBytes(legacyOrphanBytes)}</strong>
-            。现有大文件本地缓存不受影响。
-          </span>
+          pendingConfirm?.action.confirmDescription ? (
+            <span>{pendingConfirm.action.confirmDescription}</span>
+          ) : null
         }
-        confirmText="开始回收"
-        danger
-        busy={legacyGcRunning}
-        onCancel={() => setConfirmLegacyGcOpen(false)}
-        onConfirm={() => void handleLegacyGc()}
+        confirmText="确认执行"
+        danger={Boolean(pendingConfirm?.action.danger)}
+        busy={runningActionKey !== null}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          if (!pendingConfirm) return;
+          void executeContributorAction(
+            pendingConfirm.contributor.id,
+            pendingConfirm.action.id,
+          );
+        }}
       />
     </>
   );

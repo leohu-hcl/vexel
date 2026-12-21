@@ -98,3 +98,14 @@ pub struct SourceHealth {
     pub latency_ms: Option<u64>,
     pub message: Option<String>,
 }
+
+/// Deterministic content key for per-asset annotations/reviews: uses CAS SHA-256
+/// when available, or a lightweight live-file fingerprint (`live:<size>:<mtime>`).
+pub fn resolve_asset_review_hash(entry: &AssetEntry) -> String {
+    if let Some(h) = entry.asset_ref.content_hash.as_deref() {
+        if !h.is_empty() {
+            return h.to_string();
+        }
+    }
+    format!("live:{}:{}", entry.size_bytes, entry.modified_ms)
+}

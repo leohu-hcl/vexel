@@ -1,4 +1,5 @@
-import type { AssetEntry, OcrImageResult, OcrModelVariant, OcrStatus } from "@vexel/sdk";
+import type { AssetEntry } from "@vexel/sdk";
+import type { OcrImageResult, OcrModelVariant, OcrStatus } from "./types";
 
 export type NineSliceEdge = "left" | "right" | "top" | "bottom";
 export type NineSliceSymmetry = "hv" | "all" | "free";

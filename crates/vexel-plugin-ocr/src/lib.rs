@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use vexel_kernel::{KernelError, KernelResult};
-use vexel_plugin_media::decode_visual_image_with_ext;
+use vexel_media_core::decode_visual_image_with_ext;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;

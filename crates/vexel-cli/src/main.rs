@@ -1,30 +1,18 @@
-use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
-use uuid::Uuid;
 
-use vexel_kernel::{
-    AssetEntry, AssetLocator, ChangeKind, ReviewStatus, WorkspaceConfig, WorkspaceStore,
-};
-use vexel_plugin_agent::AgentEngine;
-use vexel_plugin_local::scan_local_folder;
-use vexel_plugin_nas::normalize_nas_path;
-use vexel_plugin_review::{
-    execute_sync, generate_html_report, generate_markdown_report, parse_review_status,
-    preview_sync, resolve_asset_review_hash, run_lint_and_governance, ExportSyncConfig,
-    ReportAssetRow, ReviewEngine, SyncItemInput,
-};
-use vexel_plugin_snapshot::{SnapshotConfig, SnapshotEngine};
+use vexel_kernel::{WorkspaceConfig, WorkspaceStore};
+use vexel_runtime::{resolve_data_dir, VexelRuntime};
 
 #[derive(Parser)]
 #[command(
     name = "vexel-cli",
     version,
-    about = "Vexel V2 CLI — 与桌面端共享 SQLite WAL 的资产快照、审核门禁、规范体检、Unity 同步与 AI Agent 工具"
+    about = "Vexel V2 CLI — 与桌面端共享 VexelRuntime 与 SQLite WAL 的资产快照、审核门禁、规范体检、Unity 同步与 AI Agent 工具"
 )]
 struct Cli {
     /// 覆盖 Vexel 数据目录（默认与桌面端一致，或读取 VEXEL_DATA_DIR）
@@ -118,16 +106,17 @@ enum ReviewAction {
     List {
         #[arg(long)]
         workspace: String,
-        /// 按状态过滤（pending / approved / rejected / synced / ignored）
+        /// 按状态筛选：pending | approved | rejected | synced | ignored
         #[arg(long)]
         status: Option<String>,
     },
-    /// 回写单个资产的审核状态与备注（写入 WAL，桌面端 3 秒内自动刷新）
+    /// 修改单个资产的审核状态与备注
     Set {
         #[arg(long)]
         workspace: String,
         #[arg(long)]
         path: String,
+        /// 目标状态：pending | approved | rejected | synced | ignored
         #[arg(long)]
         status: String,
         #[arg(long)]
@@ -137,19 +126,17 @@ enum ReviewAction {
         #[arg(long)]
         consumer_note: Option<String>,
     },
-    /// 运行切图规范 Lint 体检与资产治理扫描
+    /// 运行 7 项切图体检与资产治理扫描
     Lint {
         #[arg(long)]
         workspace: String,
-        /// 指定快照版本（省略时扫描当前工作区，若有快照则优先 latest）
         #[arg(long)]
         rev: Option<String>,
     },
-    /// 导出独立 HTML 或 Markdown 审核报告
+    /// 生成独立 HTML 或 Markdown 审核交付报告
     Report {
         #[arg(long)]
         workspace: String,
-        /// html 或 md
         #[arg(long, default_value = "html")]
         format: String,
         #[arg(long)]
@@ -159,14 +146,16 @@ enum ReviewAction {
         #[arg(long)]
         to: Option<String>,
     },
-    /// 将已放行资产同步至目标 Unity/游戏工程（含裁边、4px 补齐、.meta 回写与覆盖备份）
+    /// 将已通过审核的资产同步导出到目标工程目录（支持透明裁边、4px 对齐与 Unity .meta 回写）
     Sync {
         #[arg(long)]
         workspace: String,
         #[arg(long, default_value = "approved")]
         status: String,
+        /// 显式指定要同步的相对路径列表（逗号分隔），覆盖 --status
         #[arg(long)]
         paths: Option<String>,
+        /// 目标工程根目录（覆盖工作区已保存的同步目标）
         #[arg(long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -195,16 +184,6 @@ enum AgentAction {
     },
 }
 
-fn resolve_data_dir(cli_dir: Option<PathBuf>) -> PathBuf {
-    if let Some(d) = cli_dir {
-        return d;
-    }
-    let default_dir = directories::ProjectDirs::from("com", "vexel", "Vexel")
-        .map(|d| d.data_local_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(".vexel-data"));
-    vexel_kernel::resolve_data_dir_with_bootstrap(&default_dir)
-}
-
 fn find_workspace(store: &WorkspaceStore, selector: &str) -> Result<WorkspaceConfig, String> {
     let list = store.list().map_err(|e| e.to_string())?;
     let trimmed = selector.trim();
@@ -222,73 +201,6 @@ fn find_workspace(store: &WorkspaceStore, selector: &str) -> Result<WorkspaceCon
     ))
 }
 
-fn workspace_root_path(ws: &WorkspaceConfig) -> Result<PathBuf, String> {
-    let raw = ws
-        .settings
-        .get("rootPath")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("工作区 '{}' 缺少 rootPath 配置", ws.id))?;
-    Ok(normalize_nas_path(raw))
-}
-
-fn resolve_entry_file_path(
-    entry: &AssetEntry,
-    ws: &WorkspaceConfig,
-    snapshots: &SnapshotEngine,
-) -> Option<PathBuf> {
-    match &entry.asset_ref.locator {
-        AssetLocator::Cas { sha256, .. } if !sha256.is_empty() && !sha256.starts_with("meta:") => {
-            snapshots.resolve_cas_blob(sha256).ok()
-        }
-        AssetLocator::Disk { abs_path } if !abs_path.is_empty() => Some(PathBuf::from(abs_path)),
-        _ => workspace_root_path(ws)
-            .ok()
-            .map(|r| r.join(entry.asset_ref.rel_path.replace('/', std::path::MAIN_SEPARATOR_STR))),
-    }
-}
-
-fn load_workspace_entries(
-    ws: &WorkspaceConfig,
-    snapshots: &SnapshotEngine,
-    rev_selector: Option<&str>,
-) -> Result<(Vec<AssetEntry>, String), String> {
-    let root_hint = workspace_root_path(ws).ok();
-    if let Some(rev_sel) = rev_selector {
-        let revs = snapshots
-            .list_revisions_sync(&ws.id)
-            .map_err(|e| e.to_string())?;
-        let rev_id = if rev_sel.eq_ignore_ascii_case("latest") {
-            revs.first()
-                .map(|r| r.id.clone())
-                .ok_or_else(|| format!("工作区 '{}' 尚无快照版本", ws.id))?
-        } else {
-            revs.iter()
-                .find(|r| r.id == rev_sel || r.label.eq_ignore_ascii_case(rev_sel))
-                .map(|r| r.id.clone())
-                .unwrap_or_else(|| rev_sel.to_string())
-        };
-        let entries = snapshots
-            .list_revision_entries(&ws.id, &rev_id, root_hint.as_deref())
-            .map_err(|e| e.to_string())?;
-        return Ok((entries, format!("snapshot:{rev_id}")));
-    }
-
-    if ws.version_provider.is_some() {
-        if let Ok(revs) = snapshots.list_revisions_sync(&ws.id) {
-            if let Some(latest) = revs.first() {
-                let entries = snapshots
-                    .list_revision_entries(&ws.id, &latest.id, root_hint.as_deref())
-                    .map_err(|e| e.to_string())?;
-                return Ok((entries, format!("snapshot:{}", latest.id)));
-            }
-        }
-    }
-
-    let root = workspace_root_path(ws)?;
-    let scan = scan_local_folder(&ws.id, &root).map_err(|e| e.to_string())?;
-    Ok((scan.entries, "live-folder".to_string()))
-}
-
 fn print_output(as_json: bool, value: &Value, human_summary: &str) {
     if as_json {
         println!(
@@ -300,21 +212,10 @@ fn print_output(as_json: bool, value: &Value, human_summary: &str) {
     }
 }
 
-fn change_str(change: ChangeKind) -> &'static str {
-    match change {
-        ChangeKind::Added => "added",
-        ChangeKind::Modified => "modified",
-        ChangeKind::Deleted => "deleted",
-        ChangeKind::Renamed => "renamed",
-    }
-}
-
 fn run(cli: Cli) -> Result<(), String> {
-    let data_dir = resolve_data_dir(cli.data_dir);
-    let workspaces = WorkspaceStore::open(&data_dir).map_err(|e| e.to_string())?;
-    let snapshots = SnapshotEngine::open(data_dir.join("snapshots")).map_err(|e| e.to_string())?;
-    let reviews = ReviewEngine::open(data_dir.join("reviews")).map_err(|e| e.to_string())?;
-    let agents = AgentEngine::open(data_dir.join("agent")).map_err(|e| e.to_string())?;
+    let data_dir = cli.data_dir.unwrap_or_else(resolve_data_dir);
+    let runtime = VexelRuntime::open(data_dir)?;
+    let workspaces = &runtime.ctx.workspaces;
 
     match cli.command {
         Commands::Workspace { action } => match action {
@@ -342,53 +243,54 @@ fn run(cli: Cli) -> Result<(), String> {
             WorkspaceAction::AddLocal { path, name } => {
                 let canon = fs::canonicalize(&path)
                     .map_err(|e| format!("目录无效 ({}): {e}", path.display()))?;
-                let canon_str = canon.to_string_lossy().to_string();
-                let ws_name = name.unwrap_or_else(|| {
-                    canon
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| canon_str.clone())
-                });
-                let id = format!("local_{}", &Uuid::new_v4().simple().to_string()[..8]);
-                let ws = workspaces
-                    .upsert(WorkspaceConfig {
-                        id,
-                        name: ws_name,
-                        source_kind: "local".into(),
-                        version_provider: None,
-                        settings: json!({ "rootPath": canon_str }),
-                    })
-                    .map_err(|e| e.to_string())?;
-                let val = serde_json::to_value(&ws).map_err(|e| e.to_string())?;
+                let res = runtime.dispatch(
+                    "vexel.workspace.local",
+                    "local",
+                    "openFolder",
+                    json!({
+                        "rootPath": canon.to_string_lossy(),
+                        "name": name,
+                    }),
+                )?;
+                let ws_val = res.get("workspace").cloned().unwrap_or(Value::Null);
+                let id = ws_val["id"].as_str().unwrap_or("");
+                let ws_name = ws_val["name"].as_str().unwrap_or("");
                 print_output(
                     cli.json,
-                    &val,
-                    &format!("已注册本地工作区: {} ({})", ws.id, ws.name),
+                    &ws_val,
+                    &format!("已注册本地工作区: {id} ({ws_name})"),
                 );
             }
         },
         Commands::Snapshot { action } => match action {
             SnapshotAction::List { workspace } => {
-                let ws = find_workspace(&workspaces, &workspace)?;
-                let revs = snapshots
-                    .list_revisions_sync(&ws.id)
-                    .map_err(|e| e.to_string())?;
-                let val = serde_json::to_value(&revs).map_err(|e| e.to_string())?;
-                let lines = if revs.is_empty() {
+                let ws = find_workspace(workspaces, &workspace)?;
+                let val = runtime.dispatch(
+                    "vexel.versioning",
+                    "snapshot",
+                    "listRevisions",
+                    json!({ "workspaceId": ws.id }),
+                )?;
+                let arr = val.as_array().cloned().unwrap_or_default();
+                let lines = if arr.is_empty() {
                     format!("工作区 {} 尚无快照版本", ws.name)
                 } else {
-                    revs.iter()
+                    arr.iter()
                         .map(|r| {
                             format!(
                                 "- {} {} (files={}, +{} ~{} -{} ⇄{}) {}",
-                                r.id,
-                                if r.is_baseline { "[BASELINE]" } else { "" },
-                                r.total_files,
-                                r.added,
-                                r.modified,
-                                r.deleted,
-                                r.renamed,
-                                r.note
+                                r["id"].as_str().unwrap_or(""),
+                                if r["isBaseline"].as_bool().unwrap_or(false) {
+                                    "[BASELINE]"
+                                } else {
+                                    ""
+                                },
+                                r["totalFiles"].as_u64().unwrap_or(0),
+                                r["added"].as_u64().unwrap_or(0),
+                                r["modified"].as_u64().unwrap_or(0),
+                                r["deleted"].as_u64().unwrap_or(0),
+                                r["renamed"].as_u64().unwrap_or(0),
+                                r["note"].as_str().unwrap_or("")
                             )
                         })
                         .collect::<Vec<_>>()
@@ -402,23 +304,27 @@ fn run(cli: Cli) -> Result<(), String> {
                 strict,
                 allow_empty,
             } => {
-                let mut ws = find_workspace(&workspaces, &workspace)?;
-                let root = workspace_root_path(&ws)?;
-                if ws.version_provider.is_none() {
-                    let _ = snapshots
-                        .attach_workspace(SnapshotConfig::default_for(&ws.id))
-                        .map_err(|e| e.to_string())?;
-                    ws.version_provider = Some("snapshot".into());
-                    let _ = workspaces.upsert(ws.clone());
-                }
-                let res = snapshots
-                    .create_snapshot(&ws.id, &root, &note, "cli", strict, allow_empty)
-                    .map_err(|e| e.to_string())?;
-                let val = serde_json::to_value(&res).map_err(|e| e.to_string())?;
-                let summary = if let Some(rev) = &res.revision {
+                let ws = find_workspace(workspaces, &workspace)?;
+                let val = runtime.dispatch(
+                    "vexel.versioning",
+                    "snapshot",
+                    "create",
+                    json!({
+                        "workspaceId": ws.id,
+                        "note": note,
+                        "triggerKind": "cli",
+                        "forceStrict": strict,
+                        "allowEmptyDiff": allow_empty,
+                    }),
+                )?;
+                let summary = if let Some(rev) = val.get("revision").filter(|v| !v.is_null()) {
                     format!(
                         "已创建快照 {} (共 {} 文件, new_blobs={}, dedup={}, {}ms)",
-                        rev.id, rev.total_files, res.new_blobs, res.dedup_blobs, res.duration_ms
+                        rev["id"].as_str().unwrap_or(""),
+                        rev["totalFiles"].as_u64().unwrap_or(0),
+                        val["newBlobs"].as_u64().unwrap_or(0),
+                        val["dedupBlobs"].as_u64().unwrap_or(0),
+                        val["durationMs"].as_u64().unwrap_or(0)
                     )
                 } else {
                     "目录无实质变更，未创建新快照（如需强制创建请加 --allow-empty）".into()
@@ -430,32 +336,38 @@ fn run(cli: Cli) -> Result<(), String> {
                 from,
                 to,
             } => {
-                let ws = find_workspace(&workspaces, &workspace)?;
-                let root = workspace_root_path(&ws).ok();
-                let diff = snapshots
-                    .diff_revisions_sync(&ws.id, &from, &to, root.as_deref())
-                    .map_err(|e| e.to_string())?;
-                let val = serde_json::to_value(&diff).map_err(|e| e.to_string())?;
+                let ws = find_workspace(workspaces, &workspace)?;
+                let val = runtime.dispatch(
+                    "vexel.versioning",
+                    "snapshot",
+                    "diff",
+                    json!({
+                        "workspaceId": ws.id,
+                        "fromRev": from,
+                        "toRev": to,
+                    }),
+                )?;
+                let from_id = val["fromRev"]["id"].as_str().unwrap_or("empty");
+                let to_id = val["toRev"]["id"].as_str().unwrap_or("");
+                let stats = &val["stats"];
                 let summary = format!(
-                    "Diff {} -> {}: 共 {} 项变更 (+{} ~{} -{} ⇄{})",
-                    diff.from_rev
-                        .as_ref()
-                        .map(|r| r.id.as_str())
-                        .unwrap_or("empty"),
-                    diff.to_rev.id,
-                    diff.stats.total,
-                    diff.stats.added,
-                    diff.stats.modified,
-                    diff.stats.deleted,
-                    diff.stats.renamed
+                    "Diff {from_id} -> {to_id}: 共 {} 项变更 (+{} ~{} -{} ⇄{})",
+                    stats["total"].as_u64().unwrap_or(0),
+                    stats["added"].as_u64().unwrap_or(0),
+                    stats["modified"].as_u64().unwrap_or(0),
+                    stats["deleted"].as_u64().unwrap_or(0),
+                    stats["renamed"].as_u64().unwrap_or(0),
                 );
                 print_output(cli.json, &val, &summary);
             }
             SnapshotAction::Baseline { workspace, rev } => {
-                let ws = find_workspace(&workspaces, &workspace)?;
-                snapshots
-                    .set_baseline_sync(&ws.id, &rev)
-                    .map_err(|e| e.to_string())?;
+                let ws = find_workspace(workspaces, &workspace)?;
+                let _ = runtime.dispatch(
+                    "vexel.versioning",
+                    "snapshot",
+                    "setBaseline",
+                    json!({ "workspaceId": ws.id, "revId": rev }),
+                )?;
                 let val = json!({ "workspaceId": ws.id, "baselineRevId": rev });
                 print_output(
                     cli.json,
@@ -466,17 +378,28 @@ fn run(cli: Cli) -> Result<(), String> {
         },
         Commands::Review { action } => match action {
             ReviewAction::List { workspace, status } => {
-                let ws = find_workspace(&workspaces, &workspace)?;
-                let filter_status = match status {
-                    Some(s) => Some(parse_review_status(&s).map_err(|e| e.to_string())?),
-                    None => None,
-                };
-                let all = reviews.list_reviews(&ws.id).map_err(|e| e.to_string())?;
-                let filtered: Vec<_> = all
+                let ws = find_workspace(workspaces, &workspace)?;
+                let all = runtime.dispatch(
+                    "vexel.workflow.review",
+                    "review",
+                    "listRecords",
+                    json!({ "workspaceId": ws.id }),
+                )?;
+                let filter_lower = status.as_deref().map(|s| s.trim().to_ascii_lowercase());
+                let filtered: Vec<Value> = all
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
                     .into_iter()
-                    .filter(|r| filter_status.map(|s| s == r.status).unwrap_or(true))
+                    .filter(|r| match &filter_lower {
+                        Some(f) => r["status"]
+                            .as_str()
+                            .map(|s| s.eq_ignore_ascii_case(f))
+                            .unwrap_or(false),
+                        None => true,
+                    })
                     .collect();
-                let val = serde_json::to_value(&filtered).map_err(|e| e.to_string())?;
+                let val = Value::Array(filtered.clone());
                 let lines = if filtered.is_empty() {
                     format!("工作区 {} 暂无匹配的审核记录", ws.name)
                 } else {
@@ -484,8 +407,11 @@ fn run(cli: Cli) -> Result<(), String> {
                         .iter()
                         .map(|r| {
                             format!(
-                                "- [{:?}] {} (by {}) {}",
-                                r.status, r.rel_path, r.actor, r.human_note
+                                "- [{}] {} (by {}) {}",
+                                r["status"].as_str().unwrap_or(""),
+                                r["relPath"].as_str().unwrap_or(""),
+                                r["actor"].as_str().unwrap_or(""),
+                                r["humanNote"].as_str().unwrap_or("")
                             )
                         })
                         .collect::<Vec<_>>()
@@ -501,59 +427,66 @@ fn run(cli: Cli) -> Result<(), String> {
                 note,
                 consumer_note,
             } => {
-                let ws = find_workspace(&workspaces, &workspace)?;
-                let parsed_status = parse_review_status(&status).map_err(|e| e.to_string())?;
+                let ws = find_workspace(workspaces, &workspace)?;
                 let resolved_hash = match hash {
                     Some(h) => h,
                     None => {
-                        let (entries, _) = load_workspace_entries(&ws, &snapshots, None)?;
                         let norm = path.trim().replace('\\', "/");
+                        let (entries, _) = runtime
+                            .ctx
+                            .collect_workspace_entries(&ws, None, None, None, true)
+                            .map_err(|e| e.to_string())?;
                         entries
                             .iter()
-                            .find(|e| e.asset_ref.rel_path.replace('\\', "/") == norm)
-                            .map(resolve_asset_review_hash)
+                            .find(|(_, _, e, _)| e.asset_ref.rel_path.replace('\\', "/") == norm)
+                            .and_then(|(_, _, e, _)| e.asset_ref.content_hash.clone())
                             .unwrap_or_default()
                     }
                 };
-                let rec = reviews
-                    .set_review_sync(
-                        &ws.id,
-                        &path,
-                        &resolved_hash,
-                        parsed_status,
-                        note,
-                        consumer_note,
-                        "cli",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let val = serde_json::to_value(&rec).map_err(|e| e.to_string())?;
+                let val = runtime.dispatch(
+                    "vexel.workflow.review",
+                    "review",
+                    "set",
+                    json!({
+                        "workspaceId": ws.id,
+                        "relPath": path,
+                        "contentHash": resolved_hash,
+                        "status": status,
+                        "humanNote": note,
+                        "consumerNote": consumer_note,
+                        "actor": "cli",
+                    }),
+                )?;
                 print_output(
                     cli.json,
                     &val,
-                    &format!("已回写审核状态: {} -> {:?}", rec.rel_path, rec.status),
+                    &format!(
+                        "已回写审核状态: {} -> {}",
+                        val["relPath"].as_str().unwrap_or(""),
+                        val["status"].as_str().unwrap_or("")
+                    ),
                 );
             }
             ReviewAction::Lint { workspace, rev } => {
-                let ws = find_workspace(&workspaces, &workspace)?;
-                let (entries, _scope) = load_workspace_entries(&ws, &snapshots, rev.as_deref())?;
-                let cfg = reviews
-                    .get_workspace_config(&ws.id)
-                    .map_err(|e| e.to_string())?;
-                let report = run_lint_and_governance(
-                    &ws.id,
-                    &entries,
-                    |e| resolve_entry_file_path(e, &ws, &snapshots),
-                    &cfg.lint_rules,
-                );
-                let val = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+                let ws = find_workspace(workspaces, &workspace)?;
+                let val = runtime.dispatch(
+                    "vexel.workflow.review",
+                    "review",
+                    "lint",
+                    json!({
+                        "workspaceId": ws.id,
+                        "revId": rev,
+                    }),
+                )?;
+                let s = &val["summary"];
                 let summary = format!(
                     "Lint 体检完成 ({}): 健康分 {}/100 · 错误 {} · 警告 {} · 提示 {} · 重复组 {}",
                     ws.name,
-                    report.summary.health_score,
-                    report.summary.error_count,
-                    report.summary.warning_count,
-                    report.summary.info_count,
-                    report.summary.duplicate_group_count
+                    s["healthScore"].as_u64().unwrap_or(0),
+                    s["errorCount"].as_u64().unwrap_or(0),
+                    s["warningCount"].as_u64().unwrap_or(0),
+                    s["infoCount"].as_u64().unwrap_or(0),
+                    s["duplicateGroupCount"].as_u64().unwrap_or(0),
                 );
                 print_output(cli.json, &val, &summary);
             }
@@ -564,88 +497,30 @@ fn run(cli: Cli) -> Result<(), String> {
                 from,
                 to,
             } => {
-                let ws = find_workspace(&workspaces, &workspace)?;
-                let lookup = reviews
-                    .build_review_lookup(&ws.id)
-                    .map_err(|e| e.to_string())?;
-                let mut rows = Vec::new();
-                let subtitle;
-                if let (Some(f), Some(t)) = (from.as_deref(), to.as_deref()) {
-                    let root = workspace_root_path(&ws).ok();
-                    let diff = snapshots
-                        .diff_revisions_sync(&ws.id, f, t, root.as_deref())
-                        .map_err(|e| e.to_string())?;
-                    subtitle = format!(
-                        "{} -> {}",
-                        diff.from_rev
-                            .as_ref()
-                            .map(|r| r.id.as_str())
-                            .unwrap_or("empty"),
-                        diff.to_rev.id
-                    );
-                    for item in diff.items {
-                        let asset = item.new_asset.as_ref().or(item.old_asset.as_ref());
-                        let hash = asset.map(resolve_asset_review_hash).unwrap_or_default();
-                        let rev_rec = lookup.find(&item.rel_path, &hash);
-                        rows.push(ReportAssetRow {
-                            rel_path: item.rel_path,
-                            change: change_str(item.change).into(),
-                            status: rev_rec.map(|r| r.status).unwrap_or(ReviewStatus::Pending),
-                            size_bytes: asset.map(|a| a.size_bytes).unwrap_or(0),
-                            width: asset.and_then(|a| a.width),
-                            height: asset.and_then(|a| a.height),
-                            human_note: rev_rec.map(|r| r.human_note.clone()).unwrap_or_default(),
-                            consumer_note: rev_rec
-                                .map(|r| r.consumer_note.clone())
-                                .unwrap_or_default(),
-                            lint_warnings: 0,
-                            ai_verdict: None,
-                        });
-                    }
-                } else {
-                    let (entries, scope) = load_workspace_entries(&ws, &snapshots, None)?;
-                    subtitle = scope;
-                    for e in entries {
-                        let hash = resolve_asset_review_hash(&e);
-                        let rev_rec = lookup.find(&e.asset_ref.rel_path, &hash);
-                        rows.push(ReportAssetRow {
-                            rel_path: e.asset_ref.rel_path,
-                            change: "current".into(),
-                            status: rev_rec.map(|r| r.status).unwrap_or(ReviewStatus::Pending),
-                            size_bytes: e.size_bytes,
-                            width: e.width,
-                            height: e.height,
-                            human_note: rev_rec.map(|r| r.human_note.clone()).unwrap_or_default(),
-                            consumer_note: rev_rec
-                                .map(|r| r.consumer_note.clone())
-                                .unwrap_or_default(),
-                            lint_warnings: 0,
-                            ai_verdict: None,
-                        });
-                    }
-                }
-
-                let title = format!("{} 美术资产审核报告", ws.name);
-                let content = if format.eq_ignore_ascii_case("md")
-                    || format.eq_ignore_ascii_case("markdown")
-                {
-                    generate_markdown_report(&title, &ws.name, &subtitle, &rows)
-                } else {
-                    generate_html_report(&title, &ws.name, &subtitle, &rows)
-                };
-                reviews
-                    .write_report_file(&out, &content)
-                    .map_err(|e| e.to_string())?;
+                let ws = find_workspace(workspaces, &workspace)?;
+                let res = runtime.dispatch(
+                    "vexel.workflow.review",
+                    "review",
+                    "generateReport",
+                    json!({
+                        "workspaceId": ws.id,
+                        "format": format,
+                        "fromRev": from,
+                        "toRev": to,
+                        "outPath": out.to_string_lossy(),
+                    }),
+                )?;
+                let count = res["itemCount"].as_u64().unwrap_or(0);
                 let val = json!({
                     "workspaceId": ws.id,
                     "format": format,
                     "outPath": out.to_string_lossy(),
-                    "itemCount": rows.len()
+                    "itemCount": count,
                 });
                 print_output(
                     cli.json,
                     &val,
-                    &format!("已导出审核报告 ({} 项): {}", rows.len(), out.display()),
+                    &format!("已导出审核报告 ({count} 项): {}", out.display()),
                 );
             }
             ReviewAction::Sync {
@@ -659,115 +534,89 @@ fn run(cli: Cli) -> Result<(), String> {
                 no_backup,
                 dry_run,
             } => {
-                let ws = find_workspace(&workspaces, &workspace)?;
-                let mut ws_cfg = reviews
-                    .get_workspace_config(&ws.id)
-                    .map_err(|e| e.to_string())?;
-                let mut sync_cfg: ExportSyncConfig = ws_cfg.export_sync.clone();
-                if let Some(o) = out {
-                    sync_cfg.target_root = o.to_string_lossy().to_string();
+                let ws = find_workspace(workspaces, &workspace)?;
+                let mut ws_cfg = runtime.dispatch(
+                    "vexel.workflow.review",
+                    "review",
+                    "getConfig",
+                    json!({ "workspaceId": ws.id }),
+                )?;
+                if let Some(sync_cfg) = ws_cfg.get_mut("exportSync").and_then(|v| v.as_object_mut())
+                {
+                    if let Some(o) = out {
+                        sync_cfg.insert(
+                            "targetRoot".into(),
+                            Value::String(o.to_string_lossy().to_string()),
+                        );
+                    }
+                    if trim {
+                        sync_cfg.insert("trimTransparent".into(), Value::Bool(true));
+                    }
+                    if align4 {
+                        sync_cfg.insert("alignMultipleOf4".into(), Value::Bool(true));
+                    }
+                    if write_unity_meta {
+                        sync_cfg.insert("writeUnityMeta".into(), Value::Bool(true));
+                    }
+                    if no_backup {
+                        sync_cfg.insert("backupBeforeOverwrite".into(), Value::Bool(false));
+                    }
                 }
-                if trim {
-                    sync_cfg.trim_transparent = true;
-                }
-                if align4 {
-                    sync_cfg.align_multiple_of_4 = true;
-                }
-                if write_unity_meta {
-                    sync_cfg.write_unity_meta = true;
-                }
-                if no_backup {
-                    sync_cfg.backup_before_overwrite = false;
-                }
-
-                let (entries, _) = load_workspace_entries(&ws, &snapshots, None)?;
-                let lookup = reviews
-                    .build_review_lookup(&ws.id)
-                    .map_err(|e| e.to_string())?;
-                let target_status = parse_review_status(&status).map_err(|e| e.to_string())?;
-                let explicit_paths: Option<HashSet<String>> = paths.map(|p| {
+                let explicit_paths: Option<Vec<String>> = paths.map(|p| {
                     p.split(',')
                         .map(|s| s.trim().replace('\\', "/"))
                         .filter(|s| !s.is_empty())
                         .collect()
                 });
-
-                let mut items = Vec::new();
-                for e in &entries {
-                    let rel = e.asset_ref.rel_path.replace('\\', "/");
-                    let hash = resolve_asset_review_hash(e);
-                    let rev_rec = lookup.find(&rel, &hash);
-                    let include = if let Some(ref set) = explicit_paths {
-                        set.contains(&rel)
-                    } else {
-                        rev_rec
-                            .map(|r| r.status == target_status)
-                            .unwrap_or(false)
-                    };
-                    if !include {
-                        continue;
-                    }
-                    let Some(src_path) = resolve_entry_file_path(e, &ws, &snapshots) else {
-                        continue;
-                    };
-                    items.push(SyncItemInput {
-                        rel_path: rel,
-                        source_path: src_path,
-                        content_hash: hash,
-                        human_note: rev_rec.map(|r| r.human_note.clone()).unwrap_or_default(),
-                        nine_slice_override: None,
-                    });
-                }
+                let sync_payload = json!({
+                    "workspaceId": ws.id,
+                    "statusFilter": status,
+                    "relPaths": explicit_paths,
+                    "configOverride": ws_cfg["exportSync"],
+                });
 
                 if dry_run {
-                    let preview = preview_sync(&ws.id, &sync_cfg, &items)
-                        .map_err(|e| e.to_string())?;
-                    let val = serde_json::to_value(&preview).map_err(|e| e.to_string())?;
+                    let val = runtime.dispatch(
+                        "vexel.workflow.review",
+                        "review",
+                        "previewSync",
+                        sync_payload,
+                    )?;
                     print_output(
                         cli.json,
                         &val,
                         &format!(
                             "[Dry-Run] 预计同步 {} 项（新增 {} / 覆盖 {} / 回写 .meta {}）-> {}",
-                            preview.total_items,
-                            preview.new_count,
-                            preview.overwrite_count,
-                            preview.meta_patch_count,
-                            preview.target_root
+                            val["totalItems"].as_u64().unwrap_or(0),
+                            val["newCount"].as_u64().unwrap_or(0),
+                            val["overwriteCount"].as_u64().unwrap_or(0),
+                            val["metaPatchCount"].as_u64().unwrap_or(0),
+                            val["targetRoot"].as_str().unwrap_or(""),
                         ),
                     );
                 } else {
-                    let res = execute_sync(&ws.id, &reviews.backups_dir(), &sync_cfg, &items)
-                        .map_err(|e| e.to_string())?;
-                    let _ = reviews.record_sync_result(&res);
-                    if sync_cfg.auto_mark_synced {
-                        for item in &items {
-                            if res.marked_synced_paths.contains(&item.rel_path) {
-                                let _ = reviews.set_review_sync(
-                                    &ws.id,
-                                    &item.rel_path,
-                                    &item.content_hash,
-                                    ReviewStatus::Synced,
-                                    None,
-                                    Some(format!("CLI synced to {}", res.target_root)),
-                                    "cli",
-                                );
-                            }
-                        }
-                    }
-                    ws_cfg.export_sync = sync_cfg;
-                    let _ = reviews.set_workspace_config(&ws.id, &ws_cfg);
-
-                    let val = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+                    let val = runtime.dispatch(
+                        "vexel.workflow.review",
+                        "review",
+                        "executeSync",
+                        sync_payload,
+                    )?;
+                    let _ = runtime.dispatch(
+                        "vexel.workflow.review",
+                        "review",
+                        "setConfig",
+                        json!({ "workspaceId": ws.id, "config": ws_cfg }),
+                    );
                     print_output(
                         cli.json,
                         &val,
                         &format!(
                             "同步完成: 新增 {} / 覆盖 {} / 相同跳过 {} / 失败 {} / Unity .meta 更新 {}",
-                            res.exported_count,
-                            res.overwritten_count,
-                            res.skipped_identical_count,
-                            res.failed_count,
-                            res.unity_meta_updated_count
+                            val["exportedCount"].as_u64().unwrap_or(0),
+                            val["overwrittenCount"].as_u64().unwrap_or(0),
+                            val["skippedIdenticalCount"].as_u64().unwrap_or(0),
+                            val["failedCount"].as_u64().unwrap_or(0),
+                            val["unityMetaUpdatedCount"].as_u64().unwrap_or(0),
                         ),
                     );
                 }
@@ -775,16 +624,27 @@ fn run(cli: Cli) -> Result<(), String> {
         },
         Commands::Agent { action } => match action {
             AgentAction::Detect => {
-                let tools = agents.detect_tools().map_err(|e| e.to_string())?;
-                let val = serde_json::to_value(&tools).map_err(|e| e.to_string())?;
-                let lines = tools
+                let val = runtime.dispatch(
+                    "vexel.workflow.agent",
+                    "agent",
+                    "detectTools",
+                    Value::Null,
+                )?;
+                let lines = val
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
                     .iter()
                     .map(|t| {
                         format!(
                             "- {:<18} {} {}",
-                            t.display_name,
-                            if t.installed { "[OK]" } else { "[--]" },
-                            t.resolved_path.as_deref().unwrap_or("未检测到")
+                            t["displayName"].as_str().unwrap_or(""),
+                            if t["installed"].as_bool().unwrap_or(false) {
+                                "[OK]"
+                            } else {
+                                "[--]"
+                            },
+                            t["resolvedPath"].as_str().unwrap_or("未检测到")
                         )
                     })
                     .collect::<Vec<_>>()
@@ -792,13 +652,21 @@ fn run(cli: Cli) -> Result<(), String> {
                 print_output(cli.json, &val, &lines);
             }
             AgentAction::List { workspace, limit } => {
-                let ws = find_workspace(&workspaces, &workspace)?;
-                let items = agents
-                    .list_item_reviews(&ws.id, None, limit)
-                    .map_err(|e| e.to_string())?;
-                let dirs = agents
-                    .list_directory_reviews(&ws.id, limit)
-                    .map_err(|e| e.to_string())?;
+                let ws = find_workspace(workspaces, &workspace)?;
+                let items = runtime.dispatch(
+                    "vexel.workflow.agent",
+                    "agent",
+                    "listItemReviews",
+                    json!({ "workspaceId": ws.id, "limit": limit }),
+                )?;
+                let dirs = runtime.dispatch(
+                    "vexel.workflow.agent",
+                    "agent",
+                    "listDirectoryReviews",
+                    json!({ "workspaceId": ws.id, "limit": limit }),
+                )?;
+                let item_len = items.as_array().map(|a| a.len()).unwrap_or(0);
+                let dir_len = dirs.as_array().map(|a| a.len()).unwrap_or(0);
                 let val = json!({
                     "workspaceId": ws.id,
                     "itemReviews": items,
@@ -809,9 +677,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     &val,
                     &format!(
                         "工作区 {} 共有 {} 条单图 AI 审图记录与 {} 条目录联合审核记录",
-                        ws.name,
-                        items.len(),
-                        dirs.len()
+                        ws.name, item_len, dir_len
                     ),
                 );
             }
@@ -844,6 +710,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     #[test]
     fn cli_end_to_end_workspace_review_and_sync_workflow() {
@@ -854,8 +721,10 @@ mod tests {
         fs::create_dir_all(&asset_dir).unwrap();
         fs::write(asset_dir.join("icon.txt"), b"hello vexel").unwrap();
 
-        let ws_store = WorkspaceStore::open(&data_dir).unwrap();
-        let ws = ws_store
+        let runtime = VexelRuntime::open(data_dir.clone()).unwrap();
+        let ws = runtime
+            .ctx
+            .workspaces
             .upsert(WorkspaceConfig {
                 id: "ws_cli_1".into(),
                 name: "CliTest".into(),
@@ -865,16 +734,19 @@ mod tests {
             })
             .unwrap();
 
-        let rev_engine = ReviewEngine::open(data_dir.join("reviews")).unwrap();
-        rev_engine
-            .set_review_sync(
-                &ws.id,
-                "icon.txt",
-                "",
-                ReviewStatus::Approved,
-                Some("ok".into()),
-                None,
-                "cli",
+        runtime
+            .dispatch(
+                "vexel.workflow.review",
+                "review",
+                "set",
+                json!({
+                    "workspaceId": ws.id,
+                    "relPath": "icon.txt",
+                    "contentHash": "",
+                    "status": "approved",
+                    "humanNote": "ok",
+                    "actor": "cli",
+                }),
             )
             .unwrap();
 

@@ -19,4 +19,4 @@ serde_json.workspace = true
 sha2.workspace = true
 uuid.workspace = true
 vexel-kernel.workspace = true
-vexel-plugin-media.workspace = true
+vexel-media-core.workspace = true

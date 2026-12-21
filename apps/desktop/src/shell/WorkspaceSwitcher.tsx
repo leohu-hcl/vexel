@@ -1,19 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  ChevronDown,
-  FolderOpen,
-  GitCompareArrows,
-  Pencil,
-  Server,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Check, ChevronDown, FolderOpen, Pencil, Trash2, X } from "lucide-react";
 import { ConfirmDialog } from "@vexel/ui-kit";
-import type { WorkspaceConfig } from "@vexel/sdk";
+import type { WorkspaceBadgeRegistration, WorkspaceConfig } from "@vexel/sdk";
 import { useContributionRegistry } from "../runtime/contributionRegistry";
 import { useWorkspaceStore } from "../runtime/workspaceStore";
 import { useToastStore } from "./toastStore";
+
+const BADGE_TONE_CLASS: Record<NonNullable<WorkspaceBadgeRegistration["tone"]>, string> = {
+  accent: "bg-vx-accent/20 text-[#b5bdf8]",
+  ok: "bg-vx-ok/20 text-[#6ee7b7]",
+  studio: "bg-vx-studio/20 text-[#8fd3ff]",
+  muted: "bg-white/[0.08] text-vx-ink-soft",
+};
 
 export function WorkspaceSwitcher() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
@@ -21,12 +19,12 @@ export function WorkspaceSwitcher() {
   const setActiveWorkspace = useWorkspaceStore((s) => s.setActiveWorkspace);
   const renameWorkspace = useWorkspaceStore((s) => s.renameWorkspace);
   const removeWorkspace = useWorkspaceStore((s) => s.removeWorkspace);
-  const focusView = useWorkspaceStore((s) => s.focusView);
   const pushToast = useToastStore((s) => s.push);
 
   const activityRail = useContributionRegistry((s) => s.activityRail);
   const workspaceActions = useContributionRegistry((s) => s.workspaceActions);
-  const settingsSections = useContributionRegistry((s) => s.settingsSections);
+  const workspaceSources = useContributionRegistry((s) => s.workspaceSources);
+  const workspaceBadges = useContributionRegistry((s) => s.workspaceBadges);
 
   const [open, setOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -38,15 +36,13 @@ export function WorkspaceSwitcher() {
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
 
-  const hasDiffStage = useMemo(
-    () => activityRail.some((r) => r.item.id === "image-diff"),
-    [activityRail],
-  );
-
-  const hasCasSection = useMemo(
-    () => settingsSections.some((s) => s.item.handles?.includes("cas-snapshots")),
-    [settingsSections],
-  );
+  const sourceMetaByKind = useMemo(() => {
+    const map = new Map<string, (typeof workspaceSources)[number]["item"]>();
+    for (const entry of workspaceSources) {
+      map.set(entry.item.kind, entry.item);
+    }
+    return map;
+  }, [workspaceSources]);
 
   const visibleActions = useMemo(
     () => workspaceActions.filter((entry) => (entry.item.when ? entry.item.when() : true)),
@@ -105,11 +101,25 @@ export function WorkspaceSwitcher() {
     }
   };
 
-  const renderSourceIcon = (ws: WorkspaceConfig, cls = "w-3.5 h-3.5 shrink-0") => {
-    if (ws.sourceKind === "adhoc") return <GitCompareArrows className={`${cls} text-vx-accent`} />;
-    if (ws.sourceKind === "nas") return <Server className={`${cls} text-vx-ok`} />;
-    return <FolderOpen className={`${cls} text-vx-studio`} />;
+  const renderSourceIcon = (ws: WorkspaceConfig) => {
+    const meta = sourceMetaByKind.get(ws.sourceKind);
+    if (meta?.icon) return meta.icon;
+    return <FolderOpen className="w-3.5 h-3.5 shrink-0 text-vx-studio" />;
   };
+
+  const renderBadges = (ws: WorkspaceConfig) =>
+    workspaceBadges
+      .filter((entry) => entry.item.when(ws))
+      .map((entry) => (
+        <span
+          key={`${entry.pluginId}:${entry.item.id}`}
+          className={`vx-mono text-[9.5px] px-1 py-0.5 rounded-[3px] leading-none shrink-0 ${
+            BADGE_TONE_CLASS[entry.item.tone ?? "accent"]
+          }`}
+        >
+          {entry.item.label}
+        </span>
+      ));
 
   return (
     <>
@@ -128,11 +138,7 @@ export function WorkspaceSwitcher() {
             <>
               {renderSourceIcon(activeWorkspace)}
               <span className="font-medium truncate">{activeWorkspace.name}</span>
-              {hasCasSection && activeWorkspace.versionProvider === "snapshot" && (
-                <span className="vx-mono text-[9.5px] px-1 py-0.5 rounded-[3px] bg-vx-accent/20 text-[#b5bdf8] leading-none shrink-0">
-                  CAS
-                </span>
-              )}
+              {renderBadges(activeWorkspace)}
             </>
           ) : (
             <>
@@ -183,7 +189,7 @@ export function WorkspaceSwitcher() {
                         if (isRenaming) return;
                         setActiveWorkspace(ws.id);
                         setOpen(false);
-                        if (ws.sourceKind === "adhoc" && hasDiffStage) focusView("image-diff");
+                        sourceMetaByKind.get(ws.sourceKind)?.onSelect?.(ws);
                       }}
                       className={`group h-8 px-2 rounded-[6px] flex items-center justify-between gap-2 cursor-pointer text-[12px] transition-colors ${
                         active
@@ -239,11 +245,7 @@ export function WorkspaceSwitcher() {
                             <span className="truncate" title={ws.name}>
                               {ws.name}
                             </span>
-                            {hasCasSection && ws.versionProvider === "snapshot" && (
-                              <span className="vx-mono text-[9.5px] px-1 py-0.5 rounded-[3px] bg-vx-accent/20 text-[#b5bdf8] leading-none shrink-0">
-                                CAS
-                              </span>
-                            )}
+                            {renderBadges(ws)}
                           </span>
                           <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
                             <button

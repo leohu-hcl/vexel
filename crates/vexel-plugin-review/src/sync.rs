@@ -7,7 +7,7 @@ use image::{GenericImageView, ImageFormat, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use vexel_kernel::{KernelError, KernelResult};
-use vexel_plugin_media::extension_lower;
+use vexel_media_core::extension_lower;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

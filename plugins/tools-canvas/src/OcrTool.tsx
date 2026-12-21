@@ -4,11 +4,9 @@ import { Button, InspectorSection, Select, StatusPill } from "@vexel/ui-kit";
 import type {
   CanvasToolOverlayProps,
   InspectorPanelProps,
-  OcrImageResult,
-  OcrModelVariant,
-  OcrStatus,
   PluginContext,
 } from "@vexel/sdk";
+import type { OcrImageResult, OcrModelVariant, OcrStatus } from "./types";
 import { assetKeyOf, canvasToolsStore } from "./canvasToolsStore";
 
 function useToolsSnapshot() {

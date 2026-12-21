@@ -10,16 +10,13 @@ import {
   Search,
 } from "lucide-react";
 import { Button, Input, InspectorSection, StatusPill } from "@vexel/ui-kit";
+import type { AssetEntry, InspectorPanelProps, PluginContext } from "@vexel/sdk";
 import type {
-  AssetEntry,
-  InspectorPanelProps,
   LargeCacheProgressEvent,
   LargeCacheState,
   LargeFileCacheResult,
-  PluginContext,
-  PsdInspectResult,
-  PsdRenderLayersResult,
-} from "@vexel/sdk";
+} from "@vexel/contracts/workspace";
+import type { PsdInspectResult, PsdRenderLayersResult } from "./types";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
@@ -225,8 +222,8 @@ export function PsdInspectorPanel({
 
       const seq = ++renderSeqRef.current;
       setRendering(true);
-      if (ctx.host.contributions.hasView("image-diff")) {
-        ctx.host.focusView("image-diff");
+      if (ctx.host.intents.canHandle("asset.openStage")) {
+        void ctx.host.intents.invoke("asset.openStage");
       }
       pendingRenderRef.current = async () => {
         try {

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Square, Terminal, Trash2 } from "lucide-react";
 import { Button, StatusPill } from "@vexel/ui-kit";
-import type { AgentStreamEvent } from "@vexel/sdk";
+import type { AgentStreamEvent } from "./types";
 
 export function AgentStreamConsole({
   events,

@@ -8,6 +8,8 @@ export const viewerImageDiffPlugin: VexelPlugin = {
       id: "image-diff",
       title: "检视舞台",
       shortLabel: "舞台",
+      roles: ["stage"],
+      handlesIntents: ["asset.openStage"],
       icon: <GitCompareArrows className="w-4 h-4" />,
       order: 20,
       renderView: () => <VisualDiffStageView ctx={ctx} />,

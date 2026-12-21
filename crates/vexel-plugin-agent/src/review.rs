@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use vexel_kernel::{KernelError, KernelResult};
-use vexel_plugin_media::extension_lower;
+use vexel_media_core::extension_lower;
 
 use crate::cli::{
     build_agent_invocation, resolve_executable, run_with_timeout_streaming, stream_mode_for_tool,

@@ -34,18 +34,20 @@ import {
   StatusPill,
 } from "@vexel/ui-kit";
 import type {
-  AdhocDiffSummary,
   AssetEntry,
   ComparePair,
-  LargeCacheProgressEvent,
-  LargeCacheState,
-  LargeFileCacheResult,
-  PixelDiffOutput,
   PluginContext,
   RegisteredCanvasTool,
   RegisteredViewer,
   StagePreviewOverride,
 } from "@vexel/sdk";
+import type {
+  AdhocDiffSummary,
+  LargeCacheProgressEvent,
+  LargeCacheState,
+  LargeFileCacheResult,
+} from "@vexel/contracts/workspace";
+import type { PixelDiffOutput } from "./types";
 
 type DiffMode = "side" | "wipe" | "onion" | "pixel";
 type CanvasBg = "checker" | "studio" | "dark" | "light";
@@ -233,12 +235,12 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
 
   const hasVersioning = useMemo(() => {
     void contribTick;
-    return ctx.host.contributions.hasView("versioning");
+    return ctx.host.intents.canHandle("versioning.openTimeline");
   }, [contribTick, ctx]);
 
   const hasLaunchpad = useMemo(() => {
     void contribTick;
-    return ctx.host.contributions.hasView("launchpad");
+    return ctx.host.intents.canHandle("workspace.openGallery");
   }, [contribTick, ctx]);
 
   const activeToolId = useMemo(() => {
@@ -1033,7 +1035,11 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
             description="在「资产画廊」双击任意资产进入专业预览（图片 / PSD / Spine / 字体 / 序列帧 / 音视频 / 源码），或勾选 2 张图片进入并排 / 卷帘 / 洋葱皮 / RGBA 像素差对比。"
             action={
               hasLaunchpad ? (
-                <Button variant="primary" size="md" onClick={() => ctx.host.focusView("launchpad")}>
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={() => void ctx.host.intents.invoke("workspace.openGallery")}
+                >
                   前往资产画廊选择资产
                 </Button>
               ) : undefined
@@ -1554,7 +1560,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
   const [cachingLarge, setCachingLarge] = useState(false);
   const [cacheProgress, setCacheProgress] = useState<LargeCacheProgressEvent | null>(null);
   const [hasVersioning, setHasVersioning] = useState<boolean>(() =>
-    ctx.host.contributions.hasView("versioning"),
+    ctx.host.intents.canHandle("versioning.openTimeline"),
   );
   const transferIdRef = useRef<string | null>(null);
 
@@ -1569,7 +1575,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
       }
     });
     const subContrib = ctx.host.contributions.subscribe(() => {
-      setHasVersioning(ctx.host.contributions.hasView("versioning"));
+      setHasVersioning(ctx.host.intents.canHandle("versioning.openTimeline"));
     });
     return () => {
       sub.dispose();

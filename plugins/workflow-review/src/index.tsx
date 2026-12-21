@@ -1,7 +1,19 @@
 import { ClipboardCheck } from "lucide-react";
 import type { VexelPlugin } from "@vexel/sdk";
+import type { ReviewStatus } from "@vexel/contracts/review";
+import { emitReviewLocalUpdates, type ReviewRecordUpdate } from "./reviewEvents";
 import { makeReviewWorkflowView } from "./ReviewWorkflowView";
 import { makeReviewInspectorPanel } from "./ReviewInspectorPanel";
+
+interface ApplyReviewVerdictPayload {
+  workspaceId: string;
+  relPath: string;
+  contentHash: string;
+  status: ReviewStatus;
+  humanNote?: string;
+  consumerNote?: string;
+  actor?: string;
+}
 
 const workflowReviewPlugin: VexelPlugin = {
   activate(ctx) {
@@ -9,9 +21,26 @@ const workflowReviewPlugin: VexelPlugin = {
       id: "workflow-review",
       title: "审核门禁",
       shortLabel: "审核",
+      roles: ["review"],
+      handlesIntents: ["review.openGate"],
       icon: <ClipboardCheck className="w-4 h-4" />,
       order: 30,
       renderView: makeReviewWorkflowView(ctx),
+    });
+
+    ctx.registerIntent("review.applyVerdict", async (raw) => {
+      const payload = raw as ApplyReviewVerdictPayload | undefined;
+      if (!payload?.workspaceId || !payload.relPath || !payload.status) return;
+      const saved = await ctx.host.call<ReviewRecordUpdate>("review", "set", {
+        workspaceId: payload.workspaceId,
+        relPath: payload.relPath,
+        contentHash: payload.contentHash ?? "",
+        status: payload.status,
+        humanNote: payload.humanNote,
+        consumerNote: payload.consumerNote,
+        actor: payload.actor ?? "agent",
+      });
+      emitReviewLocalUpdates(ctx, payload.workspaceId, [saved]);
     });
 
     ctx.registerInspectorPanel({

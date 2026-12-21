@@ -4,24 +4,19 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AssetRef,
   Capability,
-  CasGcReport,
-  CasStorageHealth,
-  CasVerifyReport,
   Disposable,
-  LargeCacheEvictReport,
   PluginManifest,
   StorageInfo,
   WorkspaceConfig,
 } from "@vexel/sdk";
-import { VEXEL_PLUGIN_API_VERSION } from "@vexel/sdk";
 
-export type {
-  CasGcReport,
-  CasStorageHealth,
-  CasVerifyReport,
-  LargeCacheEvictReport,
-  StorageInfo,
-};
+export type { StorageInfo };
+
+export interface StorageActionResult {
+  message?: string;
+  tone?: "info" | "success" | "error";
+  report?: unknown;
+}
 
 export interface InstalledPluginRecord {
   manifest: PluginManifest;
@@ -119,222 +114,17 @@ export function buildAssetStreamUrl(
   return `${PROTOCOL_BASE}/asset/${kind}/${encodeURIComponent(ref.workspaceId)}/${clean}`;
 }
 
+import { BUILTIN_MANIFESTS } from "../builtins/m1Plugins";
+
 // Browser-only fallback state so `npm run v2:dev` works interactively outside Tauri too.
 const mockKv = new Map<string, Map<string, unknown>>();
 let mockWorkspaces: WorkspaceConfig[] = [];
-let mockPlugins: InstalledPluginRecord[] = [
-  {
-    manifest: {
-      id: "vexel.workspace.local",
-      name: "本地目录与零配置启动台",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "免建库直连本地美术目录与临时拖入对比会话。",
-      activationEvents: ["onStartup"],
-      capabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
-    },
-    enabled: true,
-    approvedCapabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
-    installedMs: Date.now(),
-  },
-  {
-    manifest: {
-      id: "vexel.viewer.image-diff",
-      name: "图像画廊与 4 模式视觉 Diff",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "虚拟化资产网格、交互看图台与并排/卷帘/洋葱皮/像素差对比。",
-      activationEvents: ["onStartup"],
-      capabilities: ["assets:read", "fs:workspace-read", "image:primitives", "clipboard:write", "storage:plugin-kv", "ui:toast"],
-    },
-    enabled: true,
-    approvedCapabilities: [
-      "assets:read",
-      "fs:workspace-read",
-      "image:primitives",
-      "clipboard:write",
-      "storage:plugin-kv",
-      "ui:toast",
-    ],
-    installedMs: Date.now(),
-  },
-  {
-    manifest: {
-      id: "vexel.viewer.spine",
-      name: "Spine 3.8–4.3 WebGL 骨骼动画播放器",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "自动识别骨骼版本并加载对应 WebGL 运行时，支持动作/皮肤/倍速/PMA/骨骼线框与抓帧。",
-      activationEvents: ["onStartup"],
-      capabilities: ["assets:read", "fs:workspace-read", "clipboard:write", "ui:toast"],
-    },
-    enabled: true,
-    approvedCapabilities: ["assets:read", "fs:workspace-read", "clipboard:write", "ui:toast"],
-    installedMs: Date.now(),
-  },
-  {
-    manifest: {
-      id: "vexel.viewer.rich-formats",
-      name: "多格式专业预览（PSD / 字体 / 序列帧 / 音视频 / 源码）",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "提供 PSD/PSB 图层检视面板、实时字体试排、序列帧与雪碧图播放器及音视频/文本预览。",
-      activationEvents: ["onStartup"],
-      capabilities: ["assets:read", "fs:workspace-read", "image:primitives", "ui:toast"],
-    },
-    enabled: true,
-    approvedCapabilities: ["assets:read", "fs:workspace-read", "image:primitives", "ui:toast"],
-    installedMs: Date.now(),
-  },
-  {
-    manifest: {
-      id: "vexel.tools.canvas",
-      name: "画布专业工具套件（九宫格 / 返修标注 / 本地 OCR）",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "交互式洋红九宫格切线与拉伸预览、红框/图钉/箭头返修标注导出与离线 PP-OCRv5 识字。",
-      activationEvents: ["onStartup"],
-      capabilities: [
-        "assets:read",
-        "image:primitives",
-        "storage:plugin-kv",
-        "clipboard:write",
-        "http:fetch",
-        "ui:toast",
-      ],
-    },
-    enabled: true,
-    approvedCapabilities: [
-      "assets:read",
-      "image:primitives",
-      "storage:plugin-kv",
-      "clipboard:write",
-      "http:fetch",
-      "ui:toast",
-    ],
-    installedMs: Date.now(),
-  },
-  {
-    manifest: {
-      id: "vexel.workspace.nas",
-      name: "NAS 共享目录同步源",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "支持 Windows UNC 长路径、断线与延迟探活、防半图稳定窗口、定时巡检通知与自动入库。",
-      activationEvents: ["onStartup"],
-      capabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
-    },
-    enabled: true,
-    approvedCapabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
-    installedMs: Date.now(),
-  },
-  {
-    manifest: {
-      id: "vexel.versioning",
-      name: "CAS 快照与版本时间轴",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "通用 SHA-256 CAS 去重快照、基线锁定、From→To 跨版本累积 Diff 与单文件演变历史。",
-      activationEvents: ["onStartup"],
-      capabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
-    },
-    enabled: true,
-    approvedCapabilities: ["assets:read", "fs:workspace-read", "storage:plugin-kv", "ui:toast"],
-    installedMs: Date.now(),
-  },
-  {
-    manifest: {
-      id: "vexel.workflow.review",
-      name: "审核门禁、切图体检与 Unity 同步",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "独立审核门禁、7 项切图 Lint 与资产治理、独立 HTML/MD 报告、Unity 同步管线与 Webhook。",
-      activationEvents: ["onStartup"],
-      capabilities: [
-        "assets:read",
-        "fs:workspace-read",
-        "fs:workspace-write",
-        "image:primitives",
-        "http:fetch",
-        "storage:plugin-kv",
-        "clipboard:write",
-        "ui:toast",
-      ],
-    },
-    enabled: true,
-    approvedCapabilities: [
-      "assets:read",
-      "fs:workspace-read",
-      "fs:workspace-write",
-      "image:primitives",
-      "http:fetch",
-      "storage:plugin-kv",
-      "clipboard:write",
-      "ui:toast",
-    ],
-    installedMs: Date.now(),
-  },
-  {
-    manifest: {
-      id: "vexel.workflow.agent",
-      name: "AI Agent 多 CLI 联合审图",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "自动探测并调度 OMP / Codex / Claude Code / Pi / agy 5 种本地 CLI，支持实时流监控与门禁回写。",
-      activationEvents: ["onStartup"],
-      capabilities: [
-        "assets:read",
-        "fs:workspace-read",
-        "process:sidecar",
-        "storage:plugin-kv",
-        "ui:toast",
-      ],
-    },
-    enabled: true,
-    approvedCapabilities: [
-      "assets:read",
-      "fs:workspace-read",
-      "process:sidecar",
-      "storage:plugin-kv",
-      "ui:toast",
-    ],
-    installedMs: Date.now(),
-  },
-  {
-    manifest: {
-      id: "vexel.tools.diagnostics",
-      name: "L3 插件沙箱自检面板",
-      version: "2.0.0",
-      apiVersion: VEXEL_PLUGIN_API_VERSION,
-      tier: "built_in",
-      author: "Vexel Core",
-      description: "用于验证 ErrorBoundary 局部容错降级与 Rust 权限网关拦截行为。",
-      activationEvents: ["onStartup"],
-      capabilities: ["storage:plugin-kv", "ui:toast"],
-    },
-    enabled: true,
-    approvedCapabilities: ["storage:plugin-kv", "ui:toast"],
-    installedMs: Date.now(),
-  },
-];
+let mockPlugins: InstalledPluginRecord[] = BUILTIN_MANIFESTS.map((manifest) => ({
+  manifest: structuredClone(manifest),
+  enabled: true,
+  approvedCapabilities: [...manifest.capabilities],
+  installedMs: Date.now(),
+}));
 
 function mockRequireEnabled(pluginId: string): void {
   const rec = mockPlugins.find((p) => p.manifest.id === pluginId);
@@ -571,23 +361,11 @@ export const hostApi = {
       defaultDataDir: "(Browser Preview Mode)",
       envOverride: null,
       restartRequired: false,
-      casHealth: {
-        referencedBlobs: 0,
-        referencedBytes: 0,
-        snapshotBlobs: 0,
-        snapshotBytes: 0,
-        diskFiles: 0,
-        diskBytes: 0,
-        orphanFiles: 0,
-        orphanBytes: 0,
-        missingBlobs: 0,
-        largeCacheFiles: 0,
-        largeCacheBytes: 0,
-      },
       mediaCacheFiles: 0,
       mediaCacheBytes: 0,
       dbBytes: 0,
       totalDataBytes: 0,
+      contributors: [],
     };
   },
 
@@ -601,25 +379,19 @@ export const hostApi = {
     throw new Error("修改本地存储仓目录需在 Tauri 桌面端中运行");
   },
 
-  async verifyCas(fullHash: boolean): Promise<CasVerifyReport> {
+  async runStorageAction<T = StorageActionResult>(
+    contributorId: string,
+    action: string,
+    payload?: unknown,
+  ): Promise<T> {
     if (isTauriEnv()) {
-      return invoke<CasVerifyReport>("host_verify_cas", { fullHash });
+      return invoke<T>("host_run_storage_action", {
+        contributorId,
+        action,
+        payload: payload ?? null,
+      });
     }
-    throw new Error("CAS 完整性校验需在 Tauri 桌面端中运行");
-  },
-
-  async gcCas(): Promise<CasGcReport> {
-    if (isTauriEnv()) {
-      return invoke<CasGcReport>("host_gc_cas");
-    }
-    throw new Error("CAS 孤立对象清理需在 Tauri 桌面端中运行");
-  },
-
-  async clearLargeCache(): Promise<LargeCacheEvictReport> {
-    if (isTauriEnv()) {
-      return invoke<LargeCacheEvictReport>("host_clear_large_cache");
-    }
-    return { evictedEntries: 0, removedBlobs: 0, reclaimedBytes: 0 };
+    throw new Error("存储贡献者维护操作需在 Tauri 桌面端中运行");
   },
 
   async clearMediaCache(): Promise<ClearCacheReport> {

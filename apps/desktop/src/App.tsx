@@ -80,9 +80,12 @@ export default function App() {
   const bootstrap = usePluginManager((s) => s.bootstrap);
   const activateByEvent = usePluginManager((s) => s.activateByEvent);
   const togglePlugin = usePluginManager((s) => s.togglePlugin);
-  const pluginCount = usePluginManager((s) => s.records.length);
-  const activeCount = usePluginManager(
-    (s) => Object.values(s.statuses).filter((st) => st === "active").length,
+  const pluginRecords = usePluginManager((s) => s.records);
+  const pluginStatuses = usePluginManager((s) => s.statuses);
+  const pluginCount = pluginRecords.length;
+  const activeCount = useMemo(
+    () => Object.values(pluginStatuses).filter((st) => st === "active").length,
+    [pluginStatuses],
   );
   const activityRail = useContributionRegistry((s) => s.activityRail);
   const pluginCommands = useContributionRegistry((s) => s.commands);
@@ -190,6 +193,11 @@ export default function App() {
     if (dotIdx >= 0 && dotIdx < base.length - 1) {
       const ext = base.slice(dotIdx + 1);
       void activateByEvent(`onFileExt:${ext}`);
+      const prevDot = base.lastIndexOf(".", dotIdx - 1);
+      if (prevDot >= 0 && prevDot < dotIdx - 1) {
+        const compoundExt = base.slice(prevDot + 1);
+        void activateByEvent(`onFileExt:${compoundExt}`);
+      }
     }
     void activateByEvent(`onAssetKind:${selectedAsset.kind}`);
   }, [selectedAsset?.assetRef.relPath, selectedAsset?.kind, activateByEvent]);
@@ -300,8 +308,32 @@ export default function App() {
         category: "View",
         run: () => setActiveViewId(r.item.id),
       })),
+      ...pluginRecords
+        .filter((rec) => rec.enabled && pluginStatuses[rec.manifest.id] !== "active")
+        .flatMap((rec) =>
+          (rec.manifest.contributes?.activityRail ?? [])
+            .filter((decl) => !activityRail.some((r) => r.item.id === decl.id))
+            .map((decl) => ({
+              id: `host.focus.${decl.id}`,
+              title: `切换视图：${decl.title}`,
+              category: "View",
+              run: async () => {
+                await activateByEvent(`onView:${decl.id}`);
+                setActiveViewId(decl.id);
+              },
+            })),
+        ),
     ],
-    [activityRail, inspectorOpen, toggleInspector, setStorageModalOpen, setActiveViewId],
+    [
+      activityRail,
+      pluginRecords,
+      pluginStatuses,
+      activateByEvent,
+      inspectorOpen,
+      toggleInspector,
+      setStorageModalOpen,
+      setActiveViewId,
+    ],
   );
 
   return (

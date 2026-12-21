@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { GitCompareArrows, History, Loader2 } from "lucide-react";
 import { Button, InspectorSection } from "@vexel/ui-kit";
-import type { FileHistoryPoint, InspectorPanelProps, PluginContext } from "@vexel/sdk";
+import type { InspectorPanelProps, PluginContext } from "@vexel/sdk";
+import type { FileHistoryPoint } from "./types";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

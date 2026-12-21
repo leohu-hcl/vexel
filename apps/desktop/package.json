@@ -12,7 +12,9 @@
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@vexel/contracts": "*",
     "@vexel/plugin-tools-canvas": "*",
+    "@vexel/plugin-tools-diagnostics": "*",
     "@vexel/plugin-versioning": "*",
     "@vexel/plugin-viewer-image-diff": "*",
     "@vexel/plugin-viewer-rich-formats": "*",

@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CheckCheck, ClipboardCheck, X } from "lucide-react";
 import { Button, InspectorSection, StatusPill, Textarea, type StatusTone } from "@vexel/ui-kit";
-import type {
-  InspectorPanelProps,
-  PluginContext,
-  ReviewStatus,
-} from "@vexel/sdk";
+import type { InspectorPanelProps, PluginContext } from "@vexel/sdk";
+import type { ReviewStatus } from "@vexel/contracts/review";
 import { emitReviewLocalUpdates, onReviewLocalUpdates } from "./reviewEvents";
 
 interface ReviewRecordView {
@@ -85,7 +82,7 @@ export function makeReviewInspectorPanel(ctx: PluginContext) {
     }, [fetchSingle]);
 
     useEffect(() => {
-      return onReviewLocalUpdates(({ workspaceId: wsId, records }) => {
+      const sub = onReviewLocalUpdates(ctx, ({ workspaceId: wsId, records }) => {
         if (!workspaceId || !relPath || wsId !== workspaceId) return;
         const normalizedRel = relPath.replace(/\\/g, "/");
         const hit =
@@ -106,6 +103,7 @@ export function makeReviewInspectorPanel(ctx: PluginContext) {
           setNote(hit.humanNote);
         }
       });
+      return () => sub.dispose();
     }, [workspaceId, relPath, contentHash]);
 
     if (!workspace || !asset) return null;
@@ -126,7 +124,7 @@ export function makeReviewInspectorPanel(ctx: PluginContext) {
         });
         setRecord(saved);
         setNote(saved.humanNote ?? note);
-        emitReviewLocalUpdates(workspace.id, [saved]);
+        emitReviewLocalUpdates(ctx, workspace.id, [saved]);
         ctx.host.toast("success", `${relPath} → ${STATUS_META[next].label}`);
       } catch (err) {
         ctx.host.toast("error", `审核状态保存失败: ${String(err)}`);

@@ -147,6 +147,15 @@ export interface CanvasToolRegistration {
   onToggle?: (active: boolean) => void;
 }
 
+export type ViewRole =
+  | "gallery"
+  | "stage"
+  | "timeline"
+  | "review"
+  | "agent"
+  | "source-manager"
+  | (string & {});
+
 export interface ActivityRailRegistration {
   id: string;
   title: string;
@@ -154,6 +163,10 @@ export interface ActivityRailRegistration {
   shortLabel?: string;
   /** Keep view reachable via commands/focusView without pinning a button in the permanent left rail. */
   hiddenInRail?: boolean;
+  /** Semantic roles satisfied by this view (e.g. "stage", "gallery", "timeline"). */
+  roles?: ViewRole[];
+  /** Semantic intents that resolve to focusing this view (e.g. "asset.openStage"). */
+  handlesIntents?: string[];
   icon: ReactNode;
   order?: number;
   badge?: () => number | string | null;
@@ -184,37 +197,37 @@ export interface CommandRegistration {
   run: () => void | Promise<void>;
 }
 
-export interface CasStorageHealth {
-  referencedBlobs: number;
-  referencedBytes: number;
-  snapshotBlobs: number;
-  snapshotBytes: number;
-  diskFiles: number;
+export interface StorageMetricCard {
+  id: string;
+  label: string;
+  bytes: number;
+  subtitle: string;
+  actionId?: string | null;
+  actionLabel?: string | null;
+  actionDisabled?: boolean;
+}
+
+export interface StorageContributorAction {
+  id: string;
+  label: string;
+  danger?: boolean;
+  confirmTitle?: string | null;
+  confirmDescription?: string | null;
+}
+
+export interface StorageContributorReport {
+  id: string;
+  pluginId: string;
+  label: string;
   diskBytes: number;
-  orphanFiles: number;
-  orphanBytes: number;
-  missingBlobs: number;
-  largeCacheFiles: number;
-  largeCacheBytes: number;
-}
-
-export interface CasVerifyReport {
-  fullHash: boolean;
-  checkedBlobs: number;
-  okBlobs: number;
-  missingBlobs: string[];
-  corruptedBlobs: string[];
-  orphanFiles: number;
-  orphanBytes: number;
-  durationMs: number;
-}
-
-export interface CasGcReport {
-  removedFiles: number;
-  reclaimedBytes: number;
-  remainingFiles: number;
-  remainingBytes: number;
-  durationMs: number;
+  dbBytes: number;
+  hasResidualData: boolean;
+  residualBytes: number;
+  residualSummary: string;
+  residualDetail: string;
+  metrics: StorageMetricCard[];
+  residualActions: StorageContributorAction[];
+  details?: unknown;
 }
 
 export interface StorageInfo {
@@ -223,11 +236,11 @@ export interface StorageInfo {
   defaultDataDir: string;
   envOverride?: string | null;
   restartRequired: boolean;
-  casHealth: CasStorageHealth;
   mediaCacheFiles: number;
   mediaCacheBytes: number;
   dbBytes: number;
   totalDataBytes: number;
+  contributors: StorageContributorReport[];
 }
 
 export type SettingsSectionScope = "storage" | "general";
@@ -261,6 +274,24 @@ export interface WorkspaceActionRegistration {
   when?: () => boolean;
   run: () => void | Promise<void>;
 }
+
+export interface WorkspaceSourceMetaRegistration {
+  kind: string;
+  title?: string;
+  icon: ReactNode;
+  /** Optional behavior triggered when the user selects a workspace of this sourceKind in the switcher. */
+  onSelect?: (workspace: WorkspaceConfig) => void;
+}
+
+export interface WorkspaceBadgeRegistration {
+  id: string;
+  label: string;
+  tone?: "accent" | "ok" | "studio" | "muted";
+  order?: number;
+  when: (workspace: WorkspaceConfig) => boolean;
+}
+
+export type IntentHandler = (payload?: unknown) => void | Promise<void>;
 
 export type WorkspaceToolbarScope = "gallery";
 
@@ -322,37 +353,6 @@ export interface DiffEntry {
   newAsset?: AssetEntry | null;
 }
 
-export interface LocalScanResult {
-  workspaceId: string;
-  rootPath: string;
-  totalFiles: number;
-  totalBytes: number;
-  directories: string[];
-  entries: AssetEntry[];
-}
-
-export interface AdhocDiffSummary {
-  workspaceId: string;
-  mode: "files" | "folders";
-  leftLabel: string;
-  rightLabel: string;
-  items: DiffEntry[];
-}
-
-export interface PixelDiffOutput {
-  widthA: number;
-  heightA: number;
-  widthB: number;
-  heightB: number;
-  dimensionChanged: boolean;
-  totalPixels: number;
-  changedPixels: number;
-  changedPct: number;
-  maxChannelDelta: number;
-  /** Virtual ephemeral PNG asset reference streamed via `ctx.host.assetUrl("raw", diffAsset)`. */
-  diffAsset: AssetRef;
-}
-
 export interface ScopedDirEntry {
   name: string;
   relPath: string;
@@ -361,555 +361,12 @@ export interface ScopedDirEntry {
   modifiedMs: number;
 }
 
-export type LargeCacheState = "cached" | "stale" | "uncached";
-
-export interface LargeCacheProgressEvent {
-  transferId: string;
-  workspaceId: string;
-  relPath: string;
-  copiedBytes: number;
-  totalBytes: number;
-  percent: number;
-  bytesPerSec: number;
-  phase: "copying" | "finalizing" | "done" | "up_to_date" | "error" | string;
-}
-
-export interface LargeFileCacheResult {
-  status: "downloaded" | "updated" | "up_to_date" | string;
-  entry: AssetEntry;
-  oldShaRemoved: boolean;
-  freedBytes: number;
-  durationMs: number;
-}
-
-export interface LargeCacheEvictReport {
-  evictedEntries: number;
-  removedBlobs: number;
-  reclaimedBytes: number;
-}
-
 export interface StagePreviewOverride {
   workspaceId: string;
   relPath: string;
   revisionId?: string | null;
   url: string;
   label?: string;
-}
-
-export interface PsdLayerInfo {
-  index: number;
-  name: string;
-  width: number;
-  height: number;
-  visible: boolean;
-  selfVisible?: boolean;
-  opacity: number;
-  blendMode?: string;
-  groupPath?: string[];
-  clippingMask?: boolean;
-}
-
-export interface PsdInspectResult {
-  width: number;
-  height: number;
-  version: number;
-  channels: number;
-  depth: number;
-  colorMode: string;
-  hasAlpha: boolean;
-  fileSizeBytes: number;
-  layerCount: number;
-  layers: PsdLayerInfo[];
-  previewSource: "composite" | "embedded_thumb" | "none" | string;
-  layersParsed?: boolean;
-  canToggleLayers?: boolean;
-  layersTruncated?: boolean;
-}
-
-export interface PsdRenderLayersResult {
-  width: number;
-  height: number;
-  renderedLayerCount: number;
-  durationMs: number;
-  /** Virtual ephemeral PNG asset reference streamed via `ctx.host.assetUrl("raw", renderedAsset)`. */
-  renderedAsset: AssetRef;
-}
-
-export type OcrModelVariant = "mobile" | "server";
-
-export interface OcrModelFileStatus {
-  name: string;
-  role: string;
-  path: string;
-  exists: boolean;
-  sizeBytes: number;
-  expectedBytes: number;
-}
-
-export interface OcrStatus {
-  variant: OcrModelVariant;
-  engineKey: string;
-  modelsDir: string;
-  ready: boolean;
-  files: OcrModelFileStatus[];
-  missingFiles: string[];
-}
-
-export interface OcrTextLine {
-  text: string;
-  confidence: number;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  pxBox: [number, number, number, number];
-}
-
-export interface OcrImageResult {
-  sha256: string;
-  engineKey: string;
-  imageWidth: number;
-  imageHeight: number;
-  tiled: boolean;
-  lines: OcrTextLine[];
-  durationMs: number;
-  createdAt: number;
-}
-
-export interface SnapshotConfig {
-  workspaceId: string;
-  largeFileThresholdMb: number;
-  stabilityWindowSecs: number;
-  ignoreGlobs: string[];
-  baselineRevId?: string | null;
-}
-
-export interface RevisionSummary {
-  id: string;
-  workspaceId: string;
-  seqNo: number;
-  label: string;
-  note: string;
-  triggerKind: string;
-  createdMs: number;
-  isBaseline: boolean;
-  totalFiles: number;
-  totalBytes: number;
-  added: number;
-  modified: number;
-  deleted: number;
-  renamed: number;
-}
-
-export interface SnapshotScanPreview {
-  workspaceId: string;
-  hasChanges: boolean;
-  totalFiles: number;
-  added: number;
-  modified: number;
-  deleted: number;
-  renamed: number;
-  skippedUnstable: number;
-  skippedIgnored: number;
-  estimatedIngestBytes: number;
-  durationMs: number;
-  items: DiffEntry[];
-}
-
-export interface SnapshotCreateResult {
-  created: boolean;
-  revision?: RevisionSummary | null;
-  skippedUnstable: number;
-  skippedIgnored: number;
-  newBlobs: number;
-  dedupBlobs: number;
-  durationMs: number;
-}
-
-export interface SnapshotDiffStats {
-  total: number;
-  added: number;
-  modified: number;
-  deleted: number;
-  renamed: number;
-  dimensionChanged: number;
-}
-
-export interface SnapshotDiffResult {
-  workspaceId: string;
-  fromRev?: RevisionSummary | null;
-  toRev: RevisionSummary;
-  stats: SnapshotDiffStats;
-  items: DiffEntry[];
-}
-
-export interface FileHistoryPoint {
-  revisionId: string;
-  seqNo: number;
-  label: string;
-  note: string;
-  createdMs: number;
-  change: "added" | "modified" | "deleted" | "renamed";
-  asset: AssetEntry;
-}
-
-export interface SnapshotStats {
-  workspaceId: string;
-  revisionCount: number;
-  baselineRevId?: string | null;
-  casBlobCount: number;
-  casTotalBytes: number;
-}
-
-export type NasTriggerMode = "manual" | "watch_notify" | "auto_ingest";
-
-export interface NasWorkspaceSettings {
-  rootPath: string;
-  triggerMode: NasTriggerMode;
-  pollIntervalMinutes: number;
-  stabilityWindowSecs: number;
-  largeFileThresholdMb: number;
-  ignoreGlobs?: string[];
-}
-
-export interface NasHealthResult {
-  online: boolean;
-  isDir: boolean;
-  latencyMs: number;
-  normalizedPath: string;
-  sampleEntries: number;
-  error?: string | null;
-}
-
-export interface NasPollResult {
-  workspaceId: string;
-  workspaceName: string;
-  online: boolean;
-  triggerMode: NasTriggerMode;
-  hasChanges: boolean;
-  added: number;
-  modified: number;
-  deleted: number;
-  renamed: number;
-  skippedUnstable: number;
-  autoIngestedRevision?: RevisionSummary | null;
-  checkedMs: number;
-  error?: string | null;
-}
-
-// ===================== M5 Review Gate, Lint, Sync & Webhook =====================
-
-export type ReviewStatus = "pending" | "approved" | "rejected" | "synced" | "ignored";
-
-export interface ReviewQueueItem {
-  relPath: string;
-  prevRelPath?: string | null;
-  change: string;
-  contentHash: string;
-  asset: AssetEntry;
-  oldAsset?: AssetEntry | null;
-  status: ReviewStatus;
-  humanNote: string;
-  consumerNote: string;
-  actor: string;
-  updatedMs: number;
-}
-
-export interface ReviewListStats {
-  total: number;
-  pending: number;
-  approved: number;
-  rejected: number;
-  synced: number;
-  ignored: number;
-}
-
-export interface ReviewListResult {
-  workspaceId: string;
-  scope: string;
-  stats: ReviewListStats;
-  items: ReviewQueueItem[];
-}
-
-export interface ReviewRecordView {
-  workspaceId: string;
-  relPath: string;
-  contentHash: string;
-  status: ReviewStatus;
-  humanNote: string;
-  consumerNote: string;
-  actor: string;
-  updatedMs: number;
-}
-
-export type LintSeverity = "error" | "warning" | "info";
-
-export interface LintRules {
-  maxFileSizeKb: number;
-  requireEvenDimensions: boolean;
-  requireMultipleOf4: boolean;
-  maxResolution: number;
-  maxTransparentMarginPct: number;
-  forbidNonAsciiFilename: boolean;
-  forbidSpacesOrSpecialChars: boolean;
-  skipLintGlobs: string[];
-  alignExemptGlobs: string[];
-}
-
-export interface LintIssue {
-  relPath: string;
-  ruleCode: string;
-  severity: LintSeverity;
-  message: string;
-  detail: string;
-}
-
-export interface FormatBucket {
-  ext: string;
-  count: number;
-  totalBytes: number;
-}
-
-export interface HeavyAssetItem {
-  relPath: string;
-  sizeBytes: number;
-  width?: number | null;
-  height?: number | null;
-  ext: string;
-}
-
-export interface DuplicateGroup {
-  contentHash: string;
-  sizeBytes: number;
-  wastedBytes: number;
-  paths: string[];
-}
-
-export interface AssetGovernanceSummary {
-  totalFiles: number;
-  totalBytes: number;
-  checkedFiles: number;
-  skippedFiles: number;
-  errorCount: number;
-  warningCount: number;
-  infoCount: number;
-  healthScore: number;
-  duplicateGroupCount: number;
-  duplicateWastedBytes: number;
-  formatBreakdown: FormatBucket[];
-  largestFiles: HeavyAssetItem[];
-  duplicateGroups: DuplicateGroup[];
-}
-
-export interface LintGovernanceReport {
-  workspaceId: string;
-  rules: LintRules;
-  summary: AssetGovernanceSummary;
-  issues: LintIssue[];
-}
-
-export interface PathMappingRule {
-  sourcePrefix: string;
-  targetPrefix: string;
-}
-
-export interface ExportSyncConfig {
-  targetRoot: string;
-  mappings: PathMappingRule[];
-  flat: boolean;
-  trimTransparent: boolean;
-  alignMultipleOf4: boolean;
-  writeUnityMeta: boolean;
-  backupBeforeOverwrite: boolean;
-  autoMarkSynced: boolean;
-}
-
-export interface SyncPreviewItem {
-  relPath: string;
-  targetRelPath: string;
-  targetAbsPath: string;
-  targetExists: boolean;
-  willProcessPng: boolean;
-  hasUnityMeta: boolean;
-  nineSlice?: [number, number, number, number] | null;
-}
-
-export interface SyncPreviewResult {
-  workspaceId: string;
-  targetRoot: string;
-  totalItems: number;
-  overwriteCount: number;
-  newCount: number;
-  metaPatchCount: number;
-  items: SyncPreviewItem[];
-}
-
-export interface SyncItemOutcome {
-  relPath: string;
-  targetAbsPath: string;
-  status: string;
-  unityMetaUpdated: boolean;
-  trimmedOrPadded: boolean;
-  error?: string | null;
-}
-
-export interface SyncExecutionResult {
-  workspaceId: string;
-  targetRoot: string;
-  exportedCount: number;
-  overwrittenCount: number;
-  skippedIdenticalCount: number;
-  failedCount: number;
-  unityMetaUpdatedCount: number;
-  backupDir?: string | null;
-  markedSyncedPaths: string[];
-  items: SyncItemOutcome[];
-}
-
-export interface SyncHistoryEntry {
-  id: string;
-  workspaceId: string;
-  targetRoot: string;
-  exportedCount: number;
-  overwrittenCount: number;
-  skippedIdenticalCount: number;
-  failedCount: number;
-  unityMetaUpdatedCount: number;
-  backupDir?: string | null;
-  createdMs: number;
-}
-
-export type WebhookKind = "feishu" | "we_com" | "ding_talk" | "generic";
-
-export interface WebhookConfig {
-  enabled: boolean;
-  kind: WebhookKind;
-  url: string;
-}
-
-export interface WebhookSendResult {
-  ok: boolean;
-  statusCode: number;
-  responseBody: string;
-  error?: string | null;
-}
-
-export interface WorkspaceReviewConfig {
-  lintRules: LintRules;
-  exportSync: ExportSyncConfig;
-  webhook: WebhookConfig;
-}
-
-export interface ReportGenerateResult {
-  format: string;
-  title: string;
-  itemCount: number;
-  savedPath?: string | null;
-  content: string;
-}
-
-// ===================== M5 AI Agent Multi-CLI =====================
-
-export type AgentToolKind = "agy" | "codex" | "claude" | "omp" | "pi";
-export type AgentVerdict = "approve" | "needs_review" | "reject";
-export type AgentRiskLevel = "low" | "medium" | "high";
-
-export interface AgentProfileConfig {
-  executablePath: string;
-  model: string;
-  reasoningEffort: string;
-  extraArgs: string;
-}
-
-export interface AgentGlobalConfig {
-  activeTool: AgentToolKind;
-  timeoutSecs: number;
-  writebackMode: "advisory" | "mark_rejected" | "auto_approve_low_risk" | string;
-  customPrompt: string;
-  profiles: Record<string, AgentProfileConfig>;
-}
-
-export interface AgentToolStatus {
-  tool: AgentToolKind;
-  displayName: string;
-  installed: boolean;
-  resolvedPath?: string | null;
-  supportsWorkspaceMode: boolean;
-}
-
-export interface AgentModelOption {
-  id: string;
-  label: string;
-  reasoningLevels: string[];
-  defaultReasoningLevel?: string | null;
-}
-
-export interface AgentTestResult {
-  ok: boolean;
-  tool: string;
-  model: string;
-  durationMs: number;
-  output: string;
-  error?: string | null;
-}
-
-export interface AgentStreamEvent {
-  runId: string;
-  kind: string;
-  text: string;
-  toolName?: string | null;
-  tokens?: number | null;
-  timestampMs: number;
-}
-
-export interface AgentItemReviewRecord {
-  id: string;
-  workspaceId: string;
-  relPath: string;
-  contentHash: string;
-  tool: string;
-  model: string;
-  verdict: AgentVerdict;
-  risk: AgentRiskLevel;
-  summary: string;
-  findings: string[];
-  suggestedNote: string;
-  rawOutput: string;
-  trace: string;
-  durationMs: number;
-  createdMs: number;
-}
-
-export interface DirectoryReviewIssue {
-  relPath: string;
-  severity: string;
-  category: string;
-  message: string;
-  suggestion: string;
-}
-
-export interface DirectoryItemVerdict {
-  relPath: string;
-  verdict: AgentVerdict;
-  summary: string;
-}
-
-export interface AgentDirectoryReviewRecord {
-  id: string;
-  workspaceId: string;
-  dirPrefix: string;
-  assetCount: number;
-  tool: string;
-  model: string;
-  verdict: AgentVerdict;
-  risk: AgentRiskLevel;
-  summary: string;
-  issues: DirectoryReviewIssue[];
-  itemVerdicts: DirectoryItemVerdict[];
-  rawOutput: string;
-  trace: string;
-  durationMs: number;
-  createdMs: number;
 }
 
 export interface RegisteredViewer {
@@ -927,6 +384,18 @@ export interface RegisteredViewInfo {
   id: string;
   title: string;
   shortLabel?: string;
+  roles?: ViewRole[];
+  handlesIntents?: string[];
+}
+
+export interface RegisteredWorkspaceSourceMeta {
+  pluginId: string;
+  source: WorkspaceSourceMetaRegistration;
+}
+
+export interface RegisteredWorkspaceBadge {
+  pluginId: string;
+  badge: WorkspaceBadgeRegistration;
 }
 
 export interface RegisteredWorkspaceAction {
@@ -946,16 +415,30 @@ export interface RegisteredAssetAction {
 
 export interface ContributionServices {
   hasView(viewId: string): boolean;
+  hasRole(role: ViewRole): boolean;
+  findViewByRole(role: ViewRole): RegisteredViewInfo | null;
   listViews(): RegisteredViewInfo[];
   listViewers(): RegisteredViewer[];
   matchViewers(asset: AssetEntry): RegisteredViewer[];
   listCanvasTools(): RegisteredCanvasTool[];
   listWorkspaceActions(): RegisteredWorkspaceAction[];
+  listWorkspaceSources(): RegisteredWorkspaceSourceMeta[];
+  listWorkspaceBadges(): RegisteredWorkspaceBadge[];
   listToolbarActions(scope: WorkspaceToolbarScope): RegisteredToolbarAction[];
   listAssetActions(): RegisteredAssetAction[];
   getActiveCanvasToolId(): string | null;
   setActiveCanvasToolId(toolId: string | null): void;
   subscribe(listener: () => void): Disposable;
+}
+
+export interface HostEventBus {
+  emit<T = unknown>(topic: string, payload: T): void;
+  on<T = unknown>(topic: string, listener: (payload: T) => void): Disposable;
+}
+
+export interface HostIntentRouter {
+  canHandle(intent: string): boolean;
+  invoke(intent: string, payload?: unknown): Promise<boolean>;
 }
 
 export interface WorkspaceServices {
@@ -1004,6 +487,8 @@ export interface HostServices {
   readonly workspaces: WorkspaceServices;
   readonly selection: SelectionServices;
   readonly contributions: ContributionServices;
+  readonly events: HostEventBus;
+  readonly intents: HostIntentRouter;
 }
 
 export interface PluginContext {
@@ -1019,8 +504,11 @@ export interface PluginContext {
   registerCommand(cmd: CommandRegistration): Disposable;
   registerSettingsSection(section: SettingsSectionRegistration): Disposable;
   registerWorkspaceAction(action: WorkspaceActionRegistration): Disposable;
+  registerWorkspaceSourceMeta(meta: WorkspaceSourceMetaRegistration): Disposable;
+  registerWorkspaceBadge(badge: WorkspaceBadgeRegistration): Disposable;
   registerToolbarAction(action: WorkspaceToolbarActionRegistration): Disposable;
   registerAssetAction(action: AssetActionRegistration): Disposable;
+  registerIntent(intent: string, handler: IntentHandler): Disposable;
 }
 
 export interface VexelPlugin {

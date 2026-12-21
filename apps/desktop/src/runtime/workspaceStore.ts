@@ -56,7 +56,7 @@ function resolveFallbackViewId(excludeId?: string | null): string {
 
 function resolveStageViewId(): string | null {
   const rail = useContributionRegistry.getState().activityRail;
-  return rail.find((r) => r.item.id === "image-diff")?.item.id ?? null;
+  return rail.find((r) => r.item.roles?.includes("stage"))?.item.id ?? null;
 }
 
 export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({

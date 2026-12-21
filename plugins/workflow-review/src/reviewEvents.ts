@@ -1,4 +1,5 @@
-import type { ReviewStatus } from "@vexel/sdk";
+import type { Disposable, PluginContext } from "@vexel/sdk";
+import type { ReviewStatus } from "@vexel/contracts/review";
 
 export interface ReviewRecordUpdate {
   workspaceId: string;
@@ -11,27 +12,25 @@ export interface ReviewRecordUpdate {
   updatedMs: number;
 }
 
-const EVENT_NAME = "vexel:review-local-updated";
+export const REVIEW_LOCAL_UPDATED_TOPIC = "review:local-updated";
 
 export function emitReviewLocalUpdates(
+  ctx: PluginContext,
   workspaceId: string,
   records: ReviewRecordUpdate[],
 ): void {
-  if (typeof window === "undefined" || records.length === 0) return;
-  window.dispatchEvent(
-    new CustomEvent(EVENT_NAME, { detail: { workspaceId, records } }),
-  );
+  if (records.length === 0) return;
+  ctx.host.events.emit(REVIEW_LOCAL_UPDATED_TOPIC, { workspaceId, records });
 }
 
 export function onReviewLocalUpdates(
+  ctx: PluginContext,
   handler: (payload: { workspaceId: string; records: ReviewRecordUpdate[] }) => void,
-): () => void {
-  if (typeof window === "undefined") return () => {};
-  const listener = (ev: Event) => {
-    const detail = (ev as CustomEvent<{ workspaceId: string; records: ReviewRecordUpdate[] }>)
-      .detail;
-    if (detail) handler(detail);
-  };
-  window.addEventListener(EVENT_NAME, listener);
-  return () => window.removeEventListener(EVENT_NAME, listener);
+): Disposable {
+  return ctx.host.events.on<{ workspaceId: string; records: ReviewRecordUpdate[] }>(
+    REVIEW_LOCAL_UPDATED_TOPIC,
+    (detail) => {
+      if (detail) handler(detail);
+    },
+  );
 }

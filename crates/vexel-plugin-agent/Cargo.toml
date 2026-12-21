@@ -15,4 +15,4 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 vexel-kernel.workspace = true
-vexel-plugin-media.workspace = true
+vexel-media-core.workspace = true

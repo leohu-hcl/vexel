@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/vexel-kernel",
+    "crates/vexel-media-core",
     "crates/vexel-primitives",
     "crates/vexel-rpc-bridge",
     "crates/vexel-plugin-media",
@@ -11,6 +12,7 @@ members = [
     "crates/vexel-plugin-nas",
     "crates/vexel-plugin-review",
     "crates/vexel-plugin-agent",
+    "crates/vexel-runtime",
     "crates/vexel-cli",
     "crates/vexel-desktop",
 ]
@@ -45,6 +47,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 oar-ocr = "0.11.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 vexel-kernel = { path = "crates/vexel-kernel" }
+vexel-media-core = { path = "crates/vexel-media-core" }
 vexel-primitives = { path = "crates/vexel-primitives" }
 vexel-rpc-bridge = { path = "crates/vexel-rpc-bridge" }
 vexel-plugin-media = { path = "crates/vexel-plugin-media" }
@@ -54,8 +57,12 @@ vexel-plugin-snapshot = { path = "crates/vexel-plugin-snapshot" }
 vexel-plugin-nas = { path = "crates/vexel-plugin-nas" }
 vexel-plugin-review = { path = "crates/vexel-plugin-review" }
 vexel-plugin-agent = { path = "crates/vexel-plugin-agent" }
+vexel-runtime = { path = "crates/vexel-runtime" }
 
 # Keep interactive PSD compositing, thumbnail decoding, and PNG encoding fast even in `tauri dev`
+[profile.dev.package.vexel-media-core]
+opt-level = 3
+
 [profile.dev.package.vexel-plugin-media]
 opt-level = 3
 

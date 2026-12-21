@@ -2,13 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertTriangle, Copy, Play, Save, ShieldCheck } from "lucide-react";
 import { Button, Checkbox, Input, NumericField, StatusPill } from "@vexel/ui-kit";
-import type {
-  LintGovernanceReport,
-  LintRules,
-  PluginContext,
-  WorkspaceConfig,
-  WorkspaceReviewConfig,
-} from "@vexel/sdk";
+import type { PluginContext, WorkspaceConfig } from "@vexel/sdk";
+import type { LintGovernanceReport, LintRules, WorkspaceReviewConfig } from "./types";
 
 function formatBytes(b: number): string {
   if (b < 1024) return `${b} B`;

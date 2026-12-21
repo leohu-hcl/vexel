@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
-use vexel_kernel::{KernelError, KernelResult};
+use vexel_kernel::{
+    AssetVerdictEnricher, KernelError, KernelResult, StorageContributor, StorageContributorReport,
+};
 
 pub mod cli;
 pub mod review;
@@ -113,6 +115,22 @@ impl AgentEngine {
             .lock()
             .map_err(|_| KernelError::Internal("agent db lock poisoned".into()))?;
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
+
+    pub fn delete_workspace_data(&self, workspace_id: &str) -> KernelResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("agent db lock poisoned".into()))?;
+        let _ = conn.execute(
+            "DELETE FROM agent_item_reviews WHERE workspace_id = ?1",
+            params![workspace_id],
+        );
+        let _ = conn.execute(
+            "DELETE FROM agent_dir_reviews WHERE workspace_id = ?1",
+            params![workspace_id],
+        );
         Ok(())
     }
 
@@ -463,6 +481,61 @@ fn row_to_item_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgentItemReview
         duration_ms: r.get::<_, i64>(13)? as u64,
         created_ms: r.get(14)?,
     })
+}
+
+impl AssetVerdictEnricher for AgentEngine {
+    fn plugin_id(&self) -> &'static str {
+        "vexel.workflow.agent"
+    }
+
+    fn workspace_verdicts(&self, workspace_id: &str) -> HashMap<String, String> {
+        let items = self
+            .list_item_reviews(workspace_id, None, 200)
+            .unwrap_or_default();
+        let mut by_path = HashMap::new();
+        for ai in items {
+            by_path
+                .entry(ai.rel_path)
+                .or_insert_with(|| ai.verdict.as_str().to_string());
+        }
+        by_path
+    }
+}
+
+impl StorageContributor for AgentEngine {
+    fn contributor_id(&self) -> &'static str {
+        "agent-reviews"
+    }
+
+    fn plugin_id(&self) -> &'static str {
+        "vexel.workflow.agent"
+    }
+
+    fn checkpoint_wal(&self) -> KernelResult<()> {
+        AgentEngine::checkpoint_wal(self)
+    }
+
+    fn inspect_storage(&self) -> KernelResult<StorageContributorReport> {
+        let db_bytes = fs::metadata(self.db_path()).map(|m| m.len()).unwrap_or(0);
+        Ok(StorageContributorReport {
+            id: self.contributor_id().into(),
+            plugin_id: StorageContributor::plugin_id(self).into(),
+            label: "AI 审图记录".into(),
+            disk_bytes: 0,
+            db_bytes,
+            has_residual_data: false,
+            residual_bytes: 0,
+            residual_summary: String::new(),
+            residual_detail: String::new(),
+            metrics: Vec::new(),
+            residual_actions: Vec::new(),
+            details: serde_json::Value::Null,
+        })
+    }
+
+    fn on_workspace_removed(&self, workspace_id: &str) -> KernelResult<()> {
+        self.delete_workspace_data(workspace_id)
+    }
 }
 
 #[cfg(test)]

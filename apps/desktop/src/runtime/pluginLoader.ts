@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import type { Capability, Disposable, PluginContext, PluginManifest, VexelPlugin } from "@vexel/sdk";
+import type { BuiltinPluginEntry } from "../builtins/m1Plugins";
 import { useContributionRegistry } from "./contributionRegistry";
+import { hostEventBus } from "./eventBus";
 import {
   buildAssetStreamUrl,
   buildPluginAssetUrl,
@@ -26,7 +28,7 @@ interface PluginManagerState {
   loading: boolean;
 
   bootstrap: (
-    builtins: Record<string, VexelPlugin>,
+    builtins: Record<string, BuiltinPluginEntry>,
     onToast: (kind: "info" | "success" | "error", text: string) => void,
   ) => Promise<void>;
   activateByEvent: (event: string) => Promise<void>;
@@ -41,7 +43,8 @@ interface PluginManagerState {
 }
 
 const activeInstances = new Map<string, ActiveInstance>();
-let builtinModules: Record<string, VexelPlugin> = {};
+const activatingPromises = new Map<string, Promise<void>>();
+let builtinModules: Record<string, BuiltinPluginEntry> = {};
 let toastSink: (kind: "info" | "success" | "error", text: string) => void = () => {};
 let bootstrapPromise: Promise<void> | null = null;
 
@@ -134,6 +137,25 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
       contributions: {
         hasView: (viewId) =>
           useContributionRegistry.getState().activityRail.some((r) => r.item.id === viewId),
+        hasRole: (role) =>
+          useContributionRegistry
+            .getState()
+            .activityRail.some((r) => r.item.roles?.includes(role)),
+        findViewByRole: (role) => {
+          const hit = useContributionRegistry
+            .getState()
+            .activityRail.find((r) => r.item.roles?.includes(role));
+          return hit
+            ? {
+                pluginId: hit.pluginId,
+                id: hit.item.id,
+                title: hit.item.title,
+                shortLabel: hit.item.shortLabel,
+                roles: hit.item.roles,
+                handlesIntents: hit.item.handlesIntents,
+              }
+            : null;
+        },
         listViews: () =>
           useContributionRegistry
             .getState()
@@ -142,6 +164,8 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
               id: r.item.id,
               title: r.item.title,
               shortLabel: r.item.shortLabel,
+              roles: r.item.roles,
+              handlesIntents: r.item.handlesIntents,
             })),
         listViewers: () =>
           useContributionRegistry
@@ -172,6 +196,14 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
           useContributionRegistry
             .getState()
             .workspaceActions.map((r) => ({ pluginId: r.pluginId, action: r.item })),
+        listWorkspaceSources: () =>
+          useContributionRegistry
+            .getState()
+            .workspaceSources.map((r) => ({ pluginId: r.pluginId, source: r.item })),
+        listWorkspaceBadges: () =>
+          useContributionRegistry
+            .getState()
+            .workspaceBadges.map((r) => ({ pluginId: r.pluginId, badge: r.item })),
         listToolbarActions: (scope) =>
           useContributionRegistry
             .getState()
@@ -189,6 +221,37 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
           return { dispose: unsub };
         },
       },
+      events: {
+        emit: (topic, payload) => hostEventBus.emit(topic, payload),
+        on: (topic, listener) => track(hostEventBus.on(topic, listener)),
+      },
+      intents: {
+        canHandle: (intent) => {
+          const st = useContributionRegistry.getState();
+          if (st.intents.some((r) => r.item.intent === intent)) return true;
+          if (st.activityRail.some((r) => r.item.handlesIntents?.includes(intent))) return true;
+          const recs = usePluginManager.getState().records;
+          return recs.some(
+            (r) => r.enabled && (r.manifest.activationEvents ?? []).includes(`onIntent:${intent}`),
+          );
+        },
+        invoke: async (intent, payload) => {
+          await usePluginManager.getState().activateByEvent(`onIntent:${intent}`);
+          const st = useContributionRegistry.getState();
+          const explicit = st.intents.find((r) => r.item.intent === intent);
+          if (explicit) {
+            await explicit.item.handler(payload);
+            return true;
+          }
+          const viewHit = st.activityRail.find((r) => r.item.handlesIntents?.includes(intent));
+          if (viewHit) {
+            await usePluginManager.getState().activateByEvent(`onView:${viewHit.item.id}`);
+            useWorkspaceStore.getState().focusView(viewHit.item.id);
+            return true;
+          }
+          return false;
+        },
+      },
     },
     registerActivityRail: (item) => track(reg.addActivityRail(manifest.id, item)),
     registerViewer: (viewer) => track(reg.addViewer(manifest.id, viewer)),
@@ -197,8 +260,11 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
     registerCommand: (cmd) => track(reg.addCommand(manifest.id, cmd)),
     registerSettingsSection: (section) => track(reg.addSettingsSection(manifest.id, section)),
     registerWorkspaceAction: (action) => track(reg.addWorkspaceAction(manifest.id, action)),
+    registerWorkspaceSourceMeta: (meta) => track(reg.addWorkspaceSourceMeta(manifest.id, meta)),
+    registerWorkspaceBadge: (badge) => track(reg.addWorkspaceBadge(manifest.id, badge)),
     registerToolbarAction: (action) => track(reg.addToolbarAction(manifest.id, action)),
     registerAssetAction: (action) => track(reg.addAssetAction(manifest.id, action)),
+    registerIntent: (intent, handler) => track(reg.addIntent(manifest.id, intent, handler)),
   };
 }
 
@@ -279,52 +345,69 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
       }
       return;
     }
+    const inflight = activatingPromises.get(pluginId);
+    if (inflight) {
+      return inflight;
+    }
     const rec = get().records.find((r) => r.manifest.id === pluginId);
     if (!rec || !rec.enabled) return;
 
-    const subscriptions: Disposable[] = [];
-    let styleEl: HTMLLinkElement | undefined;
+    const run = (async () => {
+      const subscriptions: Disposable[] = [];
+      let styleEl: HTMLLinkElement | undefined;
 
-    try {
-      let pluginMod: VexelPlugin | undefined;
-      if (rec.manifest.tier === "built_in") {
-        pluginMod = builtinModules[pluginId];
-      } else if (rec.manifest.frontend?.entry) {
-        if (rec.manifest.frontend.style) {
-          styleEl = document.createElement("link");
-          styleEl.rel = "stylesheet";
-          styleEl.dataset.vexelPlugin = pluginId;
-          styleEl.href = `${buildPluginAssetUrl(pluginId, rec.manifest.frontend.style)}?t=${Date.now()}`;
-          document.head.appendChild(styleEl);
+      try {
+        let pluginMod: VexelPlugin | undefined;
+        if (rec.manifest.tier === "built_in") {
+          const entry = builtinModules[pluginId];
+          if (typeof entry === "function") {
+            const loaded = await entry();
+            pluginMod = ("default" in loaded ? loaded.default : loaded) as VexelPlugin;
+          } else {
+            pluginMod = entry;
+          }
+        } else if (rec.manifest.frontend?.entry) {
+          if (rec.manifest.frontend.style) {
+            styleEl = document.createElement("link");
+            styleEl.rel = "stylesheet";
+            styleEl.dataset.vexelPlugin = pluginId;
+            styleEl.href = `${buildPluginAssetUrl(pluginId, rec.manifest.frontend.style)}?t=${Date.now()}`;
+            document.head.appendChild(styleEl);
+          }
+          const entryUrl = `${buildPluginAssetUrl(pluginId, rec.manifest.frontend.entry)}?t=${Date.now()}`;
+          const imported = await import(/* @vite-ignore */ entryUrl);
+          pluginMod = (imported.default ?? imported) as VexelPlugin;
         }
-        const entryUrl = `${buildPluginAssetUrl(pluginId, rec.manifest.frontend.entry)}?t=${Date.now()}`;
-        const imported = await import(/* @vite-ignore */ entryUrl);
-        pluginMod = (imported.default ?? imported) as VexelPlugin;
+
+        if (!pluginMod || typeof pluginMod.activate !== "function") {
+          throw new Error(`插件 '${pluginId}' 缺少默认导出的 activate(ctx) 函数`);
+        }
+
+        const ctx = createContext(rec.manifest, subscriptions);
+        await pluginMod.activate(ctx);
+        activeInstances.set(pluginId, { plugin: pluginMod, subscriptions, styleEl });
+
+        set((s) => ({
+          statuses: { ...s.statuses, [pluginId]: "active" },
+          errors: Object.fromEntries(Object.entries(s.errors).filter(([k]) => k !== pluginId)),
+        }));
+      } catch (err) {
+        subscriptions.forEach((d) => d.dispose());
+        useContributionRegistry.getState().disposeByPlugin(pluginId);
+        styleEl?.remove();
+        const msg = err instanceof Error ? err.message : String(err);
+        set((s) => ({
+          statuses: { ...s.statuses, [pluginId]: "error" },
+          errors: { ...s.errors, [pluginId]: msg },
+        }));
+        toastSink("error", `插件 ${rec.manifest.name} 激活失败: ${msg}`);
+      } finally {
+        activatingPromises.delete(pluginId);
       }
+    })();
 
-      if (!pluginMod || typeof pluginMod.activate !== "function") {
-        throw new Error(`插件 '${pluginId}' 缺少默认导出的 activate(ctx) 函数`);
-      }
-
-      const ctx = createContext(rec.manifest, subscriptions);
-      await pluginMod.activate(ctx);
-      activeInstances.set(pluginId, { plugin: pluginMod, subscriptions, styleEl });
-
-      set((s) => ({
-        statuses: { ...s.statuses, [pluginId]: "active" },
-        errors: Object.fromEntries(Object.entries(s.errors).filter(([k]) => k !== pluginId)),
-      }));
-    } catch (err) {
-      subscriptions.forEach((d) => d.dispose());
-      useContributionRegistry.getState().disposeByPlugin(pluginId);
-      styleEl?.remove();
-      const msg = err instanceof Error ? err.message : String(err);
-      set((s) => ({
-        statuses: { ...s.statuses, [pluginId]: "error" },
-        errors: { ...s.errors, [pluginId]: msg },
-      }));
-      toastSink("error", `插件 ${rec.manifest.name} 激活失败: ${msg}`);
-    }
+    activatingPromises.set(pluginId, run);
+    return run;
   },
 
   deactivatePlugin: async (pluginId) => {

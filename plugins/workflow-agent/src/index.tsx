@@ -9,6 +9,8 @@ const workflowAgentPlugin: VexelPlugin = {
       id: "workflow-agent",
       title: "AI 审图",
       shortLabel: "AI",
+      roles: ["agent"],
+      handlesIntents: ["agent.openReview"],
       icon: <Bot className="w-4 h-4" />,
       order: 35,
       renderView: makeAgentWorkflowView(ctx),

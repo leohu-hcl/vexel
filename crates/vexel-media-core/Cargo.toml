@@ -1,0 +1,18 @@
+[package]
+name = "vexel-media-core"
+description = "Vexel L1 media infrastructure: asset classification, fast header dimension probing, PSD/SVG/raster decoding, and disk-cached thumbnail/preview/ephemeral streaming store."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+flate2.workspace = true
+hex.workspace = true
+image.workspace = true
+rayon.workspace = true
+resvg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+vexel-kernel.workspace = true

@@ -30,18 +30,20 @@ import {
 } from "lucide-react";
 import { Button, Checkbox, Input, Kbd, Select, Slider, StatusPill } from "@vexel/ui-kit";
 import type {
-  AdhocDiffSummary,
   AssetEntry,
   AssetKind,
   ContextMenuEntry,
+  PluginContext,
+  WorkspaceConfig,
+} from "@vexel/sdk";
+import type {
+  AdhocDiffSummary,
   LargeCacheEvictReport,
   LargeCacheProgressEvent,
   LargeCacheState,
   LargeFileCacheResult,
   LocalScanResult,
-  PluginContext,
-  WorkspaceConfig,
-} from "@vexel/sdk";
+} from "@vexel/contracts/workspace";
 
 class ToolbarSlotErrorBoundary extends Component<
   { slotId: string; children: ReactNode },
@@ -432,7 +434,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
 
   const hasDiffView = useMemo(() => {
     void contribTick;
-    return ctx.host.contributions.hasView("image-diff");
+    return ctx.host.intents.canHandle("asset.openStage");
   }, [contribTick, ctx]);
 
   const galleryToolbarActions = useMemo(() => {
@@ -576,7 +578,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
           title: res.workspace.name,
         });
       } else {
-        ctx.host.focusView("image-diff");
+        void ctx.host.intents.invoke("asset.openStage");
       }
       ctx.host.toast("success", `目录对比完成：发现 ${res.diff.items.length} 项差异`);
     } catch (err) {

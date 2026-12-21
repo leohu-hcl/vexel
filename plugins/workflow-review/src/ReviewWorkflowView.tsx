@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ClipboardCheck } from "lucide-react";
 import { EmptyState, SegmentedControl, ViewHeader } from "@vexel/ui-kit";
-import type { PluginContext, WorkspaceConfig, WorkspaceReviewConfig } from "@vexel/sdk";
+import type { PluginContext, WorkspaceConfig } from "@vexel/sdk";
+import type { WorkspaceReviewConfig } from "./types";
 import { ReviewGateTab } from "./ReviewGateTab";
 import { LintGovernanceTab } from "./LintGovernanceTab";
 import { SyncReportTab } from "./SyncReportTab";

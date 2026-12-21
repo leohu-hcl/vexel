@@ -16,48 +16,50 @@ Vexel 采用 **「微内核宿主 + L3 可插拔生态」** 架构。为了保�
 
 ### 1.1 宿主壳层 vs. 插件职责划分
 
-| 维度 | 宿主外壳（`apps/desktop` + `vexel-kernel`） | 业务插件（`plugins/*` / `examples/plugins/*`） |
+| 维度 | 宿主外壳（`apps/desktop` + `vexel-kernel` + `vexel-runtime`） | 业务插件（`plugins/*` / `examples/plugins/*`） |
 | --- | --- | --- |
-| **窗口与导航框架** | 顶部上下文栏、左侧 56px 导航栏容器、主舞台容器、右侧 244px 检视器容器 | 通过扩展点声明并渲染各自视图与面板 |
-| **设置与存储管理** | 数据目录路径与迁移、通用缓存清理（缩略图缓存、大文件单槽缓存）、设置弹窗槽位 | 通过 `registerSettingsSection` 注入领域存储统计与治理操作（如 CAS 校验/GC） |
-| **工作区与资产流** | 工作区注册表、`vexel://` 异步流式资源协议、路径防逃逸检查 | 实现具体数据源（本地目录 / NAS / Git）扫描、版本快照与业务工作流 |
-| **安全与容错** | Rust `CapabilityGatekeeper` 鉴权、`PermissionDialog` 授权弹窗、`PluginErrorBoundary` 崩溃隔离 | 在 `manifest.json` 中遵循最小权限原则声明 `capabilities` |
-| **共享运行时** | 暴露单例 `window.__VEXEL_SHARED__`（React / `@vexel/ui-kit` / `@vexel/sdk` / 图标懒加载） | 复用宿主共享依赖，不打包重复的 React 实例 |
+| **窗口与导航框架** | 顶部上下文栏、左侧 56px 导航栏容器、主舞台容器、右侧 244px 检视器容器 | 通过扩展点声明视图、语义角色 (`roles`)、工作区图标/徽章与 Intent |
+| **设置与存储管理** | 数据目录路径与迁移、缩略图缓存清理、通用 `StorageContributor` 指标/残留动作槽位 | 通过后端 `StorageContributor` 与前端 `registerSettingsSection` 贡献领域存储统计与维护动作 |
+| **工作区与资产流** | 工作区注册表、`vexel://` 异步流式资源协议、路径防逃逸检查、L1 `vexel-media-core` | 实现具体数据源（本地目录 / NAS / Git）扫描、版本快照与业务工作流（通过 `ServiceRegistry` 组合） |
+| **安全与容错** | Rust `CapabilityGatekeeper` 鉴权、`BackendPlugin` 自注册路由、`EventBus` 生命周期治理、`PluginErrorBoundary` 隔离 | 在单一事实源 `manifest.json` 中声明 `capabilities` 与 `activationEvents` |
+| **共享运行时** | 暴露单例 `window.__VEXEL_SHARED__`（React / `@vexel/ui-kit` / `@vexel/sdk` / 图标懒加载） | 复用宿主共享依赖，领域 DTO 按需消费 `@vexel/contracts/*` |
 
-### 1.2 整体架构拓扑
+### 1.2 L0–L4 整体架构拓扑
 
 ```mermaid
 flowchart TB
-    subgraph Shell["前端宿主外壳 apps/desktop"]
-        TopBar["顶部上下文栏 38px"]
-        Rail["左侧活动栏 56px"]
-        Stage["主舞台 / 检视器容器"]
-        Modals["命令面板 / 插件管理器 / 存储设置弹窗"]
-        Reg["ContributionRegistry + PluginLoader"]
-        EB["PluginErrorBoundary 局部容错隔离"]
-        Shared["window.__VEXEL_SHARED__ 单例运行时"]
+    subgraph L4["L4 宿主适配器（薄外壳，零业务插件直连）"]
+        Desktop["apps/desktop + crates/vexel-desktop (Tauri 2 IPC & vexel://)"]
+        CLI["crates/vexel-cli (Headless CLI)"]
     end
 
-    subgraph Plugins["插件生态（统一消费 @vexel/sdk & @vexel/ui-kit）"]
-        T0["Tier 0 内置插件 (plugins/*)"]
+    subgraph L3["L3 前端插件生态（统一消费 @vexel/sdk / @vexel/contracts / @vexel/ui-kit）"]
+        T0["Tier 0 内置插件 (plugins/*/manifest.json 单一事实源，支持按需动态激活)"]
         T1["Tier 1 外部 ESM (.vpkg)"]
         T2["Tier 2 外部 Sidecar (.vpkg)"]
     end
 
-    subgraph Rust["Tauri 2 Rust 宿主与内核"]
-        GK["CapabilityGatekeeper 权限网关"]
-        Proto["vexel:// 异步流式资源协议"]
-        Prim["vexel-primitives (kv / fs / image)"]
-        Domain["领域插件 Crates (local / media / snapshot / nas / review / agent / ocr)"]
-        Bridge["vexel-rpc-bridge (JSON-RPC 2.0 stdio Sidecar)"]
+    subgraph L2["L2 无头运行时 crates/vexel-runtime"]
+        Router["BackendPlugin 动态命名空间路由"]
+        SvcReg["ServiceRegistry (SnapshotService / ReviewService / AssetVerdictEnricher / StorageContributor)"]
+        Bus["EventBus (进程内 Pub/Sub + HostEventSink + Worker 启停生命周期)"]
     end
 
-    T0 & T1 & T2 -->|"register*()"| Reg
-    Reg --> EB --> Rail & Stage & Modals
-    T1 & T2 -.->|"复用 React / UI Kit"| Shared
-    T0 & T1 & T2 -->|"ctx.host.call(ns, action, payload)"| GK
-    T0 & T1 & T2 -->|"ctx.host.assetUrl(kind, ref)"| Proto
-    GK --> Prim & Domain & Bridge
+    subgraph L1["L1 通用基础设施 & 无横向依赖的领域插件 Crates"]
+        Infra["vexel-media-core / vexel-primitives / vexel-rpc-bridge"]
+        Domain["vexel-plugin-* (local / media / ocr / snapshot / nas / review / agent)"]
+    end
+
+    subgraph L0["L0 零业务微内核 crates/vexel-kernel"]
+        Kernel["AssetRef / WorkspaceStore / PluginRegistry / CapabilityGatekeeper / Traits / EventBus / Path Helpers"]
+    end
+
+    Desktop & CLI --> Router
+    T0 & T1 & T2 -->|"register*() / intents / events"| Desktop
+    T0 & T1 & T2 -->|"ctx.host.call(ns, action)"| Router
+    Router --> Domain & Infra
+    Domain -->|"仅依赖 L0/L1，零横向互引"| Infra & Kernel
+    SvcReg & Bus --> Kernel
 ```
 
 ---
@@ -92,7 +94,7 @@ flowchart TB
   56px                        flex-1                                   244px
 ```
 
-### 2.2 已提供的 9 类 UI 扩展点
+### 2.2 已提供的 12 类 UI / 路由扩展点
 
 所有注册方法均挂载在 `PluginContext` 上，且返回值均为 `Disposable`，并由宿主自动追踪到 `ctx.subscriptions`，在插件停用或卸载时统一释放。
 
@@ -103,7 +105,9 @@ export interface ActivityRailRegistration {
   id: string;
   title: string;
   shortLabel?: string;    // 56px 左侧栏图标下方的紧凑短标签（2–4 字），默认截取 title
-  hiddenInRail?: boolean; // 设为 true 时不常驻左侧导航栏，仅通过命令面板/focusView 访问
+  hiddenInRail?: boolean; // 设为 true 时不常驻左侧导航栏，仅通过命令面板/Intent 访问
+  roles?: ViewRole[];     // 语义角色（如 "gallery" / "stage" / "timeline" / "review" / "agent"）
+  handlesIntents?: string[]; // 语义 Intent（如 "asset.openStage" / "workspace.openGallery"）
   icon: ReactNode;
   order?: number;         // < 80 位于主导航区；>= 80 位于左下角工具区；默认 100
   badge?: () => number | string | null;
@@ -272,6 +276,18 @@ export interface AssetActionRegistration {
 }
 ```
 
+#### ⑩ 工作区来源元信息：`ctx.registerWorkspaceSourceMeta(meta)`
+
+向顶部 `WorkspaceSwitcher` 贡献工作区来源类型（`sourceKind`）的图标与选中行为（例如 `local`、`adhoc`、`nas`），宿主不再硬编码任何具体来源分支。
+
+#### ⑪ 工作区徽章：`ctx.registerWorkspaceBadge(badge)`
+
+向顶部 `WorkspaceSwitcher` 贡献条件徽章（例如版本插件仅在启用时为 `versionProvider === "snapshot"` 的工作区渲染 `CAS` 徽章）。
+
+#### ⑫ 语义 Intent 处理器：`ctx.registerIntent(intent, handler)`
+
+用于跨插件动作解耦（如 `review.applyVerdict`），调用方通过 `ctx.host.intents.canHandle(intent)` 与 `ctx.host.intents.invoke(intent, payload)` 协作，严禁跨插件硬编码探测 `hasView("...")` 或直接调用其他插件的后端写入接口。
+
 ### 2.3 规划中的后续扩展点（Roadmap）
 
 以下扩展点将在后续里程碑按需开放，届时遵循相同的 `Disposable` + `ErrorBoundary` 契约：
@@ -352,7 +368,9 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 
 - **`ctx.host.workspaces`**：`list()`, `activeId()`, `setActive(id)`, `refresh()`, `remove(id)`, `rename(id, name)`, `subscribe(listener)`
 - **`ctx.host.selection`**：`getAsset()`, `setAsset(asset)`, `getCompare()`, `setCompare(pair)`, `openInspect(asset, list?)`, `openCompare(pair)`, `getInspectList()`, `stepInspect(-1 | 1)`, `getPreviewOverride()`, `setPreviewOverride(override)`, `subscribe(listener)`
-- **`ctx.host.contributions`**：`hasView(viewId)`, `listViews()`, `listViewers()`, `matchViewers(asset)`, `listCanvasTools()`, `listWorkspaceActions()`, `listToolbarActions(scope)`, `listAssetActions()`, `getActiveCanvasToolId()`, `setActiveCanvasToolId(toolId)`, `subscribe(listener)`
+- **`ctx.host.contributions`**：`hasView(viewId)`, `hasRole(role)`, `findViewByRole(role)`, `listViews()`, `listViewers()`, `matchViewers(asset)`, `listCanvasTools()`, `listWorkspaceActions()`, `listWorkspaceSources()`, `listWorkspaceBadges()`, `listToolbarActions(scope)`, `listAssetActions()`, `getActiveCanvasToolId()`, `setActiveCanvasToolId(toolId)`, `subscribe(listener)`
+- **`ctx.host.events`**：`emit(topic, payload)`, `on(topic, listener)` —— 前端插件事件总线（替代 `window.dispatchEvent(new CustomEvent(...))`，订阅自动纳入 `ctx.subscriptions`）
+- **`ctx.host.intents`**：`canHandle(intent)`, `invoke(intent, payload?)` —— 语义 Intent 路由器（自动触发 `onIntent:<intent>` 按需激活，再执行显式 Intent 处理器或聚焦声明了 `handlesIntents` 的视图）
 
 > **注意**：`workspaces.subscribe`、`selection.subscribe` 和 `contributions.subscribe` 返回的 `Disposable` 在 React 组件卸载时应在 `useEffect` 清理函数中调用 `dispose()`（或在模块级注册时推入 `ctx.subscriptions`）。
 
@@ -429,7 +447,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 
 | 等级 | `tier` 值 | 适用场景 | 前端加载方式 | 后端运行方式 |
 | --- | --- | --- | --- | --- |
-| **Tier 0 内置插件** | `"built_in"` | 官方核心工作台模块 | 随 `apps/desktop` 静态打包（`BUILTIN_PLUGINS`） | 进程内 Rust Crates，仍经由 `CapabilityGatekeeper` 鉴权 |
+| **Tier 0 内置插件** | `"built_in"` | 官方核心工作台模块 | 统一以 `plugins/*/manifest.json` 为单一事实源；核心插件启动激活，专用插件（Spine / 多格式预览 / 沙箱自检）通过 `() => import(...)` + `activationEvents` 按需懒激活 | 进程内 `BackendPlugin` 自注册到 `vexel-runtime`，仍经由 `CapabilityGatekeeper` 鉴权 |
 | **Tier 1 外部纯 ESM** | `"external_esm"` | 90% 第三方工具插件（批量处理、格式检查、自定义预览器、报告导出等） | 经 `vexel://plugin/{id}/{entry}` 原生 ESM 动态加载，消费 `window.__VEXEL_SHARED__` | 复用宿主 Rust 原语（`kv` / `fs` / `image` 等）或浏览器 WASM/Worker |
 | **Tier 2 外部 Sidecar** | `"external_bridge"` | 需要对接外部系统或私有 SDK（Git、Perforce、SVN、DCC、内部中台等） | 同 Tier 1 | 独立进程外 JSON-RPC 2.0 stdio Sidecar，通过 `ctx.host.call("rpc", method, params)` 调用 |
 
@@ -506,7 +524,8 @@ const { Button, Input, InspectorSection, StatusPill } = uiKit;
 2. **激活**：`activationEvents` 为空、包含 `"onStartup"` 或 `"*"` 时随启动自动激活；否则保持 `lazy` 状态，并在以下宿主事件发生时由 `activateByEvent(event)` 按需唤醒：
    - `onView:<viewId>`：切换至目标视图时
    - `onCommand:<commandId>`：在 `Ctrl+K` 命令面板中执行懒加载插件声明的命令时
-   - `onFileExt:<ext>` / `onAssetKind:<kind>`：选中对应扩展名或资产类别时
+   - `onIntent:<intent>`：调用 `ctx.host.intents.invoke(intent)` 时
+   - `onFileExt:<ext>` / `onAssetKind:<kind>`：选中对应扩展名（含复合扩展名如 `skel.bytes`）或资产类别时
    - `onWorkspaceSource:<sourceKind>`：切换至对应数据源类型工作区时
 3. **运行**：调用 `plugin.activate(ctx)`，所有扩展点注册和 `onEvent` 订阅自动纳入 `subscriptions`。
 4. **停用 / 热重载 / 卸载**：
@@ -617,3 +636,4 @@ npm run v2:pack:plugins
 - [ ] **最小权限**：`manifest.json` 与后端 `dispatch` 是否只申请和校验了必要 `Capability`，且路径经过 `resolve_scoped_path` / `sanitize_rel_subpath`？
 - [ ] **流式零 Base64**：图片/媒体传输是否统一走 `ctx.host.assetUrl`（`vexel://`）而非在 JSON IPC 中传输 Base64？
 - [ ] **视觉统一与容错**：组件是否使用 `@vexel/ui-kit` 和 `vx-*` 语义色板，并由宿主 `PluginErrorBoundary` 隔离渲染异常？
+- [ ] **CI 架构门禁通过**：提交前运行 `npm run check:arch`，确保 Cargo 依赖 DAG、清单单一事实源、宿主壳层纯净度、插件隔离边界及 SDK 纯净度全部通过校验。

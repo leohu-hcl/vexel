@@ -11,7 +11,7 @@ use walkdir::WalkDir;
 use vexel_kernel::{
     AssetEntry, AssetKind, AssetLocator, AssetRef, ChangeKind, DiffEntry, KernelError, KernelResult,
 };
-use vexel_plugin_media::{classify_asset, extension_lower, probe_dimensions_fast};
+use vexel_media_core::{classify_asset, extension_lower, probe_dimensions_fast};
 
 type DimCacheKey = (String, u64, i64);
 

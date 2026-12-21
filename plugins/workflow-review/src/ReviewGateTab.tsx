@@ -27,13 +27,8 @@ import {
   Textarea,
   type StatusTone,
 } from "@vexel/ui-kit";
-import type {
-  PluginContext,
-  ReviewListResult,
-  ReviewQueueItem,
-  ReviewStatus,
-  WorkspaceConfig,
-} from "@vexel/sdk";
+import type { PluginContext, WorkspaceConfig } from "@vexel/sdk";
+import type { ReviewListResult, ReviewQueueItem, ReviewStatus } from "@vexel/contracts/review";
 import {
   emitReviewLocalUpdates,
   onReviewLocalUpdates,
@@ -343,14 +338,15 @@ export function ReviewGateTab({
     return () => sub.dispose();
   }, [ctx, loadQueue]);
 
-  // Instant in-memory sync with ReviewInspectorPanel (zero IPC round-trip)
+  // Instant in-memory sync with ReviewInspectorPanel via host EventBus (zero IPC round-trip)
   useEffect(() => {
-    return onReviewLocalUpdates(({ workspaceId, records }) => {
+    const sub = onReviewLocalUpdates(ctx, ({ workspaceId, records }) => {
       if (workspaceId === workspace.id) {
         applyLocalPatches(records);
       }
     });
-  }, [workspace.id, applyLocalPatches]);
+    return () => sub.dispose();
+  }, [ctx, workspace.id, applyLocalPatches]);
 
   // Compute unique folder hierarchy prefixes with recursive item counts
   const folderOptions = useMemo(() => {
@@ -527,7 +523,7 @@ export function ReviewGateTab({
           ]);
         }
         applyLocalPatches([saved]);
-        emitReviewLocalUpdates(workspace.id, [saved]);
+        emitReviewLocalUpdates(ctx, workspace.id, [saved]);
         if (recordUndo && autoAdvance && statusFilter === "all") {
           setSelectedIdx((i) => Math.min(i + 1, Math.max(0, filteredItems.length - 1)));
         }
@@ -575,7 +571,7 @@ export function ReviewGateTab({
           })),
         ]);
         applyLocalPatches(updated);
-        emitReviewLocalUpdates(workspace.id, updated);
+        emitReviewLocalUpdates(ctx, workspace.id, updated);
         setCheckedKeys(new Set());
         lastCheckedIdxRef.current = null;
         setBatchNote("");
@@ -609,7 +605,7 @@ export function ReviewGateTab({
         actor: "human",
       });
       applyLocalPatches(updated);
-      emitReviewLocalUpdates(workspace.id, updated);
+      emitReviewLocalUpdates(ctx, workspace.id, updated);
       ctx.host.toast(
         "info",
         lastBatch.length === 1

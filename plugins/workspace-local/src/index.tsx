@@ -1,5 +1,6 @@
 import { Database, FolderOpen, FolderPlus, GitCompareArrows } from "lucide-react";
-import type { AdhocDiffSummary, LocalScanResult, VexelPlugin, WorkspaceConfig } from "@vexel/sdk";
+import type { VexelPlugin, WorkspaceConfig } from "@vexel/sdk";
+import type { AdhocDiffSummary, LocalScanResult } from "@vexel/contracts/workspace";
 import { LocalWorkspaceView } from "./LocalWorkspaceView";
 
 export const workspaceLocalPlugin: VexelPlugin = {
@@ -23,7 +24,7 @@ export const workspaceLocalPlugin: VexelPlugin = {
     };
 
     const compareLocalFiles = async () => {
-      if (!ctx.host.contributions.hasView("image-diff")) {
+      if (!ctx.host.intents.canHandle("asset.openStage")) {
         ctx.host.toast("info", "请先在插件管理器中启用「图像画廊与 4 模式视觉 Diff」插件");
         return;
       }
@@ -57,7 +58,7 @@ export const workspaceLocalPlugin: VexelPlugin = {
     };
 
     const compareLocalFolders = async () => {
-      if (!ctx.host.contributions.hasView("image-diff")) {
+      if (!ctx.host.intents.canHandle("asset.openStage")) {
         ctx.host.toast("info", "请先在插件管理器中启用「图像画廊与 4 模式视觉 Diff」插件");
         return;
       }
@@ -83,7 +84,7 @@ export const workspaceLocalPlugin: VexelPlugin = {
             title: res.workspace.name,
           });
         } else {
-          ctx.host.focusView("image-diff");
+          void ctx.host.intents.invoke("asset.openStage");
         }
         ctx.host.toast("success", `目录对比完成：发现 ${res.diff.items.length} 项差异`);
       } catch (err) {
@@ -95,9 +96,26 @@ export const workspaceLocalPlugin: VexelPlugin = {
       id: "launchpad",
       title: "资产画廊",
       shortLabel: "画廊",
+      roles: ["gallery"],
+      handlesIntents: ["workspace.openGallery", "workspace.mount"],
       icon: <FolderOpen className="w-4 h-4" />,
       order: 10,
       renderView: () => <LocalWorkspaceView ctx={ctx} />,
+    });
+
+    ctx.registerWorkspaceSourceMeta({
+      kind: "local",
+      title: "本地目录",
+      icon: <FolderOpen className="w-3.5 h-3.5 shrink-0 text-vx-studio" />,
+    });
+
+    ctx.registerWorkspaceSourceMeta({
+      kind: "adhoc",
+      title: "临时对比",
+      icon: <GitCompareArrows className="w-3.5 h-3.5 shrink-0 text-vx-accent" />,
+      onSelect: () => {
+        void ctx.host.intents.invoke("asset.openStage");
+      },
     });
 
     ctx.registerWorkspaceAction({
@@ -114,7 +132,7 @@ export const workspaceLocalPlugin: VexelPlugin = {
       title: "双图对比",
       icon: <GitCompareArrows className="w-3.5 h-3.5 text-vx-accent shrink-0" />,
       order: 30,
-      when: () => ctx.host.contributions.hasView("image-diff"),
+      when: () => ctx.host.intents.canHandle("asset.openStage"),
       run: compareLocalFiles,
     });
 
@@ -123,7 +141,7 @@ export const workspaceLocalPlugin: VexelPlugin = {
       title: "双目录对比",
       icon: <Database className="w-3.5 h-3.5 text-vx-ink-soft shrink-0" />,
       order: 40,
-      when: () => ctx.host.contributions.hasView("image-diff"),
+      when: () => ctx.host.intents.canHandle("asset.openStage"),
       run: compareLocalFolders,
     });
 

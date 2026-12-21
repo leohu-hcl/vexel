@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CheckCircle2, PlugZap, RefreshCw, Save, Sparkles, XCircle } from "lucide-react";
 import { Button, Input, NumericField, Select, StatusPill } from "@vexel/ui-kit";
+import type { PluginContext } from "@vexel/sdk";
 import type {
   AgentGlobalConfig,
   AgentModelOption,
@@ -8,8 +9,7 @@ import type {
   AgentTestResult,
   AgentToolKind,
   AgentToolStatus,
-  PluginContext,
-} from "@vexel/sdk";
+} from "./types";
 
 const EMPTY_PROFILE: AgentProfileConfig = {
   executablePath: "",

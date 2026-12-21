@@ -1,12 +1,8 @@
 import { useEffect, useState } from "react";
 import { Bot, Play } from "lucide-react";
 import { Button, InspectorSection, StatusPill, type StatusTone } from "@vexel/ui-kit";
-import type {
-  AgentItemReviewRecord,
-  AgentVerdict,
-  InspectorPanelProps,
-  PluginContext,
-} from "@vexel/sdk";
+import type { InspectorPanelProps, PluginContext } from "@vexel/sdk";
+import type { AgentItemReviewRecord, AgentVerdict } from "./types";
 
 const VERDICT_META: Record<AgentVerdict, { label: string; tone: StatusTone }> = {
   approve: { label: "AI 建议放行", tone: "approved" },

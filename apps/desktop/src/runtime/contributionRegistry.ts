@@ -6,15 +6,23 @@ import type {
   CommandRegistration,
   Disposable,
   InspectorPanelRegistration,
+  IntentHandler,
   SettingsSectionRegistration,
   ViewerRegistration,
   WorkspaceActionRegistration,
+  WorkspaceBadgeRegistration,
+  WorkspaceSourceMetaRegistration,
   WorkspaceToolbarActionRegistration,
 } from "@vexel/sdk";
 
 export interface RegisteredItem<T> {
   pluginId: string;
   item: T;
+}
+
+export interface IntentRegistration {
+  intent: string;
+  handler: IntentHandler;
 }
 
 interface ContributionState {
@@ -25,8 +33,11 @@ interface ContributionState {
   commands: RegisteredItem<CommandRegistration>[];
   settingsSections: RegisteredItem<SettingsSectionRegistration>[];
   workspaceActions: RegisteredItem<WorkspaceActionRegistration>[];
+  workspaceSources: RegisteredItem<WorkspaceSourceMetaRegistration>[];
+  workspaceBadges: RegisteredItem<WorkspaceBadgeRegistration>[];
   toolbarActions: RegisteredItem<WorkspaceToolbarActionRegistration>[];
   assetActions: RegisteredItem<AssetActionRegistration>[];
+  intents: RegisteredItem<IntentRegistration>[];
   activeCanvasToolId: string | null;
 
   addActivityRail: (pluginId: string, item: ActivityRailRegistration) => Disposable;
@@ -36,8 +47,11 @@ interface ContributionState {
   addCommand: (pluginId: string, item: CommandRegistration) => Disposable;
   addSettingsSection: (pluginId: string, item: SettingsSectionRegistration) => Disposable;
   addWorkspaceAction: (pluginId: string, item: WorkspaceActionRegistration) => Disposable;
+  addWorkspaceSourceMeta: (pluginId: string, item: WorkspaceSourceMetaRegistration) => Disposable;
+  addWorkspaceBadge: (pluginId: string, item: WorkspaceBadgeRegistration) => Disposable;
   addToolbarAction: (pluginId: string, item: WorkspaceToolbarActionRegistration) => Disposable;
   addAssetAction: (pluginId: string, item: AssetActionRegistration) => Disposable;
+  addIntent: (pluginId: string, intent: string, handler: IntentHandler) => Disposable;
   setActiveCanvasToolId: (toolId: string | null) => void;
   disposeByPlugin: (pluginId: string) => void;
 }
@@ -50,8 +64,11 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
   commands: [],
   settingsSections: [],
   workspaceActions: [],
+  workspaceSources: [],
+  workspaceBadges: [],
   toolbarActions: [],
   assetActions: [],
+  intents: [],
   activeCanvasToolId: null,
 
   addActivityRail: (pluginId, item) => {
@@ -174,6 +191,42 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
     };
   },
 
+  addWorkspaceSourceMeta: (pluginId, item) => {
+    set((s) => ({
+      workspaceSources: [
+        ...s.workspaceSources.filter(
+          (r) => !(r.pluginId === pluginId && r.item.kind === item.kind),
+        ),
+        { pluginId, item },
+      ],
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          workspaceSources: s.workspaceSources.filter(
+            (r) => !(r.pluginId === pluginId && r.item.kind === item.kind),
+          ),
+        })),
+    };
+  },
+
+  addWorkspaceBadge: (pluginId, item) => {
+    set((s) => ({
+      workspaceBadges: [
+        ...s.workspaceBadges.filter((r) => !(r.pluginId === pluginId && r.item.id === item.id)),
+        { pluginId, item },
+      ].sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100)),
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          workspaceBadges: s.workspaceBadges.filter(
+            (r) => !(r.pluginId === pluginId && r.item.id === item.id),
+          ),
+        })),
+    };
+  },
+
   addToolbarAction: (pluginId, item) => {
     set((s) => ({
       toolbarActions: [
@@ -208,6 +261,23 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
     };
   },
 
+  addIntent: (pluginId, intent, handler) => {
+    set((s) => ({
+      intents: [
+        ...s.intents.filter((r) => !(r.pluginId === pluginId && r.item.intent === intent)),
+        { pluginId, item: { intent, handler } },
+      ],
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          intents: s.intents.filter(
+            (r) => !(r.pluginId === pluginId && r.item.intent === intent),
+          ),
+        })),
+    };
+  },
+
   setActiveCanvasToolId: (toolId) => set({ activeCanvasToolId: toolId }),
 
   disposeByPlugin: (pluginId) => {
@@ -225,8 +295,11 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
         commands: s.commands.filter((r) => r.pluginId !== pluginId),
         settingsSections: s.settingsSections.filter((r) => r.pluginId !== pluginId),
         workspaceActions: s.workspaceActions.filter((r) => r.pluginId !== pluginId),
+        workspaceSources: s.workspaceSources.filter((r) => r.pluginId !== pluginId),
+        workspaceBadges: s.workspaceBadges.filter((r) => r.pluginId !== pluginId),
         toolbarActions: s.toolbarActions.filter((r) => r.pluginId !== pluginId),
         assetActions: s.assetActions.filter((r) => r.pluginId !== pluginId),
+        intents: s.intents.filter((r) => r.pluginId !== pluginId),
         activeCanvasToolId: stillActive,
       };
     });

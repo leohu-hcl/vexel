@@ -15,16 +15,14 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Button, EmptyState, Input, Select, StatusPill, ViewHeader } from "@vexel/ui-kit";
+import type { DiffEntry, PluginContext, WorkspaceConfig } from "@vexel/sdk";
+import type { RevisionSummary } from "@vexel/contracts/versioning";
 import type {
-  DiffEntry,
-  PluginContext,
-  RevisionSummary,
   SnapshotCreateResult,
   SnapshotDiffResult,
   SnapshotScanPreview,
   SnapshotStats,
-  WorkspaceConfig,
-} from "@vexel/sdk";
+} from "./types";
 
 type ChangeFilter = "all" | "modified" | "added" | "renamed" | "deleted" | "dim";
 
@@ -86,11 +84,9 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
     };
   }, [ctx]);
 
-  const mountTargetView = useMemo(() => {
+  const canMountWorkspace = useMemo(() => {
     void contribTick;
-    if (ctx.host.contributions.hasView("launchpad")) return "launchpad";
-    if (ctx.host.contributions.hasView("nas-sync")) return "nas-sync";
-    return null;
+    return ctx.host.intents.canHandle("workspace.mount");
   }, [contribTick, ctx]);
 
   const candidateWorkspaces = useMemo(
@@ -291,8 +287,12 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
         title="CAS 快照与版本时间轴"
         description="先在「资产画廊」打开任意目录或在「NAS 源」绑定共享目录，即可启用 SHA-256 去重快照、基线锁定与跨版本视觉 Diff。"
         action={
-          mountTargetView ? (
-            <Button variant="primary" size="md" onClick={() => ctx.host.focusView(mountTargetView)}>
+          canMountWorkspace ? (
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => void ctx.host.intents.invoke("workspace.mount")}
+            >
               前往挂载工作区
             </Button>
           ) : undefined

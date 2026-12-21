@@ -1,12 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Loader2, ShieldCheck, Trash2 } from "lucide-react";
 import { Button, ConfirmDialog, StatusPill } from "@vexel/ui-kit";
-import type {
-  CasGcReport,
-  CasVerifyReport,
-  PluginContext,
-  SettingsSectionProps,
-} from "@vexel/sdk";
+import type { PluginContext, SettingsSectionProps } from "@vexel/sdk";
+import type { CasGcReport, CasStorageHealth, CasVerifyReport } from "@vexel/contracts/versioning";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -37,7 +33,8 @@ export function CasStorageSettingsSection({
     };
   }, []);
 
-  const health = storageInfo?.casHealth ?? null;
+  const health = (storageInfo?.contributors.find((c) => c.id === "cas-snapshots")?.details ??
+    null) as CasStorageHealth | null;
   const orphanFiles = health?.orphanFiles ?? 0;
   const orphanBytes = health?.orphanBytes ?? 0;
   const missingBlobs = health?.missingBlobs ?? 0;

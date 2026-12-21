@@ -1,0 +1,18 @@
+{
+  "id": "vexel.viewer.image-diff",
+  "name": "图像画廊与 4 模式视觉 Diff",
+  "version": "2.0.0",
+  "apiVersion": "1.0",
+  "tier": "built_in",
+  "author": "Vexel Core",
+  "description": "60fps 虚拟化资产网格、单图检视台与并排/卷帘/洋葱皮/像素差专业对比。",
+  "activationEvents": ["onStartup"],
+  "capabilities": [
+    "assets:read",
+    "fs:workspace-read",
+    "image:primitives",
+    "clipboard:write",
+    "storage:plugin-kv",
+    "ui:toast"
+  ]
+}

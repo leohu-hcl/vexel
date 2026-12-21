@@ -10,6 +10,9 @@ import {
   ViewHeader,
   type StatusTone,
 } from "@vexel/ui-kit";
+import type { PluginContext, WorkspaceConfig } from "@vexel/sdk";
+import type { LocalScanResult } from "@vexel/contracts/workspace";
+import type { ReviewListResult } from "@vexel/contracts/review";
 import type {
   AgentDirectoryReviewRecord,
   AgentGlobalConfig,
@@ -17,11 +20,7 @@ import type {
   AgentStreamEvent,
   AgentToolStatus,
   AgentVerdict,
-  LocalScanResult,
-  PluginContext,
-  ReviewListResult,
-  WorkspaceConfig,
-} from "@vexel/sdk";
+} from "./types";
 import { AgentSettingsBar } from "./AgentSettingsBar";
 import { AgentStreamConsole } from "./AgentStreamConsole";
 
@@ -57,12 +56,12 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
       ctx.host.workspaces.list(),
     );
     const [hasReviewView, setHasReviewView] = useState<boolean>(() =>
-      ctx.host.contributions.hasView("workflow-review"),
+      ctx.host.intents.canHandle("review.applyVerdict"),
     );
 
     useEffect(() => {
       const syncWs = () => setAllWorkspaces(ctx.host.workspaces.list());
-      const syncContrib = () => setHasReviewView(ctx.host.contributions.hasView("workflow-review"));
+      const syncContrib = () => setHasReviewView(ctx.host.intents.canHandle("review.applyVerdict"));
       const subWs = ctx.host.workspaces.subscribe(syncWs);
       const subContrib = ctx.host.contributions.subscribe(syncContrib);
       return () => {
@@ -273,7 +272,7 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
             ? "rejected"
             : "pending";
       try {
-        await ctx.host.call("review", "set", {
+        const handled = await ctx.host.intents.invoke("review.applyVerdict", {
           workspaceId: activeWs.id,
           relPath: rec.relPath,
           contentHash: rec.contentHash,
@@ -281,7 +280,11 @@ export function makeAgentWorkflowView(ctx: PluginContext) {
           humanNote: `[AI/${rec.tool}] ${rec.suggestedNote || rec.summary}`,
           actor: "agent",
         });
-        ctx.host.toast("success", `已将 AI 结论回写至审核门禁：${rec.relPath}`);
+        if (handled) {
+          ctx.host.toast("success", `已将 AI 结论回写至审核门禁：${rec.relPath}`);
+        } else {
+          ctx.host.toast("info", "当前未启用审核门禁插件，无法回写");
+        }
       } catch (err) {
         ctx.host.toast("error", `回写失败: ${String(err)}`);
       }

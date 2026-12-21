@@ -10,6 +10,7 @@ export default defineConfig({
   optimizeDeps: {
     exclude: [
       "@vexel/sdk",
+      "@vexel/contracts",
       "@vexel/ui-kit",
       "@vexel/plugin-workspace-local",
       "@vexel/plugin-workspace-nas",
@@ -18,6 +19,7 @@ export default defineConfig({
       "@vexel/plugin-viewer-spine",
       "@vexel/plugin-viewer-rich-formats",
       "@vexel/plugin-tools-canvas",
+      "@vexel/plugin-tools-diagnostics",
       "@vexel/plugin-workflow-review",
       "@vexel/plugin-workflow-agent",
     ],

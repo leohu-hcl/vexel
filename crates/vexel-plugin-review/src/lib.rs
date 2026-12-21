@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use vexel_kernel::{
-    AssetEntry, AssetReviewKey, KernelError, KernelResult, ReviewRecord, ReviewStatus, ReviewStore,
+    AssetReviewKey, KernelError, KernelResult, ReviewRecord, ReviewService, ReviewStatus,
+    ReviewStore, StorageContributor, StorageContributorReport,
 };
 
 pub mod lint;
@@ -109,16 +110,7 @@ fn normalize_rel_path(raw: &str) -> String {
     raw.trim().replace('\\', "/").trim_start_matches('/').to_string()
 }
 
-/// Deterministic content key for review records: uses CAS SHA-256 when available,
-/// or a lightweight live-file fingerprint (`live:<size>:<mtime>`) for plain local folders.
-pub fn resolve_asset_review_hash(entry: &AssetEntry) -> String {
-    if let Some(h) = entry.asset_ref.content_hash.as_deref() {
-        if !h.is_empty() {
-            return h.to_string();
-        }
-    }
-    format!("live:{}:{}", entry.size_bytes, entry.modified_ms)
-}
+pub use vexel_kernel::resolve_asset_review_hash;
 
 pub struct ReviewEngine {
     root_dir: PathBuf,
@@ -199,6 +191,20 @@ impl ReviewEngine {
             .lock()
             .map_err(|_| KernelError::Internal("reviews db lock poisoned".into()))?;
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
+
+    pub fn delete_workspace_data(&self, workspace_id: &str) -> KernelResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| KernelError::Internal("reviews db lock poisoned".into()))?;
+        let _ = conn.execute("DELETE FROM reviews WHERE workspace_id = ?1", params![workspace_id]);
+        let _ = conn.execute(
+            "DELETE FROM workspace_review_configs WHERE workspace_id = ?1",
+            params![workspace_id],
+        );
+        let _ = conn.execute("DELETE FROM sync_logs WHERE workspace_id = ?1", params![workspace_id]);
         Ok(())
     }
 
@@ -709,6 +715,77 @@ fn row_to_review_view(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRecordVie
     })
 }
 
+impl ReviewService for ReviewEngine {
+    fn get_human_note(
+        &self,
+        workspace_id: &str,
+        rel_path: &str,
+        content_hash: &str,
+    ) -> Option<String> {
+        self.get_review_for_asset(workspace_id, rel_path, content_hash)
+            .ok()
+            .flatten()
+            .map(|r| r.human_note)
+    }
+
+    fn writeback_verdict(
+        &self,
+        workspace_id: &str,
+        rel_path: &str,
+        content_hash: &str,
+        status: ReviewStatus,
+        note: String,
+        actor: &str,
+    ) -> KernelResult<()> {
+        self.set_review_sync(
+            workspace_id,
+            rel_path,
+            content_hash,
+            status,
+            Some(note),
+            None,
+            actor,
+        )?;
+        Ok(())
+    }
+}
+
+impl StorageContributor for ReviewEngine {
+    fn contributor_id(&self) -> &'static str {
+        "review-gate"
+    }
+
+    fn plugin_id(&self) -> &'static str {
+        "vexel.workflow.review"
+    }
+
+    fn checkpoint_wal(&self) -> KernelResult<()> {
+        ReviewEngine::checkpoint_wal(self)
+    }
+
+    fn inspect_storage(&self) -> KernelResult<StorageContributorReport> {
+        let db_bytes = fs::metadata(self.db_path()).map(|m| m.len()).unwrap_or(0);
+        Ok(StorageContributorReport {
+            id: self.contributor_id().into(),
+            plugin_id: self.plugin_id().into(),
+            label: "审核门禁记录".into(),
+            disk_bytes: 0,
+            db_bytes,
+            has_residual_data: false,
+            residual_bytes: 0,
+            residual_summary: String::new(),
+            residual_detail: String::new(),
+            metrics: Vec::new(),
+            residual_actions: Vec::new(),
+            details: serde_json::Value::Null,
+        })
+    }
+
+    fn on_workspace_removed(&self, workspace_id: &str) -> KernelResult<()> {
+        self.delete_workspace_data(workspace_id)
+    }
+}
+
 #[async_trait]
 impl ReviewStore for ReviewEngine {
     async fn get_review(&self, key: &AssetReviewKey) -> KernelResult<Option<ReviewRecord>> {
@@ -759,7 +836,7 @@ impl ReviewStore for ReviewEngine {
 mod tests {
     use super::*;
     use image::{GenericImageView, Rgba, RgbaImage};
-    use vexel_kernel::{AssetKind, AssetLocator, AssetRef};
+    use vexel_kernel::{AssetEntry, AssetKind, AssetLocator, AssetRef};
 
     fn make_temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("vexel_review_test_{name}_{}", Uuid::new_v4()));

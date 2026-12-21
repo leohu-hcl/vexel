@@ -8,9 +8,17 @@ const workspaceNasPlugin: VexelPlugin = {
       id: "nas-sync",
       title: "NAS 源管理",
       shortLabel: "NAS",
+      roles: ["source-manager"],
+      handlesIntents: ["workspace.manageRemoteSource", "workspace.mount"],
       icon: <Server className="w-4 h-4" />,
       order: 82,
       renderView: () => <NasWorkspaceView ctx={ctx} />,
+    });
+
+    ctx.registerWorkspaceSourceMeta({
+      kind: "nas",
+      title: "NAS 共享源",
+      icon: <Server className="w-3.5 h-3.5 shrink-0 text-vx-ok" />,
     });
 
     ctx.registerWorkspaceAction({

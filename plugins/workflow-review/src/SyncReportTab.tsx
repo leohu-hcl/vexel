@@ -12,9 +12,9 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button, Checkbox, Input, Select, StatusPill } from "@vexel/ui-kit";
+import type { PluginContext, WorkspaceConfig } from "@vexel/sdk";
 import type {
   ExportSyncConfig,
-  PluginContext,
   ReportGenerateResult,
   SyncExecutionResult,
   SyncHistoryEntry,
@@ -22,9 +22,8 @@ import type {
   WebhookConfig,
   WebhookKind,
   WebhookSendResult,
-  WorkspaceConfig,
   WorkspaceReviewConfig,
-} from "@vexel/sdk";
+} from "./types";
 
 export function SyncReportTab({
   ctx,
