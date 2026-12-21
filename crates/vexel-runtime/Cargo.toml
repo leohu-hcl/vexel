@@ -15,7 +15,6 @@ tokio.workspace = true
 uuid.workspace = true
 vexel-kernel.workspace = true
 vexel-media-core.workspace = true
-vexel-plugin-agent.workspace = true
 vexel-plugin-local.workspace = true
 vexel-plugin-media.workspace = true
 vexel-plugin-nas.workspace = true

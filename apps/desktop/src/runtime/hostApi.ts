@@ -548,21 +548,6 @@ export const hostApi = {
       if (action === "listSyncLogs") return [] as T;
       throw new Error("审核持久化、Lint 体检与 Unity 同步需在 Tauri 桌面端中运行");
     }
-    if (namespace === "agent") {
-      mockRequireEnabled("vexel.workflow.agent");
-      mockCheckCap(
-        pluginId,
-        action === "listItemReviews" || action === "listDirectoryReviews" || action === "getConfig" || action === "setConfig"
-          ? "assets:read"
-          : "process:sidecar",
-      );
-      if (action === "setConfig") {
-        mockCheckCap(pluginId, "storage:plugin-kv");
-      }
-      if (action === "detectTools") return [] as T;
-      if (action === "listItemReviews" || action === "listDirectoryReviews") return [] as T;
-      throw new Error("本地 AI Agent CLI 调度需在 Tauri 桌面端中运行");
-    }
     if (namespace === "image") {
       mockCheckCap(pluginId, "image:primitives");
       return { width: 0, height: 0 } as T;

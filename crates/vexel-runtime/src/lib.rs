@@ -11,7 +11,6 @@ use vexel_kernel::{
     WorkspaceStore, EVENT_PLUGIN_TOGGLED, EVENT_WORKSPACE_REMOVED,
 };
 use vexel_media_core::MediaCache;
-use vexel_plugin_agent::AgentEngine;
 use vexel_plugin_local::scan_local_folder;
 use vexel_plugin_review::ReviewEngine;
 use vexel_plugin_snapshot::SnapshotEngine;
@@ -43,10 +42,6 @@ const BUILTIN_MANIFEST_JSONS: &[(&str, &str)] = &[
         include_str!("../../../plugins/viewer-image-diff/manifest.json"),
     ),
     (
-        "plugins/viewer-spine/manifest.json",
-        include_str!("../../../plugins/viewer-spine/manifest.json"),
-    ),
-    (
         "plugins/viewer-rich-formats/manifest.json",
         include_str!("../../../plugins/viewer-rich-formats/manifest.json"),
     ),
@@ -65,14 +60,6 @@ const BUILTIN_MANIFEST_JSONS: &[(&str, &str)] = &[
     (
         "plugins/workflow-review/manifest.json",
         include_str!("../../../plugins/workflow-review/manifest.json"),
-    ),
-    (
-        "plugins/workflow-agent/manifest.json",
-        include_str!("../../../plugins/workflow-agent/manifest.json"),
-    ),
-    (
-        "plugins/tools-diagnostics/manifest.json",
-        include_str!("../../../plugins/tools-diagnostics/manifest.json"),
     ),
 ];
 
@@ -259,7 +246,6 @@ pub struct VexelRuntime {
     pub primitives: Arc<PrimitiveDispatcher>,
     pub snapshots: Arc<SnapshotEngine>,
     pub reviews: Arc<ReviewEngine>,
-    pub agents: Arc<AgentEngine>,
     routes: HashMap<String, Arc<dyn BackendPlugin>>,
 }
 
@@ -296,9 +282,6 @@ impl VexelRuntime {
         let reviews = Arc::new(
             ReviewEngine::open(data_dir.join("reviews")).map_err(|e| e.to_string())?,
         );
-        let agents = Arc::new(
-            AgentEngine::open(data_dir.join("agent")).map_err(|e| e.to_string())?,
-        );
 
         // Register all Tier 0 built-in manifests from the single source of truth
         for manifest in builtin_plugin_manifests() {
@@ -308,10 +291,8 @@ impl VexelRuntime {
         // Wire decoupled kernel service traits & storage contributors
         services.register_snapshot_service(snapshots.clone());
         services.register_review_service(reviews.clone());
-        services.register_verdict_enricher(agents.clone());
         services.register_storage_contributor(snapshots.clone());
         services.register_storage_contributor(reviews.clone());
-        services.register_storage_contributor(agents.clone());
 
         let ctx = Arc::new(RuntimeContext {
             data_dir,
@@ -338,10 +319,6 @@ impl VexelRuntime {
                 ctx.clone(),
                 reviews.clone(),
             )),
-            Arc::new(plugins::agent::AgentBackendPlugin::new(
-                ctx.clone(),
-                agents.clone(),
-            )),
             Arc::new(plugins::rpc::RpcBackendPlugin::new(ctx.clone())),
         ];
 
@@ -358,7 +335,6 @@ impl VexelRuntime {
             primitives,
             snapshots,
             reviews,
-            agents,
             routes,
         })
     }
@@ -479,7 +455,7 @@ mod tests {
     #[test]
     fn builtin_manifests_load_from_single_source_of_truth() {
         let manifests = builtin_plugin_manifests();
-        assert_eq!(manifests.len(), 10);
+        assert_eq!(manifests.len(), 7);
         let mut seen = HashSet::new();
         for m in manifests {
             validate_plugin_id(&m.id).unwrap();
@@ -498,7 +474,7 @@ mod tests {
         // Primitives work through the unified router
         runtime
             .dispatch(
-                "vexel.tools.diagnostics",
+                "vexel.workspace.local",
                 "kv",
                 "set",
                 json!({ "key": "ping", "value": "pong" }),
@@ -506,7 +482,7 @@ mod tests {
             .unwrap();
         let got = runtime
             .dispatch(
-                "vexel.tools.diagnostics",
+                "vexel.workspace.local",
                 "kv",
                 "get",
                 json!({ "key": "ping" }),

@@ -16,12 +16,9 @@ export default defineConfig({
       "@vexel/plugin-workspace-nas",
       "@vexel/plugin-versioning",
       "@vexel/plugin-viewer-image-diff",
-      "@vexel/plugin-viewer-spine",
       "@vexel/plugin-viewer-rich-formats",
       "@vexel/plugin-tools-canvas",
-      "@vexel/plugin-tools-diagnostics",
       "@vexel/plugin-workflow-review",
-      "@vexel/plugin-workflow-agent",
     ],
   },
   server: {

@@ -624,12 +624,18 @@ fn run(cli: Cli) -> Result<(), String> {
         },
         Commands::Agent { action } => match action {
             AgentAction::Detect => {
-                let val = runtime.dispatch(
-                    "vexel.workflow.agent",
-                    "agent",
-                    "detectTools",
-                    Value::Null,
-                )?;
+                let val = runtime
+                    .dispatch(
+                        "vexel.workflow.agent",
+                        "rpc",
+                        "agent.detectTools",
+                        json!({}),
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "AI 审图外部插件 (vexel.workflow.agent) 未安装或未启用，请先在插件市场安装：{e}"
+                        )
+                    })?;
                 let lines = val
                     .as_array()
                     .cloned()
@@ -653,16 +659,22 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             AgentAction::List { workspace, limit } => {
                 let ws = find_workspace(workspaces, &workspace)?;
-                let items = runtime.dispatch(
-                    "vexel.workflow.agent",
-                    "agent",
-                    "listItemReviews",
-                    json!({ "workspaceId": ws.id, "limit": limit }),
-                )?;
+                let items = runtime
+                    .dispatch(
+                        "vexel.workflow.agent",
+                        "rpc",
+                        "agent.listItemReviews",
+                        json!({ "workspaceId": ws.id, "limit": limit }),
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "AI 审图外部插件 (vexel.workflow.agent) 未安装或未启用，请先在插件市场安装：{e}"
+                        )
+                    })?;
                 let dirs = runtime.dispatch(
                     "vexel.workflow.agent",
-                    "agent",
-                    "listDirectoryReviews",
+                    "rpc",
+                    "agent.listDirectoryReviews",
                     json!({ "workspaceId": ws.id, "limit": limit }),
                 )?;
                 let item_len = items.as_array().map(|a| a.len()).unwrap_or(0);

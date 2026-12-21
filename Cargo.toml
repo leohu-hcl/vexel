@@ -11,7 +11,6 @@ members = [
     "crates/vexel-plugin-snapshot",
     "crates/vexel-plugin-nas",
     "crates/vexel-plugin-review",
-    "crates/vexel-plugin-agent",
     "crates/vexel-runtime",
     "crates/vexel-cli",
     "crates/vexel-desktop",
@@ -56,7 +55,6 @@ vexel-plugin-ocr = { path = "crates/vexel-plugin-ocr" }
 vexel-plugin-snapshot = { path = "crates/vexel-plugin-snapshot" }
 vexel-plugin-nas = { path = "crates/vexel-plugin-nas" }
 vexel-plugin-review = { path = "crates/vexel-plugin-review" }
-vexel-plugin-agent = { path = "crates/vexel-plugin-agent" }
 vexel-runtime = { path = "crates/vexel-runtime" }
 
 # Keep interactive PSD compositing, thumbnail decoding, and PNG encoding fast even in `tauri dev`
