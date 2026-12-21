@@ -376,252 +376,289 @@ fn run(cli: Cli) -> Result<(), String> {
                 );
             }
         },
-        Commands::Review { action } => match action {
-            ReviewAction::List { workspace, status } => {
-                let ws = find_workspace(workspaces, &workspace)?;
-                let all = runtime.dispatch(
-                    "vexel.workflow.review",
-                    "review",
-                    "listRecords",
-                    json!({ "workspaceId": ws.id }),
-                )?;
-                let filter_lower = status.as_deref().map(|s| s.trim().to_ascii_lowercase());
-                let filtered: Vec<Value> = all
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|r| match &filter_lower {
-                        Some(f) => r["status"]
-                            .as_str()
-                            .map(|s| s.eq_ignore_ascii_case(f))
-                            .unwrap_or(false),
-                        None => true,
+        Commands::Review { action } => {
+            let legacy_review_dir = runtime
+                .ctx
+                .data_dir
+                .join("reviews")
+                .to_string_lossy()
+                .to_string();
+            let call_review = |method: &str, mut payload: Value| -> Result<Value, String> {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "legacyReviewDir".into(),
+                        Value::String(legacy_review_dir.clone()),
+                    );
+                }
+                runtime
+                    .dispatch("vexel.workflow.review", "rpc", method, payload)
+                    .map_err(|e| {
+                        format!(
+                            "审核门禁外部插件 (vexel.workflow.review) 未安装或未启用，请先在插件市场安装：{e}"
+                        )
                     })
-                    .collect();
-                let val = Value::Array(filtered.clone());
-                let lines = if filtered.is_empty() {
-                    format!("工作区 {} 暂无匹配的审核记录", ws.name)
-                } else {
-                    filtered
-                        .iter()
-                        .map(|r| {
-                            format!(
-                                "- [{}] {} (by {}) {}",
-                                r["status"].as_str().unwrap_or(""),
-                                r["relPath"].as_str().unwrap_or(""),
-                                r["actor"].as_str().unwrap_or(""),
-                                r["humanNote"].as_str().unwrap_or("")
-                            )
+            };
+            match action {
+                ReviewAction::List { workspace, status } => {
+                    let ws = find_workspace(workspaces, &workspace)?;
+                    let all = call_review(
+                        "review.listRecords",
+                        json!({ "workspaceId": ws.id }),
+                    )?;
+                    let filter_lower = status.as_deref().map(|s| s.trim().to_ascii_lowercase());
+                    let filtered: Vec<Value> = all
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|r| match &filter_lower {
+                            Some(f) => r["status"]
+                                .as_str()
+                                .map(|s| s.eq_ignore_ascii_case(f))
+                                .unwrap_or(false),
+                            None => true,
                         })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                print_output(cli.json, &val, &lines);
-            }
-            ReviewAction::Set {
-                workspace,
-                path,
-                status,
-                hash,
-                note,
-                consumer_note,
-            } => {
-                let ws = find_workspace(workspaces, &workspace)?;
-                let resolved_hash = match hash {
-                    Some(h) => h,
-                    None => {
-                        let norm = path.trim().replace('\\', "/");
-                        let (entries, _) = runtime
-                            .ctx
-                            .collect_workspace_entries(&ws, None, None, None, true)
-                            .map_err(|e| e.to_string())?;
-                        entries
+                        .collect();
+                    let val = Value::Array(filtered.clone());
+                    let lines = if filtered.is_empty() {
+                        format!("工作区 {} 暂无匹配的审核记录", ws.name)
+                    } else {
+                        filtered
                             .iter()
-                            .find(|(_, _, e, _)| e.asset_ref.rel_path.replace('\\', "/") == norm)
-                            .and_then(|(_, _, e, _)| e.asset_ref.content_hash.clone())
-                            .unwrap_or_default()
-                    }
-                };
-                let val = runtime.dispatch(
-                    "vexel.workflow.review",
-                    "review",
-                    "set",
-                    json!({
-                        "workspaceId": ws.id,
-                        "relPath": path,
-                        "contentHash": resolved_hash,
-                        "status": status,
-                        "humanNote": note,
-                        "consumerNote": consumer_note,
-                        "actor": "cli",
-                    }),
-                )?;
-                print_output(
-                    cli.json,
-                    &val,
-                    &format!(
-                        "已回写审核状态: {} -> {}",
-                        val["relPath"].as_str().unwrap_or(""),
-                        val["status"].as_str().unwrap_or("")
-                    ),
-                );
-            }
-            ReviewAction::Lint { workspace, rev } => {
-                let ws = find_workspace(workspaces, &workspace)?;
-                let val = runtime.dispatch(
-                    "vexel.workflow.review",
-                    "review",
-                    "lint",
-                    json!({
-                        "workspaceId": ws.id,
-                        "revId": rev,
-                    }),
-                )?;
-                let s = &val["summary"];
-                let summary = format!(
-                    "Lint 体检完成 ({}): 健康分 {}/100 · 错误 {} · 警告 {} · 提示 {} · 重复组 {}",
-                    ws.name,
-                    s["healthScore"].as_u64().unwrap_or(0),
-                    s["errorCount"].as_u64().unwrap_or(0),
-                    s["warningCount"].as_u64().unwrap_or(0),
-                    s["infoCount"].as_u64().unwrap_or(0),
-                    s["duplicateGroupCount"].as_u64().unwrap_or(0),
-                );
-                print_output(cli.json, &val, &summary);
-            }
-            ReviewAction::Report {
-                workspace,
-                format,
-                out,
-                from,
-                to,
-            } => {
-                let ws = find_workspace(workspaces, &workspace)?;
-                let res = runtime.dispatch(
-                    "vexel.workflow.review",
-                    "review",
-                    "generateReport",
-                    json!({
+                            .map(|r| {
+                                format!(
+                                    "- [{}] {} (by {}) {}",
+                                    r["status"].as_str().unwrap_or(""),
+                                    r["relPath"].as_str().unwrap_or(""),
+                                    r["actor"].as_str().unwrap_or(""),
+                                    r["humanNote"].as_str().unwrap_or("")
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    print_output(cli.json, &val, &lines);
+                }
+                ReviewAction::Set {
+                    workspace,
+                    path,
+                    status,
+                    hash,
+                    note,
+                    consumer_note,
+                } => {
+                    let ws = find_workspace(workspaces, &workspace)?;
+                    let resolved_hash = match hash {
+                        Some(h) => h,
+                        None => {
+                            let norm = path.trim().replace('\\', "/");
+                            let (entries, _) = runtime
+                                .ctx
+                                .collect_workspace_entries(&ws, None, None, None, true)
+                                .map_err(|e| e.to_string())?;
+                            entries
+                                .iter()
+                                .find(|(_, _, e, _)| {
+                                    e.asset_ref.rel_path.replace('\\', "/") == norm
+                                })
+                                .and_then(|(_, _, e, _)| e.asset_ref.content_hash.clone())
+                                .unwrap_or_default()
+                        }
+                    };
+                    let val = call_review(
+                        "review.set",
+                        json!({
+                            "workspaceId": ws.id,
+                            "relPath": path,
+                            "contentHash": resolved_hash,
+                            "status": status,
+                            "humanNote": note,
+                            "consumerNote": consumer_note,
+                            "actor": "cli",
+                        }),
+                    )?;
+                    print_output(
+                        cli.json,
+                        &val,
+                        &format!(
+                            "已回写审核状态: {} -> {}",
+                            val["relPath"].as_str().unwrap_or(""),
+                            val["status"].as_str().unwrap_or("")
+                        ),
+                    );
+                }
+                ReviewAction::Lint { workspace, rev } => {
+                    let ws = find_workspace(workspaces, &workspace)?;
+                    let collected = runtime.dispatch(
+                        "vexel.workspace.local",
+                        "asset",
+                        "collectEntries",
+                        json!({
+                            "workspaceId": ws.id,
+                            "revId": rev,
+                            "includeResolvedPaths": true,
+                        }),
+                    )?;
+                    let val = call_review(
+                        "review.lint",
+                        json!({
+                            "workspaceId": ws.id,
+                            "items": collected["items"],
+                        }),
+                    )?;
+                    let s = &val["summary"];
+                    let summary = format!(
+                        "Lint 体检完成 ({}): 健康分 {}/100 · 错误 {} · 警告 {} · 提示 {} · 重复组 {}",
+                        ws.name,
+                        s["healthScore"].as_u64().unwrap_or(0),
+                        s["errorCount"].as_u64().unwrap_or(0),
+                        s["warningCount"].as_u64().unwrap_or(0),
+                        s["infoCount"].as_u64().unwrap_or(0),
+                        s["duplicateGroupCount"].as_u64().unwrap_or(0),
+                    );
+                    print_output(cli.json, &val, &summary);
+                }
+                ReviewAction::Report {
+                    workspace,
+                    format,
+                    out,
+                    from,
+                    to,
+                } => {
+                    let ws = find_workspace(workspaces, &workspace)?;
+                    let collected = runtime.dispatch(
+                        "vexel.workspace.local",
+                        "asset",
+                        "collectEntries",
+                        json!({
+                            "workspaceId": ws.id,
+                            "fromRev": from,
+                            "toRev": to,
+                            "includeResolvedPaths": false,
+                        }),
+                    )?;
+                    let res = call_review(
+                        "review.generateReport",
+                        json!({
+                            "workspaceId": ws.id,
+                            "workspaceName": ws.name,
+                            "scope": collected["scope"],
+                            "items": collected["items"],
+                            "format": format,
+                            "outPath": out.to_string_lossy(),
+                        }),
+                    )?;
+                    let count = res["itemCount"].as_u64().unwrap_or(0);
+                    let val = json!({
                         "workspaceId": ws.id,
                         "format": format,
-                        "fromRev": from,
-                        "toRev": to,
                         "outPath": out.to_string_lossy(),
-                    }),
-                )?;
-                let count = res["itemCount"].as_u64().unwrap_or(0);
-                let val = json!({
-                    "workspaceId": ws.id,
-                    "format": format,
-                    "outPath": out.to_string_lossy(),
-                    "itemCount": count,
-                });
-                print_output(
-                    cli.json,
-                    &val,
-                    &format!("已导出审核报告 ({count} 项): {}", out.display()),
-                );
-            }
-            ReviewAction::Sync {
-                workspace,
-                status,
-                paths,
-                out,
-                trim,
-                align4,
-                write_unity_meta,
-                no_backup,
-                dry_run,
-            } => {
-                let ws = find_workspace(workspaces, &workspace)?;
-                let mut ws_cfg = runtime.dispatch(
-                    "vexel.workflow.review",
-                    "review",
-                    "getConfig",
-                    json!({ "workspaceId": ws.id }),
-                )?;
-                if let Some(sync_cfg) = ws_cfg.get_mut("exportSync").and_then(|v| v.as_object_mut())
-                {
-                    if let Some(o) = out {
-                        sync_cfg.insert(
-                            "targetRoot".into(),
-                            Value::String(o.to_string_lossy().to_string()),
+                        "itemCount": count,
+                    });
+                    print_output(
+                        cli.json,
+                        &val,
+                        &format!("已导出审核报告 ({count} 项): {}", out.display()),
+                    );
+                }
+                ReviewAction::Sync {
+                    workspace,
+                    status,
+                    paths,
+                    out,
+                    trim,
+                    align4,
+                    write_unity_meta,
+                    no_backup,
+                    dry_run,
+                } => {
+                    let ws = find_workspace(workspaces, &workspace)?;
+                    let mut ws_cfg = call_review(
+                        "review.getConfig",
+                        json!({ "workspaceId": ws.id }),
+                    )?;
+                    if let Some(sync_cfg) =
+                        ws_cfg.get_mut("exportSync").and_then(|v| v.as_object_mut())
+                    {
+                        if let Some(o) = out {
+                            sync_cfg.insert(
+                                "targetRoot".into(),
+                                Value::String(o.to_string_lossy().to_string()),
+                            );
+                        }
+                        if trim {
+                            sync_cfg.insert("trimTransparent".into(), Value::Bool(true));
+                        }
+                        if align4 {
+                            sync_cfg.insert("alignMultipleOf4".into(), Value::Bool(true));
+                        }
+                        if write_unity_meta {
+                            sync_cfg.insert("writeUnityMeta".into(), Value::Bool(true));
+                        }
+                        if no_backup {
+                            sync_cfg.insert("backupBeforeOverwrite".into(), Value::Bool(false));
+                        }
+                    }
+                    let explicit_paths: Option<Vec<String>> = paths.map(|p| {
+                        p.split(',')
+                            .map(|s| s.trim().replace('\\', "/"))
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    });
+                    let collected = runtime.dispatch(
+                        "vexel.workspace.local",
+                        "asset",
+                        "collectEntries",
+                        json!({
+                            "workspaceId": ws.id,
+                            "includeResolvedPaths": true,
+                        }),
+                    )?;
+                    let sync_payload = json!({
+                        "workspaceId": ws.id,
+                        "workspaceName": ws.name,
+                        "items": collected["items"],
+                        "statusFilter": status,
+                        "relPaths": explicit_paths,
+                        "configOverride": ws_cfg["exportSync"],
+                    });
+
+                    if dry_run {
+                        let val = call_review("review.previewSync", sync_payload)?;
+                        print_output(
+                            cli.json,
+                            &val,
+                            &format!(
+                                "[Dry-Run] 预计同步 {} 项（新增 {} / 覆盖 {} / 回写 .meta {}）-> {}",
+                                val["totalItems"].as_u64().unwrap_or(0),
+                                val["newCount"].as_u64().unwrap_or(0),
+                                val["overwriteCount"].as_u64().unwrap_or(0),
+                                val["metaPatchCount"].as_u64().unwrap_or(0),
+                                val["targetRoot"].as_str().unwrap_or(""),
+                            ),
+                        );
+                    } else {
+                        let val = call_review("review.executeSync", sync_payload)?;
+                        let _ = call_review(
+                            "review.setConfig",
+                            json!({ "workspaceId": ws.id, "config": ws_cfg }),
+                        );
+                        print_output(
+                            cli.json,
+                            &val,
+                            &format!(
+                                "同步完成: 新增 {} / 覆盖 {} / 相同跳过 {} / 失败 {} / Unity .meta 更新 {}",
+                                val["exportedCount"].as_u64().unwrap_or(0),
+                                val["overwrittenCount"].as_u64().unwrap_or(0),
+                                val["skippedIdenticalCount"].as_u64().unwrap_or(0),
+                                val["failedCount"].as_u64().unwrap_or(0),
+                                val["unityMetaUpdatedCount"].as_u64().unwrap_or(0),
+                            ),
                         );
                     }
-                    if trim {
-                        sync_cfg.insert("trimTransparent".into(), Value::Bool(true));
-                    }
-                    if align4 {
-                        sync_cfg.insert("alignMultipleOf4".into(), Value::Bool(true));
-                    }
-                    if write_unity_meta {
-                        sync_cfg.insert("writeUnityMeta".into(), Value::Bool(true));
-                    }
-                    if no_backup {
-                        sync_cfg.insert("backupBeforeOverwrite".into(), Value::Bool(false));
-                    }
-                }
-                let explicit_paths: Option<Vec<String>> = paths.map(|p| {
-                    p.split(',')
-                        .map(|s| s.trim().replace('\\', "/"))
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                });
-                let sync_payload = json!({
-                    "workspaceId": ws.id,
-                    "statusFilter": status,
-                    "relPaths": explicit_paths,
-                    "configOverride": ws_cfg["exportSync"],
-                });
-
-                if dry_run {
-                    let val = runtime.dispatch(
-                        "vexel.workflow.review",
-                        "review",
-                        "previewSync",
-                        sync_payload,
-                    )?;
-                    print_output(
-                        cli.json,
-                        &val,
-                        &format!(
-                            "[Dry-Run] 预计同步 {} 项（新增 {} / 覆盖 {} / 回写 .meta {}）-> {}",
-                            val["totalItems"].as_u64().unwrap_or(0),
-                            val["newCount"].as_u64().unwrap_or(0),
-                            val["overwriteCount"].as_u64().unwrap_or(0),
-                            val["metaPatchCount"].as_u64().unwrap_or(0),
-                            val["targetRoot"].as_str().unwrap_or(""),
-                        ),
-                    );
-                } else {
-                    let val = runtime.dispatch(
-                        "vexel.workflow.review",
-                        "review",
-                        "executeSync",
-                        sync_payload,
-                    )?;
-                    let _ = runtime.dispatch(
-                        "vexel.workflow.review",
-                        "review",
-                        "setConfig",
-                        json!({ "workspaceId": ws.id, "config": ws_cfg }),
-                    );
-                    print_output(
-                        cli.json,
-                        &val,
-                        &format!(
-                            "同步完成: 新增 {} / 覆盖 {} / 相同跳过 {} / 失败 {} / Unity .meta 更新 {}",
-                            val["exportedCount"].as_u64().unwrap_or(0),
-                            val["overwrittenCount"].as_u64().unwrap_or(0),
-                            val["skippedIdenticalCount"].as_u64().unwrap_or(0),
-                            val["failedCount"].as_u64().unwrap_or(0),
-                            val["unityMetaUpdatedCount"].as_u64().unwrap_or(0),
-                        ),
-                    );
                 }
             }
-        },
+        }
         Commands::Agent { action } => match action {
             AgentAction::Detect => {
                 let val = runtime
@@ -725,57 +762,51 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn cli_end_to_end_workspace_review_and_sync_workflow() {
+    fn cli_end_to_end_workspace_and_snapshot_workflow() {
         let tmp = std::env::temp_dir().join(format!("vexel_cli_e2e_{}", Uuid::new_v4()));
         let data_dir = tmp.join("data");
         let asset_dir = tmp.join("assets");
-        let unity_dir = tmp.join("unity");
         fs::create_dir_all(&asset_dir).unwrap();
         fs::write(asset_dir.join("icon.txt"), b"hello vexel").unwrap();
 
-        let runtime = VexelRuntime::open(data_dir.clone()).unwrap();
-        let ws = runtime
-            .ctx
-            .workspaces
-            .upsert(WorkspaceConfig {
-                id: "ws_cli_1".into(),
-                name: "CliTest".into(),
-                source_kind: "local".into(),
-                version_provider: None,
-                settings: json!({ "rootPath": asset_dir.to_string_lossy() }),
-            })
-            .unwrap();
-
-        runtime
-            .dispatch(
-                "vexel.workflow.review",
-                "review",
-                "set",
-                json!({
-                    "workspaceId": ws.id,
-                    "relPath": "icon.txt",
-                    "contentHash": "",
-                    "status": "approved",
-                    "humanNote": "ok",
-                    "actor": "cli",
-                }),
-            )
-            .unwrap();
-
-        let cli = Cli::parse_from([
+        let cli_add = Cli::parse_from([
             "vexel-cli",
             "--data-dir",
             data_dir.to_str().unwrap(),
             "--json",
-            "review",
-            "sync",
+            "workspace",
+            "add-local",
+            "--path",
+            asset_dir.to_str().unwrap(),
+            "--name",
+            "CliTest",
+        ]);
+        run(cli_add).unwrap();
+
+        let cli_snap = Cli::parse_from([
+            "vexel-cli",
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--json",
+            "snapshot",
+            "create",
             "--workspace",
             "CliTest",
-            "--out",
-            unity_dir.to_str().unwrap(),
+            "--note",
+            "initial",
         ]);
-        run(cli).unwrap();
-        assert!(unity_dir.join("icon.txt").is_file());
+        run(cli_snap).unwrap();
+
+        let runtime = VexelRuntime::open(data_dir.clone()).unwrap();
+        let ws = find_workspace(&runtime.ctx.workspaces, "CliTest").unwrap();
+        let revs = runtime
+            .ctx
+            .services
+            .snapshot_service()
+            .unwrap()
+            .list_revision_ids(&ws.id)
+            .unwrap();
+        assert_eq!(revs.len(), 1);
 
         let _ = fs::remove_dir_all(&tmp);
     }

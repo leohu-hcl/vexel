@@ -38,6 +38,11 @@ export interface SidecarRuntimeStatus {
   lastError?: string | null;
 }
 
+export interface MarketplacePlatformDownload {
+  downloadUrl: string;
+  sha256?: string | null;
+}
+
 export interface MarketplacePluginItem {
   id: string;
   name: string;
@@ -48,6 +53,7 @@ export interface MarketplacePluginItem {
   capabilities: Capability[];
   downloadUrl: string;
   sha256?: string | null;
+  platformDownloads?: Record<string, MarketplacePlatformDownload> | null;
   tags: string[];
 }
 
@@ -474,24 +480,6 @@ export const hostApi = {
       mockCheckCap(pluginId, "image:primitives");
       throw new Error("Rust 媒体引擎需在 Tauri 桌面端（npm run v2:tauri:dev）中运行");
     }
-    if (namespace === "ocr") {
-      if (action === "downloadModels") {
-        mockCheckCap(pluginId, "http:fetch");
-        throw new Error("OCR 离线模型下载需在 Tauri 桌面端中运行");
-      }
-      mockCheckCap(pluginId, "image:primitives");
-      if (action === "status") {
-        return {
-          variant: "mobile",
-          engineKey: "pp-ocrv5-mobile",
-          modelsDir: "(Tauri Desktop Only)",
-          ready: false,
-          files: [],
-          missingFiles: ["pp-ocrv5_mobile_det.onnx", "pp-ocrv5_mobile_rec.onnx", "ppocrv5_dict.txt"],
-        } as T;
-      }
-      throw new Error("本地 PP-OCRv5 推理需在 Tauri 桌面端中运行");
-    }
     if (namespace === "snapshot") {
       mockRequireEnabled("vexel.versioning");
       mockCheckCap(
@@ -527,26 +515,6 @@ export const hostApi = {
       mockCheckCap(pluginId, "fs:workspace-read");
       if (action === "pollAll") return [] as T;
       throw new Error("NAS 共享目录探活与巡检需在 Tauri 桌面端中运行");
-    }
-    if (namespace === "review") {
-      mockRequireEnabled("vexel.workflow.review");
-      mockCheckCap(pluginId, "assets:read");
-      if (action === "set" || action === "batchSet" || action === "setConfig") {
-        mockCheckCap(pluginId, "storage:plugin-kv");
-      }
-      if (action === "get") {
-        return null as T;
-      }
-      if (action === "list") {
-        return {
-          workspaceId: ((payload as { workspaceId?: string })?.workspaceId) ?? "",
-          scope: "mock",
-          stats: { total: 0, pending: 0, approved: 0, rejected: 0, synced: 0, ignored: 0 },
-          items: [],
-        } as T;
-      }
-      if (action === "listSyncLogs") return [] as T;
-      throw new Error("审核持久化、Lint 体检与 Unity 同步需在 Tauri 桌面端中运行");
     }
     if (namespace === "image") {
       mockCheckCap(pluginId, "image:primitives");

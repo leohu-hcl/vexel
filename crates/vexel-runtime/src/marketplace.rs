@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -6,12 +7,21 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use vexel_kernel::{Capability, InstalledPluginRecord, PluginManifest, PluginRegistry};
+use vexel_rpc_bridge::current_platform_key;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformDownload {
+    pub download_url: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +39,8 @@ pub struct MarketplacePluginItem {
     pub download_url: String,
     #[serde(default)]
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub platform_downloads: Option<BTreeMap<String, PlatformDownload>>,
     #[serde(default)]
     pub tags: Vec<String>,
 }
@@ -65,15 +77,23 @@ fn is_retryable_curl_exit(code: Option<i32>) -> bool {
     )
 }
 
-fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
+fn http_get_bytes(url: &str, max_time_secs: u32) -> Result<Vec<u8>, String> {
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
     let backoff_ms = [250u64, 600, 1200];
     let max_attempts = backoff_ms.len() + 1;
     let mut last_err = String::new();
+    let max_time_str = max_time_secs.to_string();
 
     for attempt in 0..max_attempts {
         let mut cmd = Command::new(curl);
-        cmd.args(["-fsSL", "--connect-timeout", "10", "--max-time", "25", url])
+        cmd.args([
+            "-fsSL",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            &max_time_str,
+            url,
+        ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -128,11 +148,21 @@ pub fn fetch_marketplace_index(source: &str) -> Result<MarketplaceIndex, String>
                 .map_err(|e| format!("读取本地市场索引失败 ({}): {e}", local_path.display()))?;
             (bytes, local_path.parent().map(|p| p.to_path_buf()))
         } else {
-            (http_get_bytes(trimmed)?, None)
+            (http_get_bytes(trimmed, 30)?, None)
         };
 
     let mut index: MarketplaceIndex = serde_json::from_slice(&raw_bytes)
         .map_err(|e| format!("解析插件市场 JSON 索引失败: {e}"))?;
+
+    let platform_key = current_platform_key();
+    for item in &mut index.plugins {
+        if let Some(map) = &item.platform_downloads {
+            if let Some(plat) = map.get(platform_key).or_else(|| map.get("any")) {
+                item.download_url = plat.download_url.clone();
+                item.sha256 = plat.sha256.clone();
+            }
+        }
+    }
 
     if let Some(dir) = base_dir {
         for item in &mut index.plugins {
@@ -156,7 +186,7 @@ pub fn inspect_vpkg_from_source(source: &str) -> Result<(PluginManifest, PathBuf
         return Ok((manifest, local_path, false));
     }
 
-    let bytes = http_get_bytes(source)?;
+    let bytes = http_get_bytes(source, 180)?;
     let tmp_vpkg = std::env::temp_dir().join(format!("vexel-dl-{}.vpkg", Uuid::new_v4()));
     fs::write(&tmp_vpkg, &bytes).map_err(|e| format!("写入临时 .vpkg 失败: {e}"))?;
     match PluginRegistry::inspect_vpkg(&tmp_vpkg) {
@@ -185,7 +215,10 @@ pub fn install_vpkg_from_source(
 
 #[cfg(test)]
 mod tests {
-    use super::is_retryable_curl_exit;
+    use super::{fetch_marketplace_index, is_retryable_curl_exit};
+    use std::fs;
+    use uuid::Uuid;
+    use vexel_rpc_bridge::current_platform_key;
 
     #[test]
     fn retries_transient_tls_and_network_exit_codes_only() {
@@ -197,5 +230,55 @@ mod tests {
             assert!(!is_retryable_curl_exit(Some(code)), "unexpected retry for curl exit {code}");
         }
         assert!(!is_retryable_curl_exit(None));
+    }
+
+    #[test]
+    fn fetch_marketplace_index_resolves_platform_downloads() {
+        let dir = std::env::temp_dir().join(format!("vexel-mkt-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let plat = current_platform_key();
+        let index_path = dir.join("marketplace-index.json");
+        let payload = serde_json::json!({
+            "name": "Test Market",
+            "updatedAt": "2026-12-21T00:00:00Z",
+            "plugins": [
+                {
+                    "id": "vexel.tools.ocr",
+                    "name": "OCR",
+                    "version": "2.1.0",
+                    "tier": "external_bridge",
+                    "downloadUrl": "https://example.invalid/default.vpkg",
+                    "sha256": "defaultsha",
+                    "platformDownloads": {
+                        (plat): {
+                            "downloadUrl": "https://example.invalid/native.vpkg",
+                            "sha256": "nativesha"
+                        },
+                        "any": {
+                            "downloadUrl": "https://example.invalid/any.vpkg",
+                            "sha256": "anysha"
+                        }
+                    }
+                },
+                {
+                    "id": "vexel.viewer.rich-formats",
+                    "name": "Rich",
+                    "version": "2.1.0",
+                    "tier": "external_esm",
+                    "downloadUrl": "packages/rich.vpkg",
+                    "sha256": "richsha"
+                }
+            ]
+        });
+        fs::write(&index_path, serde_json::to_vec_pretty(&payload).unwrap()).unwrap();
+
+        let idx = fetch_marketplace_index(index_path.to_str().unwrap()).unwrap();
+        assert_eq!(idx.plugins.len(), 2);
+        assert_eq!(idx.plugins[0].download_url, "https://example.invalid/native.vpkg");
+        assert_eq!(idx.plugins[0].sha256.as_deref(), Some("nativesha"));
+        assert!(idx.plugins[1].download_url.ends_with("rich.vpkg"));
+        assert!(idx.plugins[1].download_url.starts_with(dir.to_str().unwrap()));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

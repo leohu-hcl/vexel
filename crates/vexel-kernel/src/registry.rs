@@ -471,6 +471,29 @@ impl PluginRegistry {
             }
             let mut out_file = fs::File::create(&out_path)?;
             io::copy(&mut entry, &mut out_file)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Some(mode) = entry.unix_mode() {
+                    let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(mode));
+                }
+            }
+        }
+
+        #[cfg(unix)]
+        if let Some(spec) = &manifest.backend {
+            use std::os::unix::fs::PermissionsExt;
+            for rel_entry in spec.entry.values() {
+                if let Ok(safe_rel) = sanitize_rel_subpath(rel_entry) {
+                    let bin_path = target_dir.join(safe_rel);
+                    if bin_path.is_file() {
+                        if let Ok(meta) = fs::metadata(&bin_path) {
+                            let mode = meta.permissions().mode() | 0o755;
+                            let _ = fs::set_permissions(&bin_path, fs::Permissions::from_mode(mode));
+                        }
+                    }
+                }
+            }
         }
 
         self.gatekeeper

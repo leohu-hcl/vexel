@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -6,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{AssetEntry, WorkspaceConfig};
 use crate::error::KernelResult;
-use crate::traits::{DiffEntry, ReviewStatus};
+use crate::traits::DiffEntry;
 
 /// Default ignore globs shared by snapshot and source plugins (L0 convention).
 pub fn default_snapshot_ignore_globs() -> Vec<String> {
@@ -140,35 +139,6 @@ pub trait SnapshotService: Send + Sync {
     fn delete_workspace_data(&self, workspace_id: &str) -> KernelResult<()>;
 }
 
-/// Decoupled review gate service contract implemented by `vexel-plugin-review`.
-/// Allows `agent` (or future plugins) to read notes and write back verdicts without
-/// compile-time coupling to `ReviewEngine`.
-pub trait ReviewService: Send + Sync {
-    fn get_human_note(
-        &self,
-        workspace_id: &str,
-        rel_path: &str,
-        content_hash: &str,
-    ) -> Option<String>;
-
-    fn writeback_verdict(
-        &self,
-        workspace_id: &str,
-        rel_path: &str,
-        content_hash: &str,
-        status: ReviewStatus,
-        note: String,
-        actor: &str,
-    ) -> KernelResult<()>;
-}
-
-/// Optional contributor that attaches per-asset verdict metadata (e.g. AI review verdict)
-/// into review reports without coupling `review` to `agent`.
-pub trait AssetVerdictEnricher: Send + Sync {
-    fn plugin_id(&self) -> &'static str;
-    fn workspace_verdicts(&self, workspace_id: &str) -> HashMap<String, String>;
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageMetricCard {
@@ -236,8 +206,6 @@ pub trait StorageContributor: Send + Sync {
 #[derive(Default)]
 pub struct ServiceRegistry {
     snapshot: RwLock<Option<Arc<dyn SnapshotService>>>,
-    review: RwLock<Option<Arc<dyn ReviewService>>>,
-    verdict_enrichers: RwLock<Vec<Arc<dyn AssetVerdictEnricher>>>,
     storage_contributors: RwLock<Vec<Arc<dyn StorageContributor>>>,
 }
 
@@ -254,29 +222,6 @@ impl ServiceRegistry {
 
     pub fn snapshot_service(&self) -> Option<Arc<dyn SnapshotService>> {
         self.snapshot.read().ok().and_then(|g| g.clone())
-    }
-
-    pub fn register_review_service(&self, svc: Arc<dyn ReviewService>) {
-        if let Ok(mut g) = self.review.write() {
-            *g = Some(svc);
-        }
-    }
-
-    pub fn review_service(&self) -> Option<Arc<dyn ReviewService>> {
-        self.review.read().ok().and_then(|g| g.clone())
-    }
-
-    pub fn register_verdict_enricher(&self, enricher: Arc<dyn AssetVerdictEnricher>) {
-        if let Ok(mut g) = self.verdict_enrichers.write() {
-            g.push(enricher);
-        }
-    }
-
-    pub fn verdict_enrichers(&self) -> Vec<Arc<dyn AssetVerdictEnricher>> {
-        self.verdict_enrichers
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default()
     }
 
     pub fn register_storage_contributor(&self, contributor: Arc<dyn StorageContributor>) {

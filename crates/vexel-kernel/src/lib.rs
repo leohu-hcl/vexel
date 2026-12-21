@@ -22,9 +22,8 @@ pub use bootstrap::{
 };
 pub use error::{KernelError, KernelResult};
 pub use events::{
-    EventBus, HostEventSink, NoopEventSink, EVENT_AGENT_REVIEW_COMPLETED, EVENT_AGENT_STREAM,
-    EVENT_LARGE_CACHE_PROGRESS, EVENT_NAS_POLL, EVENT_PLUGIN_TOGGLED,
-    EVENT_REVIEW_EXTERNAL_CHANGE, EVENT_WORKSPACE_REMOVED,
+    EventBus, HostEventSink, NoopEventSink, EVENT_LARGE_CACHE_PROGRESS, EVENT_NAS_POLL,
+    EVENT_PLUGIN_TOGGLED, EVENT_WORKSPACE_REMOVED,
 };
 pub use gatekeeper::CapabilityGatekeeper;
 pub use path::{display_clean_os_path, normalize_os_path};
@@ -36,10 +35,9 @@ pub use registry::{
     sanitize_rel_subpath, validate_plugin_id, InstalledPluginRecord, PluginRegistry,
 };
 pub use services::{
-    default_snapshot_ignore_globs, AssetVerdictEnricher, ReviewService, ServiceRegistry,
-    SnapshotAttachSettings, SnapshotIngestOutcome, SnapshotPreviewSummary, SnapshotRevisionBrief,
-    SnapshotService, StorageContributor, StorageContributorAction, StorageContributorReport,
-    StorageMetricCard,
+    default_snapshot_ignore_globs, ServiceRegistry, SnapshotAttachSettings, SnapshotIngestOutcome,
+    SnapshotPreviewSummary, SnapshotRevisionBrief, SnapshotService, StorageContributor,
+    StorageContributorAction, StorageContributorReport, StorageMetricCard,
 };
 pub use traits::{
     AssetByteSource, AssetReviewKey, ChangeKind, DiffBundle, DiffEntry, ReviewRecord,

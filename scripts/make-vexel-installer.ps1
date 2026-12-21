@@ -14,7 +14,7 @@
     可选。输出目录，默认 release\vexel-v<Version>。
 
 .PARAMETER WithTests
-    开关参数。打包前先执行 Rust 11 包全量测试与前端 12 包 Typecheck。
+    开关参数。打包前先执行 Rust 11 包全量测试与前端 8 包 Typecheck。
 
 .PARAMETER WithPortableZip
     开关参数。除 NSIS 安装包外，额外生成免安装绿色便携 ZIP。

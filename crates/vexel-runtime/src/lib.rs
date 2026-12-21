@@ -12,7 +12,6 @@ use vexel_kernel::{
 };
 use vexel_media_core::MediaCache;
 use vexel_plugin_local::scan_local_folder;
-use vexel_plugin_review::ReviewEngine;
 use vexel_plugin_snapshot::SnapshotEngine;
 use vexel_primitives::{PluginKvStore, PrimitiveDispatcher};
 use vexel_rpc_bridge::SidecarManager;
@@ -42,24 +41,12 @@ const BUILTIN_MANIFEST_JSONS: &[(&str, &str)] = &[
         include_str!("../../../plugins/viewer-image-diff/manifest.json"),
     ),
     (
-        "plugins/viewer-rich-formats/manifest.json",
-        include_str!("../../../plugins/viewer-rich-formats/manifest.json"),
-    ),
-    (
-        "plugins/tools-canvas/manifest.json",
-        include_str!("../../../plugins/tools-canvas/manifest.json"),
-    ),
-    (
         "plugins/workspace-nas/manifest.json",
         include_str!("../../../plugins/workspace-nas/manifest.json"),
     ),
     (
         "plugins/versioning/manifest.json",
         include_str!("../../../plugins/versioning/manifest.json"),
-    ),
-    (
-        "plugins/workflow-review/manifest.json",
-        include_str!("../../../plugins/workflow-review/manifest.json"),
     ),
 ];
 
@@ -245,7 +232,6 @@ pub struct VexelRuntime {
     pub kv: Arc<PluginKvStore>,
     pub primitives: Arc<PrimitiveDispatcher>,
     pub snapshots: Arc<SnapshotEngine>,
-    pub reviews: Arc<ReviewEngine>,
     routes: HashMap<String, Arc<dyn BackendPlugin>>,
 }
 
@@ -279,9 +265,6 @@ impl VexelRuntime {
         let snapshots = Arc::new(
             SnapshotEngine::open(data_dir.join("snapshots")).map_err(|e| e.to_string())?,
         );
-        let reviews = Arc::new(
-            ReviewEngine::open(data_dir.join("reviews")).map_err(|e| e.to_string())?,
-        );
 
         // Register all Tier 0 built-in manifests from the single source of truth
         for manifest in builtin_plugin_manifests() {
@@ -290,9 +273,7 @@ impl VexelRuntime {
 
         // Wire decoupled kernel service traits & storage contributors
         services.register_snapshot_service(snapshots.clone());
-        services.register_review_service(reviews.clone());
         services.register_storage_contributor(snapshots.clone());
-        services.register_storage_contributor(reviews.clone());
 
         let ctx = Arc::new(RuntimeContext {
             data_dir,
@@ -309,16 +290,11 @@ impl VexelRuntime {
         let plugin_list: Vec<Arc<dyn BackendPlugin>> = vec![
             Arc::new(plugins::local::LocalBackendPlugin::new(ctx.clone())),
             Arc::new(plugins::media::MediaBackendPlugin::new(ctx.clone())),
-            Arc::new(plugins::ocr::OcrBackendPlugin::new(ctx.clone())),
             Arc::new(plugins::snapshot::SnapshotBackendPlugin::new(
                 ctx.clone(),
                 snapshots.clone(),
             )),
             Arc::new(plugins::nas::NasBackendPlugin::new(ctx.clone())),
-            Arc::new(plugins::review::ReviewBackendPlugin::new(
-                ctx.clone(),
-                reviews.clone(),
-            )),
             Arc::new(plugins::rpc::RpcBackendPlugin::new(ctx.clone())),
         ];
 
@@ -334,7 +310,6 @@ impl VexelRuntime {
             kv,
             primitives,
             snapshots,
-            reviews,
             routes,
         })
     }
@@ -455,7 +430,7 @@ mod tests {
     #[test]
     fn builtin_manifests_load_from_single_source_of_truth() {
         let manifests = builtin_plugin_manifests();
-        assert_eq!(manifests.len(), 7);
+        assert_eq!(manifests.len(), 4);
         let mut seen = HashSet::new();
         for m in manifests {
             validate_plugin_id(&m.id).unwrap();
@@ -523,59 +498,58 @@ mod tests {
     }
 
     #[test]
-    fn event_driven_agent_review_writeback_respects_review_plugin_toggle() {
+    fn asset_resolve_path_and_collect_entries_serve_external_plugins() {
         let tmp = std::env::temp_dir().join(format!(
-            "vexel_runtime_event_writeback_{}",
+            "vexel_runtime_asset_primitives_{}",
             uuid::Uuid::new_v4()
         ));
+        let folder = tmp.join("assets");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("readme.txt"), b"hello vexel").unwrap();
+
         let runtime = VexelRuntime::open(tmp.join("data")).unwrap();
-
-        // 1. Enabled review plugin subscribes to agent review completion and writes back Rejected
-        runtime.ctx.events.emit(
-            vexel_kernel::EVENT_AGENT_REVIEW_COMPLETED,
-            &json!({
-                "workspaceId": "ws_evt",
-                "relPath": "ui/icon.png",
-                "contentHash": "sha_1",
-                "verdict": "reject",
-                "risk": "high",
-                "tool": "claude",
-                "suggestedNote": "锯齿严重",
-                "summary": "边缘锯齿",
-                "writebackMode": "mark_rejected"
-            }),
-        );
-        let rec = runtime
-            .reviews
-            .get_review_for_asset("ws_evt", "ui/icon.png", "sha_1")
-            .unwrap()
-            .expect("review should be written back via EventBus");
-        assert_eq!(rec.status, vexel_kernel::ReviewStatus::Rejected);
-        assert!(rec.human_note.contains("[AI/claude] 锯齿严重"));
-
-        // 2. Disabling review plugin suppresses subsequent event writebacks
-        runtime
-            .set_plugin_enabled("vexel.workflow.review", false)
+        let open_res = runtime
+            .dispatch(
+                "vexel.workspace.local",
+                "local",
+                "openFolder",
+                json!({ "rootPath": folder.to_string_lossy() }),
+            )
             .unwrap();
-        runtime.ctx.events.emit(
-            vexel_kernel::EVENT_AGENT_REVIEW_COMPLETED,
-            &json!({
-                "workspaceId": "ws_evt",
-                "relPath": "ui/icon_2.png",
-                "contentHash": "sha_2",
-                "verdict": "reject",
-                "risk": "high",
-                "tool": "claude",
-                "suggestedNote": "不应写入",
-                "summary": "不应写入",
-                "writebackMode": "mark_rejected"
-            }),
-        );
-        let suppressed = runtime
-            .reviews
-            .get_review_for_asset("ws_evt", "ui/icon_2.png", "sha_2")
+        let ws_id = open_res["workspace"]["id"].as_str().unwrap().to_string();
+
+        let resolved = runtime
+            .dispatch(
+                "vexel.workspace.local",
+                "asset",
+                "resolvePath",
+                json!({
+                    "workspaceId": ws_id,
+                    "relPath": "readme.txt",
+                    "materializePreview": false
+                }),
+            )
             .unwrap();
-        assert!(suppressed.is_none());
+        assert!(PathBuf::from(resolved["path"].as_str().unwrap()).is_file());
+        assert_eq!(resolved["ext"].as_str(), Some("txt"));
+        assert_eq!(resolved["isMaterializedPreview"].as_bool(), Some(false));
+
+        let collected = runtime
+            .dispatch(
+                "vexel.workspace.local",
+                "asset",
+                "collectEntries",
+                json!({
+                    "workspaceId": ws_id,
+                    "includeResolvedPaths": true
+                }),
+            )
+            .unwrap();
+        assert_eq!(collected["workspaceId"].as_str(), Some(ws_id.as_str()));
+        let items = collected["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["asset"]["assetRef"]["relPath"].as_str(), Some("readme.txt"));
+        assert!(PathBuf::from(items[0]["sourcePath"].as_str().unwrap()).is_file());
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -2,18 +2,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
 use tokio::sync::watch;
-use vexel_kernel::{
-    Capability, WorkspaceConfig, EVENT_NAS_POLL, EVENT_PLUGIN_TOGGLED,
-    EVENT_REVIEW_EXTERNAL_CHANGE,
-};
+use vexel_kernel::{Capability, WorkspaceConfig, EVENT_NAS_POLL, EVENT_PLUGIN_TOGGLED};
 use vexel_plugin_nas::{poll_nas_workspace, NasTriggerMode, NasWorkspaceSettings};
 
 use crate::VexelRuntime;
 
 const PLUGIN_NAS: &str = "vexel.workspace.nas";
-const PLUGIN_REVIEW: &str = "vexel.workflow.review";
 
 struct PluginWorkerSupervisor {
     handle: tokio::runtime::Handle,
@@ -41,10 +36,6 @@ impl PluginWorkerSupervisor {
         match plugin_id {
             PLUGIN_NAS => {
                 spawn_nas_background_poller(&self.handle, self.runtime.clone(), rx);
-                map.insert(plugin_id.to_string(), tx);
-            }
-            PLUGIN_REVIEW => {
-                spawn_review_wal_watcher(&self.handle, self.runtime.clone(), rx);
                 map.insert(plugin_id.to_string(), tx);
             }
             _ => {}
@@ -84,9 +75,6 @@ pub fn start_background_workers_on(runtime: Arc<VexelRuntime>, handle: tokio::ru
 
     if runtime.ctx.gatekeeper.is_enabled(PLUGIN_NAS) {
         supervisor.ensure_started(PLUGIN_NAS);
-    }
-    if runtime.ctx.gatekeeper.is_enabled(PLUGIN_REVIEW) {
-        supervisor.ensure_started(PLUGIN_REVIEW);
     }
 
     let sup_sub = supervisor.clone();
@@ -219,50 +207,6 @@ fn spawn_nas_background_poller(
     });
 }
 
-fn spawn_review_wal_watcher(
-    handle: &tokio::runtime::Handle,
-    runtime: Arc<VexelRuntime>,
-    mut shutdown: watch::Receiver<bool>,
-) {
-    handle.spawn(async move {
-        let reviews_init = runtime.reviews.clone();
-        let mut last_version = tokio::task::spawn_blocking(move || {
-            reviews_init.external_data_version().unwrap_or(0)
-        })
-        .await
-        .unwrap_or(0);
-        let mut interval = tokio::time::interval(Duration::from_secs(3));
-        interval.tick().await;
-
-        loop {
-            tokio::select! {
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
-                        break;
-                    }
-                    continue;
-                }
-                _ = interval.tick() => {}
-            }
-
-            let reviews_chk = runtime.reviews.clone();
-            let current = tokio::task::spawn_blocking(move || {
-                reviews_chk.external_data_version().unwrap_or(last_version)
-            })
-            .await
-            .unwrap_or(last_version);
-            if current != last_version {
-                last_version = current;
-                let now = chrono::Utc::now().timestamp_millis();
-                runtime.ctx.events.emit(
-                    EVENT_REVIEW_EXTERNAL_CHANGE,
-                    &json!({ "dataVersion": current, "timestampMs": now }),
-                );
-            }
-        }
-    });
-}
-
 fn start_sidecar_reaper(handle: &tokio::runtime::Handle, runtime: Arc<VexelRuntime>) {
     handle.spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -301,9 +245,6 @@ mod tests {
             .unwrap();
         runtime
             .set_plugin_enabled("vexel.workspace.nas", true)
-            .unwrap();
-        runtime
-            .set_plugin_enabled("vexel.workflow.review", false)
             .unwrap();
 
         rt.shutdown_timeout(Duration::from_millis(200));

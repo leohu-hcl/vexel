@@ -6,10 +6,7 @@ use serde_json::Value;
 pub const EVENT_WORKSPACE_REMOVED: &str = "vexel:workspace-removed";
 pub const EVENT_PLUGIN_TOGGLED: &str = "vexel:plugin-toggled";
 pub const EVENT_NAS_POLL: &str = "vexel:nas-poll-event";
-pub const EVENT_REVIEW_EXTERNAL_CHANGE: &str = "vexel:review-external-change";
-pub const EVENT_AGENT_STREAM: &str = "vexel:agent-stream";
 pub const EVENT_LARGE_CACHE_PROGRESS: &str = "vexel://large-cache-progress";
-pub const EVENT_AGENT_REVIEW_COMPLETED: &str = "vexel:agent-review-completed";
 
 /// Host bridge injected by desktop (Tauri) or CLI/test harnesses so headless runtime
 /// and plugins never depend on UI/Tauri crates directly.

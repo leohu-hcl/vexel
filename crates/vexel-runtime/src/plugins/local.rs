@@ -9,9 +9,11 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use vexel_kernel::{
-    normalize_os_path, BackendPlugin, Capability, DispatchRequest, KernelError, KernelResult,
-    WorkspaceConfig, EVENT_LARGE_CACHE_PROGRESS,
+    display_clean_os_path, normalize_os_path, resolve_asset_review_hash, BackendPlugin,
+    Capability, DispatchRequest, KernelError, KernelResult, WorkspaceConfig,
+    EVENT_LARGE_CACHE_PROGRESS,
 };
+use vexel_media_core::extension_lower;
 use vexel_plugin_local::{build_adhoc_diff, scan_local_folder, scan_local_folder_with_hints};
 
 use crate::RuntimeContext;
@@ -61,6 +63,33 @@ struct CacheLargeFileReq {
 struct EvictLargeCacheReq {
     workspace_id: String,
     rel_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolveAssetPathReq {
+    workspace_id: String,
+    rel_path: String,
+    sha256: Option<String>,
+    #[serde(default)]
+    materialize_preview: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CollectEntriesReq {
+    workspace_id: String,
+    rev_id: Option<String>,
+    from_rev: Option<String>,
+    to_rev: Option<String>,
+    #[serde(default)]
+    prefer_snapshot: bool,
+    #[serde(default = "default_true")]
+    include_resolved_paths: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub struct LocalBackendPlugin {
@@ -342,6 +371,88 @@ impl BackendPlugin for LocalBackendPlugin {
                     .snapshot_service()
                     .ok_or_else(|| KernelError::PluginInactive("vexel.versioning".into()))?;
                 snap.evict_large_cache(Some(&body.workspace_id), body.rel_path.as_deref())
+            }
+            ("asset", "resolvePath") => {
+                self.ctx
+                    .gatekeeper
+                    .require(plugin_id, Capability::AssetsRead)?;
+                let body: ResolveAssetPathReq = serde_json::from_value(req.payload)
+                    .map_err(|e| KernelError::InvalidArgument(e.to_string()))?;
+                if body.materialize_preview {
+                    self.ctx
+                        .gatekeeper
+                        .require(plugin_id, Capability::ImagePrimitives)?;
+                }
+                let resolved = self.ctx.resolve_asset_path(
+                    &body.workspace_id,
+                    &body.rel_path,
+                    body.sha256.as_deref(),
+                    true,
+                )?;
+                let ext = extension_lower(&body.rel_path);
+                let needs_materialize = body.materialize_preview
+                    && matches!(ext.as_str(), "psd" | "psb" | "svg");
+                let (final_path, final_ext, is_materialized) = if needs_materialize {
+                    let preview_path = self
+                        .ctx
+                        .media_cache
+                        .get_or_create_preview_with_ext(&resolved, &ext)?;
+                    let p_ext = preview_path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_else(|| "png".into());
+                    (preview_path, p_ext, true)
+                } else {
+                    (resolved, ext, false)
+                };
+                Ok(json!({
+                    "path": display_clean_os_path(&final_path),
+                    "ext": final_ext,
+                    "isMaterializedPreview": is_materialized,
+                }))
+            }
+            ("asset", "collectEntries") => {
+                self.ctx
+                    .gatekeeper
+                    .require(plugin_id, Capability::AssetsRead)?;
+                let body: CollectEntriesReq = serde_json::from_value(req.payload)
+                    .map_err(|e| KernelError::InvalidArgument(e.to_string()))?;
+                let ws = self.ctx.workspaces.get(&body.workspace_id)?;
+                let (raw_items, scope) = self.ctx.collect_workspace_entries(
+                    &ws,
+                    body.rev_id.as_deref(),
+                    body.from_rev.as_deref(),
+                    body.to_rev.as_deref(),
+                    body.prefer_snapshot,
+                )?;
+                let items: Vec<Value> = raw_items
+                    .into_iter()
+                    .map(|(change, prev_rel_path, asset, old_asset)| {
+                        let content_hash = resolve_asset_review_hash(&asset);
+                        let source_path = if body.include_resolved_paths {
+                            self.ctx
+                                .resolve_entry_file_path(&asset, &ws)
+                                .map(|p| display_clean_os_path(&p))
+                        } else {
+                            None
+                        };
+                        json!({
+                            "change": change,
+                            "prevRelPath": prev_rel_path,
+                            "contentHash": content_hash,
+                            "sourcePath": source_path,
+                            "asset": asset,
+                            "oldAsset": old_asset,
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "workspaceId": ws.id,
+                    "workspaceName": ws.name,
+                    "scope": scope,
+                    "items": items,
+                }))
             }
             _ => Err(KernelError::InvalidArgument(format!(
                 "unknown action '{}.{}'",

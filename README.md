@@ -4,26 +4,29 @@
 
 - **技术栈**：Tauri 2 (Rust) + React 19 + TypeScript + Tailwind CSS v4 + Zustand + SQLite (WAL) + CAS 内容寻址去重存储
 - **双端同源架构**：桌面端 `vexel.exe`（`crates/vexel-desktop`）与原生命令行 `vexel-cli.exe`（`crates/vexel-cli`）共享同一套无头运行时 `vexel-runtime` 与 SQLite/CAS 数据目录。
-- **双仓插件生态**：主仓保持精简核心（7 个内置插件），垂类查看器与工作流扩展统一托管在官方插件总仓 **[leohu-hcl/vexel-plugins](https://github.com/leohu-hcl/vexel-plugins)**，桌面端内置默认索引源一键热安装与保留数据热升级。
+- **双仓极致微内核架构**：主仓保持极简微内核（仅保留 **4 个核心 Tier 0 内置插件**，零 ONNX/重型垂类依赖），多格式预览、画布工具、离线 OCR、审核门禁、Spine、AI 审图、NAS 推送等扩展统一托管在官方插件总仓 **[leohu-hcl/vexel-plugins](https://github.com/leohu-hcl/vexel-plugins)**，桌面端内置默认索引源一键热安装（含跨平台原生 Rust Sidecar 自动匹配）与保留数据热升级。
 
 ## 仓库结构
 
 - `crates/vexel-kernel`、`crates/vexel-media-core`、`crates/vexel-primitives`、`crates/vexel-rpc-bridge`：L0 微内核、媒体解码、受控原语与 Tier 2 Sidecar 桥接
-- `crates/vexel-runtime`：L2 无头运行时（`BackendPlugin` 动态路由、`ServiceRegistry`、`EventBus`、插件市场与后台 Worker）
-- `crates/vexel-plugin-*`：核心内置后端（`local` / `media` / `ocr` / `snapshot` / `nas` / `review`）
+- `crates/vexel-runtime`：L2 无头运行时（`BackendPlugin` 动态路由、`ServiceRegistry`、`EventBus`、跨平台插件市场与后台 Worker）
+- `crates/vexel-plugin-*`：4 个核心内置后端（`local` / `media` / `snapshot` / `nas`）
 - `crates/vexel-desktop`、`crates/vexel-cli`：Tauri 2 桌面宿主与原生 CLI
-- `apps/desktop`、`packages/*`、`plugins/*`：前端工作台外壳、`@vexel/sdk` / `@vexel/ui-kit` / `@vexel/contracts` 与 7 个核心内置插件
+- `apps/desktop`、`packages/*`、`plugins/*`：前端工作台外壳、`@vexel/sdk` / `@vexel/ui-kit` / `@vexel/contracts` 与 4 个核心内置插件（`workspace-local`、`viewer-image-diff`、`versioning`、`workspace-nas`）
 - `docs/plugin-system.md`：[插件架构与 UI 扩展开发规范](docs/plugin-system.md)（宿主边界、扩展点、权限矩阵与 `.vpkg` 开发指南）
 
 ## 官方扩展插件源（`vexel-plugins`）
 
-在桌面端左下角 **插件 → 插件市场索引**（已预填默认源）可按需安装与热更新官方 `.vpkg` 插件：
+在桌面端左下角 **插件 → 插件市场索引**（已预填默认源）可按需安装与热更新官方 `.vpkg` 插件（自动按当前操作系统/架构选择 `platformDownloads` 原生包）：
 
 ```text
 https://leohu-hcl.github.io/vexel-plugins/marketplace-index.json
 ```
 
-当前官方外部插件：`com.leohu.nas-push`（本地→NAS 多规则安全推送）、`vexel.viewer.spine`（Spine 3.8–4.3 WebGL 播放器）、`vexel.workflow.agent`（AI 多 CLI 联合审图）、`vexel.tools.diagnostics`（沙箱自检面板）。
+当前官方外部插件（8 个）：
+- **工作流与交付（Tier 2 Sidecar）**：`vexel.workflow.review`（审核门禁、切图体检与 Unity 同步 · Rust Sidecar）、`vexel.workflow.agent`（AI 多 CLI 联合审图）、`com.leohu.nas-push`（本地→NAS 多规则安全推送）
+- **画布工具与 OCR**：`vexel.tools.canvas`（九宫格切图与批注 · Tier 1 ESM）、`vexel.tools.ocr`（PP-OCRv5 离线文字识别 · Rust Sidecar）、`vexel.tools.diagnostics`（沙箱自检面板 · Tier 1 ESM）
+- **垂类检视器（Tier 1 ESM）**：`vexel.viewer.rich-formats`（PSD 图层 / 字体 / 音视频 / 序列帧 / 文本预览）、`vexel.viewer.spine`（Spine 3.8–4.3 WebGL 播放器）
 
 ## 本地开发与构建
 
@@ -60,7 +63,7 @@ vexel-cli workspace add-local --path "D:\Art\UI" --name "UI 资源" --json
 vexel-cli snapshot list --workspace <ws_id> --json
 vexel-cli snapshot create --workspace <ws_id> --note "美术日常更新" --json
 
-# 审核门禁 / 体检 / 报告 / Unity 同步（以及已安装外部 AI 插件时的 agent 命令）
+# 已安装外部插件时，自动经由 Sidecar RPC 调用审核门禁或 AI 审图
 vexel-cli review --help
 vexel-cli agent --help
 ```
