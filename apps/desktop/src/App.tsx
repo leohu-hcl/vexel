@@ -82,6 +82,7 @@ export default function App() {
   const togglePlugin = usePluginManager((s) => s.togglePlugin);
   const pluginRecords = usePluginManager((s) => s.records);
   const pluginStatuses = usePluginManager((s) => s.statuses);
+  const pluginBootstrapped = usePluginManager((s) => s.bootstrapped);
   const pluginCount = pluginRecords.length;
   const activeCount = useMemo(
     () => Object.values(pluginStatuses).filter((st) => st === "active").length,
@@ -94,6 +95,7 @@ export default function App() {
 
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const setActiveViewId = useWorkspaceStore((s) => s.focusView);
+  const refreshWorkspaces = useWorkspaceStore((s) => s.refreshWorkspaces);
   const selectedAsset = useWorkspaceStore((s) => s.selectedAsset);
   const activeWorkspace = useWorkspaceStore(
     (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null,
@@ -139,8 +141,9 @@ export default function App() {
   );
 
   useEffect(() => {
+    void refreshWorkspaces();
     void bootstrap(BUILTIN_PLUGINS, pushToast);
-  }, [bootstrap, pushToast]);
+  }, [bootstrap, pushToast, refreshWorkspaces]);
 
   // Global drag-and-drop .vpkg hot installation handler in Tauri desktop host
   useEffect(() => {
@@ -166,14 +169,14 @@ export default function App() {
     };
   }, []);
 
-  // Keep active view valid if its owning plugin is disabled at runtime
+  // Keep active view valid after startup plugins finish registering (and if its owning plugin is disabled at runtime)
   useEffect(() => {
-    if (activityRail.length === 0) return;
+    if (!pluginBootstrapped || activityRail.length === 0) return;
     if (!activityRail.some((r) => r.item.id === activeViewId)) {
       const firstVisible = activityRail.find((r) => !r.item.hiddenInRail) ?? activityRail[0];
       setActiveViewId(firstVisible.item.id);
     }
-  }, [activityRail, activeViewId, setActiveViewId]);
+  }, [pluginBootstrapped, activityRail, activeViewId, setActiveViewId]);
 
   // Trigger lazy plugin activation events on view switch, workspace source change, and asset selection
   useEffect(() => {

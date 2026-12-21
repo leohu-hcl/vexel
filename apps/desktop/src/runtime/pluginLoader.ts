@@ -26,6 +26,7 @@ interface PluginManagerState {
   statuses: Record<string, RuntimeStatus>;
   errors: Record<string, string>;
   loading: boolean;
+  bootstrapped: boolean;
 
   bootstrap: (
     builtins: Record<string, BuiltinPluginEntry>,
@@ -287,6 +288,7 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
   statuses: {},
   errors: {},
   loading: false,
+  bootstrapped: false,
 
   bootstrap: async (builtins, onToast) => {
     builtinModules = builtins;
@@ -324,10 +326,15 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
             await get().activatePlugin(rec.manifest.id);
           }
         }
+        const savedViewId = useWorkspaceStore.getState().activeViewId;
+        if (savedViewId) {
+          await get().activateByEvent(`onView:${savedViewId}`);
+        }
       } catch (err) {
         set({ loading: false });
         toastSink("error", `插件系统初始化失败: ${String(err)}`);
       } finally {
+        set({ bootstrapped: true });
         bootstrapPromise = null;
       }
     })();

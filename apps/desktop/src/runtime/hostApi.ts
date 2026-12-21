@@ -348,6 +348,19 @@ export const hostApi = {
     return structuredClone(mockWorkspaces);
   },
 
+  async getActiveWorkspace(): Promise<string | null> {
+    if (isTauriEnv()) {
+      return invoke<string | null>("host_get_active_workspace");
+    }
+    return null;
+  },
+
+  async setActiveWorkspace(workspaceId: string | null): Promise<void> {
+    if (isTauriEnv()) {
+      await invoke("host_set_active_workspace", { workspaceId });
+    }
+  },
+
   async registerWorkspace(workspace: WorkspaceConfig): Promise<WorkspaceConfig> {
     if (isTauriEnv()) {
       return invoke<WorkspaceConfig>("host_register_workspace", { workspace });

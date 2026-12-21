@@ -564,6 +564,29 @@ fn host_list_workspaces(state: State<'_, HostState>) -> Result<Vec<WorkspaceConf
 }
 
 #[tauri::command]
+fn host_get_active_workspace(state: State<'_, HostState>) -> Result<Option<String>, String> {
+    state
+        .runtime
+        .ctx
+        .workspaces
+        .get_last_active()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn host_set_active_workspace(
+    state: State<'_, HostState>,
+    workspace_id: Option<String>,
+) -> Result<(), String> {
+    state
+        .runtime
+        .ctx
+        .workspaces
+        .set_last_active(workspace_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn host_register_workspace(
     state: State<'_, HostState>,
     workspace: WorkspaceConfig,
@@ -785,6 +808,8 @@ pub fn run() {
             host_inspect_vpkg_from_url,
             host_install_vpkg_from_url,
             host_list_workspaces,
+            host_get_active_workspace,
+            host_set_active_workspace,
             host_register_workspace,
             host_remove_workspace,
             host_rename_workspace,

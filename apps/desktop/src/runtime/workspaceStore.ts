@@ -8,6 +8,53 @@ import type {
 import { useContributionRegistry } from "./contributionRegistry";
 import { hostApi } from "./hostApi";
 
+const ACTIVE_WORKSPACE_STORAGE_KEY = "vexel.ui.activeWorkspaceId";
+const ACTIVE_VIEW_STORAGE_KEY = "vexel.ui.activeViewId";
+
+function readSavedWorkspaceId(): string | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY)?.trim();
+    return raw ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedWorkspaceId(id: string | null): void {
+  try {
+    if (id && id.trim()) {
+      localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, id.trim());
+    } else {
+      localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readSavedViewId(): string {
+  try {
+    return localStorage.getItem(ACTIVE_VIEW_STORAGE_KEY)?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeSavedViewId(viewId: string): void {
+  try {
+    const trimmed = viewId.trim();
+    if (trimmed) {
+      localStorage.setItem(ACTIVE_VIEW_STORAGE_KEY, trimmed);
+    } else {
+      localStorage.removeItem(ACTIVE_VIEW_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let hasExplicitSelection = false;
+
 interface WorkspaceRuntimeState {
   workspaces: WorkspaceConfig[];
   activeWorkspaceId: string | null;
@@ -61,8 +108,8 @@ function resolveStageViewId(): string | null {
 
 export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   workspaces: [],
-  activeWorkspaceId: null,
-  activeViewId: "",
+  activeWorkspaceId: readSavedWorkspaceId(),
+  activeViewId: readSavedViewId(),
   previousViewId: null,
   selectedAsset: null,
   comparePair: null,
@@ -73,17 +120,42 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   managerOpen: false,
 
   refreshWorkspaces: async () => {
-    const list = await hostApi.listWorkspaces();
+    const [list, persistedId] = await Promise.all([
+      hostApi.listWorkspaces(),
+      hostApi.getActiveWorkspace().catch(() => null),
+    ]);
     const cur = get().activeWorkspaceId;
-    const stillExists = cur && list.some((w) => w.id === cur);
+    const valid = (id: string | null | undefined): id is string =>
+      Boolean(id && list.some((w) => w.id === id));
+
+    let nextActiveId: string | null = null;
+    if (hasExplicitSelection && valid(cur)) {
+      nextActiveId = cur;
+    } else if (valid(persistedId)) {
+      nextActiveId = persistedId;
+    } else if (valid(cur)) {
+      nextActiveId = cur;
+    } else {
+      nextActiveId = list[0]?.id ?? null;
+    }
+
     set({
       workspaces: list,
-      activeWorkspaceId: stillExists ? cur : (list[0]?.id ?? null),
+      activeWorkspaceId: nextActiveId,
     });
+    writeSavedWorkspaceId(nextActiveId);
+    if (nextActiveId !== persistedId) {
+      void hostApi.setActiveWorkspace(nextActiveId).catch(() => {});
+    }
     return list;
   },
 
-  setActiveWorkspace: (id) => set({ activeWorkspaceId: id }),
+  setActiveWorkspace: (id) => {
+    hasExplicitSelection = true;
+    set({ activeWorkspaceId: id });
+    writeSavedWorkspaceId(id);
+    void hostApi.setActiveWorkspace(id).catch(() => {});
+  },
 
   removeWorkspace: async (id) => {
     await hostApi.removeWorkspace(id);
@@ -91,12 +163,17 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
     const cur = get().activeWorkspaceId;
     const sel = get().selectedAsset;
     const curList = get().inspectList;
+    const nextActiveId = cur === id ? (list[0]?.id ?? null) : cur;
     set({
       workspaces: list,
-      activeWorkspaceId: cur === id ? (list[0]?.id ?? null) : cur,
+      activeWorkspaceId: nextActiveId,
       selectedAsset: sel?.assetRef.workspaceId === id ? null : sel,
       inspectList: curList.some((a) => a.assetRef.workspaceId === id) ? [] : curList,
     });
+    writeSavedWorkspaceId(nextActiveId);
+    if (cur === id) {
+      void hostApi.setActiveWorkspace(nextActiveId).catch(() => {});
+    }
   },
 
   renameWorkspace: async (id, name) => {
@@ -115,12 +192,14 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   setManagerOpen: (open) =>
     set((s) => ({ managerOpen: typeof open === "function" ? open(s.managerOpen) : open })),
 
-  focusView: (viewId) =>
+  focusView: (viewId) => {
+    writeSavedViewId(viewId);
     set((s) => ({
       activeViewId: viewId,
       previousViewId:
         s.activeViewId && s.activeViewId !== viewId ? s.activeViewId : s.previousViewId,
-    })),
+    }));
+  },
 
   goBack: () =>
     set((s) => {
@@ -130,6 +209,7 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
         s.previousViewId !== s.activeViewId &&
         rail.some((r) => r.item.id === s.previousViewId);
       const target = prevValid ? s.previousViewId! : resolveFallbackViewId(s.activeViewId);
+      writeSavedViewId(target);
       return {
         activeViewId: target,
         previousViewId: null,
