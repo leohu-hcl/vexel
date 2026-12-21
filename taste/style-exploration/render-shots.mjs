@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const chromeCandidates = [
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -13,7 +13,7 @@ if (!chrome) {
   process.exit(1);
 }
 
-const dir = resolve('d:/_work/github/file-storage/taste/style-exploration');
+const dir = dirname(fileURLToPath(import.meta.url));
 const htmlUrl = pathToFileURL(resolve(dir, 'index.html')).href;
 
 const shots = [
