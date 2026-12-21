@@ -15,7 +15,7 @@ use vexel_kernel::{
 };
 use vexel_media_core::extension_lower;
 use vexel_runtime::{
-    fetch_marketplace_index, inspect_vpkg_from_source, install_vpkg_from_source, resolve_data_dir,
+    fetch_marketplace_index, inspect_vpkg_from_source, resolve_data_dir,
     start_background_workers, ClearCacheReport, MarketplaceIndex, SetDataDirResult,
     SidecarRuntimeStatus, StorageInfo, VexelRuntime,
 };
@@ -426,6 +426,9 @@ fn host_install_vpkg(
     vpkg_path: String,
     approved_capabilities: Vec<Capability>,
 ) -> Result<InstalledPluginRecord, String> {
+    if let Ok(manifest) = PluginRegistry::inspect_vpkg(&vpkg_path) {
+        state.runtime.ctx.sidecars.stop_plugin(&manifest.id);
+    }
     let rec = state
         .runtime
         .ctx
@@ -506,11 +509,17 @@ async fn host_install_vpkg_from_url(
 ) -> Result<InstalledPluginRecord, String> {
     let runtime = state.runtime.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let rec = install_vpkg_from_source(
-            &runtime.ctx.registry,
-            &source_url,
-            approved_capabilities,
-        )?;
+        let (manifest, path, should_cleanup) = inspect_vpkg_from_source(&source_url)?;
+        runtime.ctx.sidecars.stop_plugin(&manifest.id);
+        let res = runtime
+            .ctx
+            .registry
+            .install_vpkg(&path, approved_capabilities)
+            .map_err(|e| e.to_string());
+        if should_cleanup {
+            let _ = fs::remove_file(&path);
+        }
+        let rec = res?;
         runtime.ctx.sidecars.stop_plugin(&rec.manifest.id);
         Ok(rec)
     })

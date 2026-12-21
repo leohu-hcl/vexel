@@ -52,6 +52,25 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
+const SKIP_FILES: &[&str] = &[
+    "thumbs.db",
+    "ehthumbs.db",
+    "ehthumbs_vista.db",
+    "desktop.ini",
+    ".ds_store",
+];
+
+const SKIP_FILE_PREFIXES: &[&str] = &["._", "~$"];
+
+const SKIP_FILE_SUFFIXES: &[&str] = &[".tmp", ".crdownload", ".part"];
+
+fn should_skip_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    SKIP_FILES.iter().any(|skip| lower == *skip)
+        || SKIP_FILE_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
+        || SKIP_FILE_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
+}
+
 fn normalize_rel(root: &Path, full: &Path) -> Option<String> {
     let rel = full.strip_prefix(root).ok()?;
     let s = rel.to_string_lossy().replace('\\', "/");
@@ -190,6 +209,10 @@ pub fn scan_local_folder_with_hints(
                 dirs_set.insert(rel);
             }
         } else if entry.file_type().is_file() {
+            let file_name = entry.file_name().to_string_lossy();
+            if should_skip_file(&file_name) {
+                continue;
+            }
             if let Some(rel) = normalize_rel(&root, path) {
                 let Ok(meta) = entry.metadata() else { continue };
                 let modified_ms = meta
@@ -369,6 +392,36 @@ mod tests {
         let diff = build_adhoc_diff("adhoc1", &dir_a, &dir_b).unwrap();
         assert_eq!(diff.mode, "folders");
         assert_eq!(diff.items.len(), 3);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn skips_os_system_and_temp_files() {
+        let tmp = std::env::temp_dir().join("vexel_local_skip_sys_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("sub")).unwrap();
+        fs::write(tmp.join("Thumbs.db"), "win-thumb").unwrap();
+        fs::write(tmp.join("sub/THUMBS.DB"), "win-thumb-upper").unwrap();
+        fs::write(tmp.join("sub/ehthumbs.db"), "win-ehthumb").unwrap();
+        fs::write(tmp.join("desktop.ini"), "[.ShellClassInfo]").unwrap();
+        fs::write(tmp.join(".DS_Store"), "mac-ds").unwrap();
+        fs::write(tmp.join("._hero.png"), "mac-fork").unwrap();
+        fs::write(tmp.join("~$design.psd"), "lock").unwrap();
+        fs::write(tmp.join(".hero.png.1234.vexel.tmp"), "tmp").unwrap();
+        fs::write(tmp.join("download.crdownload"), "partial").unwrap();
+        fs::write(tmp.join("archive.part"), "partial").unwrap();
+        fs::write(tmp.join("hero.png"), "real").unwrap();
+        fs::write(tmp.join("sub/icon.psd"), "real2").unwrap();
+
+        let scan = scan_local_folder("ws_sys", &tmp).unwrap();
+        let rels: Vec<&str> = scan
+            .entries
+            .iter()
+            .map(|e| e.asset_ref.rel_path.as_str())
+            .collect();
+        assert_eq!(rels, vec!["hero.png", "sub/icon.psd"]);
+        assert_eq!(scan.total_files, 2);
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

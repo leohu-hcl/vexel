@@ -412,22 +412,47 @@ impl PluginRegistry {
         let mut archive = ZipArchive::new(file)
             .map_err(|e| KernelError::InvalidArgument(format!("invalid .vpkg archive: {e}")))?;
 
-        // First pass: validate EVERY entry path before writing anything (anti zip-slip).
+        // First pass: validate EVERY entry path before writing anything (anti zip-slip)
+        // and reject reserved runtime directories (`.data`, `.cache`).
         for i in 0..archive.len() {
             let entry = archive
                 .by_index(i)
                 .map_err(|e| KernelError::InvalidArgument(format!("corrupt zip entry: {e}")))?;
             let raw_name = entry.name().trim_end_matches('/');
             if !raw_name.is_empty() {
-                sanitize_rel_subpath(raw_name)?;
+                let rel = sanitize_rel_subpath(raw_name)?;
+                if let Some(first) = rel.components().next() {
+                    let top = first.as_os_str().to_string_lossy();
+                    if top == ".data" || top == ".cache" {
+                        return Err(KernelError::InvalidArgument(format!(
+                            ".vpkg cannot contain reserved runtime directory '{top}'"
+                        )));
+                    }
+                }
             }
         }
 
+        // Preserve `.data` and `.cache` across in-place upgrades so user settings,
+        // push rules, baselines, and backups survive plugin updates intact.
         let target_dir = self.plugins_dir.join(&manifest.id);
         if target_dir.exists() {
-            fs::remove_dir_all(&target_dir)?;
+            for existing in fs::read_dir(&target_dir)? {
+                let existing = existing?;
+                let name = existing.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str == ".data" || name_str == ".cache" {
+                    continue;
+                }
+                let p = existing.path();
+                if p.is_dir() {
+                    fs::remove_dir_all(&p)?;
+                } else {
+                    fs::remove_file(&p)?;
+                }
+            }
+        } else {
+            fs::create_dir_all(&target_dir)?;
         }
-        fs::create_dir_all(&target_dir)?;
 
         for i in 0..archive.len() {
             let mut entry = archive
@@ -665,6 +690,70 @@ mod tests {
         let gate = Arc::new(CapabilityGatekeeper::new());
         let reg = PluginRegistry::open(tmp.join("data"), gate).unwrap();
         assert!(reg.install_vpkg(&vpkg, vec![]).is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn upgrade_vpkg_preserves_runtime_data_and_cache_dirs() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexel_reg_upgrade_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(3)
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let vpkg_v1 = tmp.join("demo-1.vpkg");
+        let manifest_v1 = r#"{
+            "id": "com.demo.upgrade",
+            "name": "Upgrade Plugin",
+            "version": "1.0.0",
+            "apiVersion": "1.0",
+            "tier": "external_esm",
+            "frontend": { "entry": "frontend/index.mjs" },
+            "capabilities": ["ui:toast"]
+        }"#;
+        make_vpkg(
+            &vpkg_v1,
+            &[
+                ("manifest.json", manifest_v1),
+                ("frontend/index.mjs", "export default { activate() {} };"),
+                ("frontend/obsolete.mjs", "// old chunk"),
+            ],
+        );
+
+        let gate = Arc::new(CapabilityGatekeeper::new());
+        let reg = PluginRegistry::open(tmp.join("data"), gate).unwrap();
+        let rec1 = reg
+            .install_vpkg(&vpkg_v1, vec![Capability::UiToast])
+            .unwrap();
+        assert_eq!(rec1.manifest.version, "1.0.0");
+
+        let plugin_root = PathBuf::from(rec1.install_dir.as_ref().unwrap());
+        fs::create_dir_all(plugin_root.join(".data")).unwrap();
+        fs::create_dir_all(plugin_root.join(".cache")).unwrap();
+        fs::write(plugin_root.join(".data/state.json"), r#"{"rules":[1]}"#).unwrap();
+        fs::write(plugin_root.join(".cache/thumb.png"), "cached").unwrap();
+
+        let vpkg_v2 = tmp.join("demo-2.vpkg");
+        let manifest_v2 = manifest_v1.replace("1.0.0", "2.0.0");
+        make_vpkg(
+            &vpkg_v2,
+            &[
+                ("manifest.json", &manifest_v2),
+                ("frontend/index.mjs", "export default { activate() { /* v2 */ } };"),
+            ],
+        );
+        let rec2 = reg
+            .install_vpkg(&vpkg_v2, vec![Capability::UiToast])
+            .unwrap();
+        assert_eq!(rec2.manifest.version, "2.0.0");
+
+        assert_eq!(
+            fs::read_to_string(plugin_root.join(".data/state.json")).unwrap(),
+            r#"{"rules":[1]}"#
+        );
+        assert!(plugin_root.join(".cache/thumb.png").exists());
+        assert!(!plugin_root.join("frontend/obsolete.mjs").exists());
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

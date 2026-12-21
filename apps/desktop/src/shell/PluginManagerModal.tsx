@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Blocks,
   Cpu,
@@ -77,11 +77,14 @@ export function PluginManagerModal({
   );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [sidecars, setSidecars] = useState<SidecarRuntimeStatus[]>([]);
+  const DEFAULT_MARKETPLACE_INDEX_URL =
+    "https://leohu-hcl.github.io/vexel-plugins/marketplace-index.json";
   const [indexUrl, setIndexUrl] = useState(
-    () => localStorage.getItem("vexel.marketplace.indexUrl") ?? "",
+    () => localStorage.getItem("vexel.marketplace.indexUrl") || DEFAULT_MARKETPLACE_INDEX_URL,
   );
   const [marketplace, setMarketplace] = useState<MarketplaceIndex | null>(null);
   const [loadingMarket, setLoadingMarket] = useState(false);
+  const autoFetchedRef = useRef(false);
 
   const refreshSidecars = useCallback(async () => {
     try {
@@ -122,6 +125,42 @@ export function PluginManagerModal({
       .catch((err) => pushToast("error", `解析拖入的 .vpkg 失败: ${String(err)}`));
   }, [open, droppedVpkgPath, onConsumedDrop, pushToast]);
 
+  const handleFetchMarketplace = useCallback(
+    async (overrideUrl?: string, quiet = false) => {
+      const target = (overrideUrl ?? indexUrl).trim();
+      if (!target) {
+        if (!quiet) pushToast("error", "请输入 HTTP/HTTPS 或本地 marketplace-index.json 路径");
+        return;
+      }
+      setLoadingMarket(true);
+      try {
+        localStorage.setItem("vexel.marketplace.indexUrl", target);
+        const data = await hostApi.fetchMarketplaceIndex(target);
+        setMarketplace(data);
+        if (!quiet) {
+          pushToast("success", `已拉取索引：${data.name}（${data.plugins.length} 个插件）`);
+        }
+      } catch (err) {
+        pushToast("error", String(err));
+      } finally {
+        setLoadingMarket(false);
+      }
+    },
+    [indexUrl, pushToast],
+  );
+
+  useEffect(() => {
+    if (!open) {
+      autoFetchedRef.current = false;
+      return;
+    }
+    if (tab !== "marketplace" || marketplace || loadingMarket || autoFetchedRef.current) return;
+    if (indexUrl.trim()) {
+      autoFetchedRef.current = true;
+      void handleFetchMarketplace(undefined, true);
+    }
+  }, [open, tab, marketplace, loadingMarket, indexUrl, handleFetchMarketplace]);
+
   if (!open) return null;
 
   const handlePickVpkg = async () => {
@@ -143,25 +182,6 @@ export function PluginManagerModal({
       setPendingInstall({ mode: "dev", dirPath: dir, manifest });
     } catch (err) {
       pushToast("error", String(err));
-    }
-  };
-
-  const handleFetchMarketplace = async (overrideUrl?: string) => {
-    const target = (overrideUrl ?? indexUrl).trim();
-    if (!target) {
-      pushToast("error", "请输入 HTTP/HTTPS 或本地 marketplace-index.json 路径");
-      return;
-    }
-    setLoadingMarket(true);
-    try {
-      localStorage.setItem("vexel.marketplace.indexUrl", target);
-      const data = await hostApi.fetchMarketplaceIndex(target);
-      setMarketplace(data);
-      pushToast("success", `已拉取索引：${data.name}（${data.plugins.length} 个插件）`);
-    } catch (err) {
-      pushToast("error", String(err));
-    } finally {
-      setLoadingMarket(false);
     }
   };
 
@@ -409,9 +429,18 @@ export function PluginManagerModal({
                 <Input
                   value={indexUrl}
                   onChange={(e) => setIndexUrl(e.target.value)}
-                  placeholder="输入静态索引 URL（如内网 HTTP / GitHub Raw JSON）或本地 marketplace-index.json 路径…"
+                  placeholder={DEFAULT_MARKETPLACE_INDEX_URL}
                   className="flex-1 vx-mono"
                 />
+                {indexUrl.trim() !== DEFAULT_MARKETPLACE_INDEX_URL && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setIndexUrl(DEFAULT_MARKETPLACE_INDEX_URL)}
+                  >
+                    默认源
+                  </Button>
+                )}
                 <Button size="sm" variant="secondary" onClick={() => void handlePickLocalIndex()}>
                   选本地索引
                 </Button>
@@ -427,9 +456,8 @@ export function PluginManagerModal({
 
               {!marketplace ? (
                 <div className="rounded-[8px] border border-dashed border-vx-line p-8 text-center text-[12px] text-vx-ink-muted">
-                  可指定团队内网 HTTP 静态索引、GitHub JSON，或直接选择本仓库打包生成的{" "}
-                  <code className="vx-mono text-vx-ink">examples/dist/marketplace-index.json</code>{" "}
-                  体验一键权限审阅与热安装。
+                  已预填默认插件源（GitHub Pages），点击「拉取索引」即可查看可安装插件；也可替换为团队内网 HTTP 索引或本地{" "}
+                  <code className="vx-mono text-vx-ink">examples/dist/marketplace-index.json</code>。
                 </div>
               ) : (
                 <div className="flex flex-col gap-2.5">
@@ -438,7 +466,13 @@ export function PluginManagerModal({
                     <span className="vx-mono text-vx-ink-muted">{marketplace.updatedAt}</span>
                   </div>
                   {marketplace.plugins.map((item) => {
-                    const installed = records.some((r) => r.manifest.id === item.id);
+                    const installedRec = records.find((r) => r.manifest.id === item.id);
+                    const hasUpdate = Boolean(
+                      installedRec && installedRec.manifest.version !== item.version,
+                    );
+                    const isUpToDate = Boolean(
+                      installedRec && installedRec.manifest.version === item.version,
+                    );
                     return (
                       <div
                         key={item.id}
@@ -452,6 +486,12 @@ export function PluginManagerModal({
                             <span className="vx-mono text-[10.5px] text-vx-ink-muted">
                               v{item.version} · {item.id}
                             </span>
+                            {hasUpdate && installedRec && (
+                              <StatusPill tone="pending">
+                                已装 v{installedRec.manifest.version} → 可升级
+                              </StatusPill>
+                            )}
+                            {isUpToDate && <StatusPill tone="approved">已是最新</StatusPill>}
                             {item.tags.map((t) => (
                               <StatusPill key={t} tone="neutral">
                                 {t}
@@ -462,10 +502,14 @@ export function PluginManagerModal({
                         </div>
                         <Button
                           size="sm"
-                          variant={installed ? "secondary" : "primary"}
+                          variant={hasUpdate ? "studio" : isUpToDate ? "secondary" : "primary"}
                           onClick={() => void handleInspectMarketItem(item.downloadUrl)}
                         >
-                          {installed ? "重装 / 更新" : "审阅并安装"}
+                          {hasUpdate
+                            ? `升级到 v${item.version}`
+                            : isUpToDate
+                              ? "重装"
+                              : "审阅并安装"}
                         </Button>
                       </div>
                     );

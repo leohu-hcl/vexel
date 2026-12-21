@@ -48,27 +48,56 @@ fn default_index_name() -> String {
     "Vexel Plugin Index".into()
 }
 
+fn is_retryable_curl_exit(code: Option<i32>) -> bool {
+    matches!(
+        code,
+        Some(
+            7   // CURLE_COULDNT_CONNECT
+            | 16 // CURLE_HTTP2
+            | 18 // CURLE_PARTIAL_FILE
+            | 28 // CURLE_OPERATION_TIMEDOUT
+            | 35 // CURLE_SSL_CONNECT_ERROR (incl. Windows Schannel handshake drops)
+            | 52 // CURLE_GOT_NOTHING
+            | 55 // CURLE_SEND_ERROR
+            | 56 // CURLE_RECV_ERROR
+            | 92 // CURLE_HTTP2_STREAM
+        )
+    )
+}
+
 fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let mut cmd = Command::new(curl);
-    cmd.args(["-fsSL", "--max-time", "25", url])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let backoff_ms = [250u64, 600, 1200];
+    let max_attempts = backoff_ms.len() + 1;
+    let mut last_err = String::new();
 
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    for attempt in 0..max_attempts {
+        let mut cmd = Command::new(curl);
+        cmd.args(["-fsSL", "--connect-timeout", "10", "--max-time", "25", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("启动 curl 拉取远端资源失败: {e}"))?;
-    if !out.status.success() {
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let out = cmd
+            .output()
+            .map_err(|e| format!("启动 curl 拉取远端资源失败: {e}"))?;
+        if out.status.success() {
+            return Ok(out.stdout);
+        }
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(format!("HTTP 拉取失败 ({url}): {err}"));
+        last_err = format!("HTTP 拉取失败 ({url}): {err}");
+        if attempt < backoff_ms.len() && is_retryable_curl_exit(out.status.code()) {
+            std::thread::sleep(std::time::Duration::from_millis(backoff_ms[attempt]));
+            continue;
+        }
+        return Err(last_err);
     }
-    Ok(out.stdout)
+    Err(last_err)
 }
 
 fn strip_file_uri(raw: &str) -> Option<PathBuf> {
@@ -152,4 +181,21 @@ pub fn install_vpkg_from_source(
         let _ = fs::remove_file(&path);
     }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_retryable_curl_exit;
+
+    #[test]
+    fn retries_transient_tls_and_network_exit_codes_only() {
+        for code in [7, 16, 18, 28, 35, 52, 55, 56, 92] {
+            assert!(is_retryable_curl_exit(Some(code)), "expected retry for curl exit {code}");
+        }
+        // HTTP 4xx/5xx (-f => exit 22) and invalid URL (3) must fail fast.
+        for code in [3, 6, 22, 23] {
+            assert!(!is_retryable_curl_exit(Some(code)), "unexpected retry for curl exit {code}");
+        }
+        assert!(!is_retryable_curl_exit(None));
+    }
 }
