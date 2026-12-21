@@ -11,13 +11,13 @@ use tauri_plugin_notification::NotificationExt;
 
 use vexel_kernel::{
     Capability, HostEventSink, InstalledPluginRecord, PluginManifest, PluginRegistry,
-    WorkspaceConfig,
+    WorkspaceConfig, EVENT_PLUGIN_INSTALL_PROGRESS,
 };
 use vexel_media_core::extension_lower;
 use vexel_runtime::{
-    fetch_marketplace_index, inspect_vpkg_from_source, resolve_data_dir,
-    start_background_workers, ClearCacheReport, MarketplaceIndex, SetDataDirResult,
-    SidecarRuntimeStatus, StorageInfo, VexelRuntime,
+    fetch_marketplace_index, inspect_vpkg_from_source, install_vpkg_from_source_with_progress,
+    resolve_data_dir, start_background_workers, ClearCacheReport, MarketplaceIndex,
+    SetDataDirResult, SidecarRuntimeStatus, StorageInfo, VexelRuntime,
 };
 
 struct TauriHostEventSink {
@@ -506,22 +506,53 @@ async fn host_install_vpkg_from_url(
     state: State<'_, HostState>,
     source_url: String,
     approved_capabilities: Vec<Capability>,
+    install_id: Option<String>,
+    plugin_id: Option<String>,
+    expected_sha256: Option<String>,
 ) -> Result<InstalledPluginRecord, String> {
     let runtime = state.runtime.clone();
+    let req_install_id = install_id.unwrap_or_default();
+    let req_plugin_id = plugin_id.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        let (manifest, path, should_cleanup) = inspect_vpkg_from_source(&source_url)?;
-        runtime.ctx.sidecars.stop_plugin(&manifest.id);
-        let res = runtime
-            .ctx
-            .registry
-            .install_vpkg(&path, approved_capabilities)
-            .map_err(|e| e.to_string());
-        if should_cleanup {
-            let _ = fs::remove_file(&path);
+        let events = runtime.ctx.events.clone();
+        let res = install_vpkg_from_source_with_progress(
+            &runtime.ctx.registry,
+            Some(&runtime.ctx.sidecars),
+            &source_url,
+            approved_capabilities,
+            expected_sha256.as_deref(),
+            |prog| {
+                events.emit(
+                    EVENT_PLUGIN_INSTALL_PROGRESS,
+                    &serde_json::json!({
+                        "installId": req_install_id,
+                        "pluginId": req_plugin_id,
+                        "phase": prog.phase,
+                        "downloadedBytes": prog.downloaded_bytes,
+                        "totalBytes": prog.total_bytes,
+                        "percent": prog.percent,
+                        "bytesPerSec": prog.bytes_per_sec,
+                        "message": prog.message,
+                    }),
+                );
+            },
+        );
+        if let Err(ref err) = res {
+            events.emit(
+                EVENT_PLUGIN_INSTALL_PROGRESS,
+                &serde_json::json!({
+                    "installId": req_install_id,
+                    "pluginId": req_plugin_id,
+                    "phase": "error",
+                    "downloadedBytes": 0,
+                    "totalBytes": 0,
+                    "percent": 0.0,
+                    "bytesPerSec": 0,
+                    "message": err,
+                }),
+            );
         }
-        let rec = res?;
-        runtime.ctx.sidecars.stop_plugin(&rec.manifest.id);
-        Ok(rec)
+        res
     })
     .await
     .map_err(|e| e.to_string())?

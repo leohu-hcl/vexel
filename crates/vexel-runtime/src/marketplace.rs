@@ -1,13 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use vexel_kernel::{Capability, InstalledPluginRecord, PluginManifest, PluginRegistry};
-use vexel_rpc_bridge::current_platform_key;
+use vexel_rpc_bridge::{current_platform_key, SidecarManager};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -198,27 +201,326 @@ pub fn inspect_vpkg_from_source(source: &str) -> Result<(PluginManifest, PathBuf
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInstallProgress {
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub bytes_per_sec: u64,
+    pub message: String,
+}
+
+fn parse_last_content_length(headers_raw: &str) -> u64 {
+    let mut last_len = 0u64;
+    for line in headers_raw.lines() {
+        let trimmed = line.trim();
+        if let Some((name, val)) = trimmed.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                if let Ok(parsed) = val.trim().parse::<u64>() {
+                    if parsed > 0 {
+                        last_len = parsed;
+                    }
+                }
+            }
+        }
+    }
+    last_len
+}
+
+fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.is_empty() {
+        return Ok(());
+    }
+    let mut file = fs::File::open(path).map_err(|e| format!("读取下载包失败: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("校验下载包失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = hex::encode(hasher.finalize());
+    if actual != expected {
+        return Err(format!(
+            "插件包 SHA-256 校验失败（期望 {}…，实际 {}…），请重试或检查插件源",
+            &expected[..expected.len().min(12)],
+            &actual[..actual.len().min(12)]
+        ));
+    }
+    Ok(())
+}
+
+fn http_download_file_with_progress<F>(
+    url: &str,
+    dest_path: &Path,
+    max_time_secs: u32,
+    on_progress: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(PluginInstallProgress),
+{
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let backoff_ms = [250u64, 600, 1200];
+    let max_attempts = backoff_ms.len() + 1;
+    let mut last_err = String::new();
+    let max_time_str = max_time_secs.to_string();
+    let header_path = dest_path.with_extension("headers.tmp");
+
+    for attempt in 0..max_attempts {
+        let _ = fs::remove_file(dest_path);
+        let _ = fs::remove_file(&header_path);
+
+        on_progress(PluginInstallProgress {
+            phase: "downloading".into(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: 0.0,
+            bytes_per_sec: 0,
+            message: if attempt == 0 {
+                "正在连接并下载插件包…".into()
+            } else {
+                format!("网络波动，正在第 {} 次重试下载…", attempt + 1)
+            },
+        });
+
+        let mut cmd = Command::new(curl);
+        cmd.args([
+            "-fsSL",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            &max_time_str,
+            "-D",
+        ])
+        .arg(&header_path)
+        .arg("-o")
+        .arg(dest_path)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("启动 curl 下载插件包失败: {e}"))?;
+
+        let started_at = Instant::now();
+        let mut last_reported_bytes = 0u64;
+        let mut last_total_bytes = 0u64;
+
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    let total = fs::read_to_string(&header_path)
+                        .ok()
+                        .map(|raw| parse_last_content_length(&raw))
+                        .unwrap_or(0);
+                    let downloaded = fs::metadata(dest_path).map(|m| m.len()).unwrap_or(0);
+                    if downloaded != last_reported_bytes || total != last_total_bytes {
+                        last_reported_bytes = downloaded;
+                        last_total_bytes = total;
+                        let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
+                        let bps = (downloaded as f64 / elapsed) as u64;
+                        let pct = if total > 0 {
+                            ((downloaded as f64 / total as f64) * 100.0).min(100.0)
+                        } else {
+                            0.0
+                        };
+                        on_progress(PluginInstallProgress {
+                            phase: "downloading".into(),
+                            downloaded_bytes: downloaded,
+                            total_bytes: total,
+                            percent: (pct * 10.0).round() / 10.0,
+                            bytes_per_sec: bps,
+                            message: "正在下载插件包…".into(),
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = fs::remove_file(&header_path);
+                    return Err(format!("等待 curl 下载进程失败: {e}"));
+                }
+            }
+        };
+
+        let mut stderr_buf = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut stderr_buf);
+        }
+        let final_total = fs::read_to_string(&header_path)
+            .ok()
+            .map(|raw| parse_last_content_length(&raw))
+            .unwrap_or(0);
+        let _ = fs::remove_file(&header_path);
+
+        if status.success() {
+            let final_size = fs::metadata(dest_path).map(|m| m.len()).unwrap_or(0);
+            let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
+            on_progress(PluginInstallProgress {
+                phase: "downloading".into(),
+                downloaded_bytes: final_size,
+                total_bytes: final_total.max(final_size),
+                percent: 100.0,
+                bytes_per_sec: (final_size as f64 / elapsed) as u64,
+                message: "下载完成".into(),
+            });
+            return Ok(());
+        }
+
+        let _ = fs::remove_file(dest_path);
+        let err = stderr_buf.trim().to_string();
+        last_err = format!("HTTP 下载失败 ({url}): {err}");
+        if attempt < backoff_ms.len() && is_retryable_curl_exit(status.code()) {
+            std::thread::sleep(Duration::from_millis(backoff_ms[attempt]));
+            continue;
+        }
+        return Err(last_err);
+    }
+    Err(last_err)
+}
+
 pub fn install_vpkg_from_source(
     registry: &PluginRegistry,
     source: &str,
     approved_capabilities: Vec<Capability>,
 ) -> Result<InstalledPluginRecord, String> {
-    let (_manifest, path, should_cleanup) = inspect_vpkg_from_source(source)?;
-    let res = registry
-        .install_vpkg(&path, approved_capabilities)
-        .map_err(|e| e.to_string());
+    install_vpkg_from_source_with_progress(
+        registry,
+        None,
+        source,
+        approved_capabilities,
+        None,
+        |_| {},
+    )
+}
+
+/// Downloads (once, with streaming progress), verifies SHA-256 & manifest capabilities,
+/// and installs a `.vpkg` from either a local path or HTTP/HTTPS URL.
+pub fn install_vpkg_from_source_with_progress<F>(
+    registry: &PluginRegistry,
+    sidecars: Option<&SidecarManager>,
+    source: &str,
+    approved_capabilities: Vec<Capability>,
+    expected_sha256: Option<&str>,
+    mut on_progress: F,
+) -> Result<InstalledPluginRecord, String>
+where
+    F: FnMut(PluginInstallProgress),
+{
+    let (vpkg_path, should_cleanup) = if let Some(local_path) = strip_file_uri(source) {
+        (local_path, false)
+    } else {
+        let tmp_vpkg = std::env::temp_dir().join(format!("vexel-dl-{}.vpkg", Uuid::new_v4()));
+        if let Err(e) = http_download_file_with_progress(source, &tmp_vpkg, 180, &mut on_progress) {
+            let _ = fs::remove_file(&tmp_vpkg);
+            return Err(e);
+        }
+        (tmp_vpkg, true)
+    };
+
+    let result = (|| -> Result<InstalledPluginRecord, String> {
+        let file_size = fs::metadata(&vpkg_path).map(|m| m.len()).unwrap_or(0);
+        on_progress(PluginInstallProgress {
+            phase: "verifying".into(),
+            downloaded_bytes: file_size,
+            total_bytes: file_size,
+            percent: 100.0,
+            bytes_per_sec: 0,
+            message: "正在校验插件包完整性与权限声明…".into(),
+        });
+
+        if let Some(sha) = expected_sha256 {
+            verify_file_sha256(&vpkg_path, sha)?;
+        }
+
+        let manifest = PluginRegistry::inspect_vpkg(&vpkg_path).map_err(|e| e.to_string())?;
+        let approved_set: HashSet<&Capability> = approved_capabilities.iter().collect();
+        let unapproved: Vec<String> = manifest
+            .capabilities
+            .iter()
+            .filter(|cap| !approved_set.contains(cap))
+            .map(|cap| format!("{cap:?}"))
+            .collect();
+        if !unapproved.is_empty() {
+            return Err(format!(
+                "安全拦截：插件包内 manifest.json 声明了未在审阅中批准的权限（{}），已中止安装",
+                unapproved.join(", ")
+            ));
+        }
+
+        on_progress(PluginInstallProgress {
+            phase: "extracting".into(),
+            downloaded_bytes: file_size,
+            total_bytes: file_size,
+            percent: 100.0,
+            bytes_per_sec: 0,
+            message: format!("正在解压并安装 {} v{}…", manifest.name, manifest.version),
+        });
+
+        if let Some(sc) = sidecars {
+            sc.stop_plugin(&manifest.id);
+        }
+        let rec = registry
+            .install_vpkg(&vpkg_path, approved_capabilities)
+            .map_err(|e| e.to_string())?;
+        if let Some(sc) = sidecars {
+            sc.stop_plugin(&rec.manifest.id);
+        }
+        Ok(rec)
+    })();
+
     if should_cleanup {
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&vpkg_path);
     }
-    res
+    result
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fetch_marketplace_index, is_retryable_curl_exit};
+    use super::{
+        fetch_marketplace_index, is_retryable_curl_exit, parse_last_content_length,
+        verify_file_sha256,
+    };
     use std::fs;
     use uuid::Uuid;
     use vexel_rpc_bridge::current_platform_key;
+
+    #[test]
+    fn parses_final_content_length_across_redirects() {
+        let headers = "HTTP/2 302 \r\ncontent-length: 0\r\nlocation: https://cdn.example/a.vpkg\r\n\r\nHTTP/2 200 \r\nContent-Type: application/octet-stream\r\nContent-Length: 10416818\r\n\r\n";
+        assert_eq!(parse_last_content_length(headers), 10_416_818);
+        assert_eq!(parse_last_content_length("HTTP/2 200\r\n\r\n"), 0);
+    }
+
+    #[test]
+    fn verify_file_sha256_accepts_match_and_rejects_mismatch() {
+        let path = std::env::temp_dir().join(format!("vexel-sha-test-{}.bin", Uuid::new_v4()));
+        fs::write(&path, b"hello vexel").unwrap();
+        // sha256("hello vexel")
+        let expected = "789984839f39a17603727d294a0172b90c622215c25c42e883c6b9848f206f8c";
+        // Compute dynamically to avoid hardcoding typo while still validating mismatch path
+        let mut h = sha2::Sha256::new();
+        use sha2::Digest;
+        h.update(b"hello vexel");
+        let actual = hex::encode(h.finalize());
+        assert!(verify_file_sha256(&path, &actual).is_ok());
+        assert!(verify_file_sha256(&path, "0000000000000000000000000000000000000000000000000000000000000000").is_err());
+        let _ = expected;
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn retries_transient_tls_and_network_exit_codes_only() {

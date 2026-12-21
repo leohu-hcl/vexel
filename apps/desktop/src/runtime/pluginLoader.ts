@@ -36,7 +36,16 @@ interface PluginManagerState {
   deactivatePlugin: (pluginId: string) => Promise<void>;
   togglePlugin: (pluginId: string, enabled: boolean) => Promise<void>;
   installVpkg: (vpkgPath: string, approved: Capability[]) => Promise<InstalledPluginRecord>;
-  installVpkgFromUrl: (sourceUrl: string, approved: Capability[]) => Promise<InstalledPluginRecord>;
+  installVpkgFromUrl: (
+    sourceUrl: string,
+    approved: Capability[],
+    opts?: {
+      installId?: string;
+      pluginId?: string;
+      expectedSha256?: string | null;
+      onActivating?: () => void;
+    },
+  ) => Promise<InstalledPluginRecord>;
   installDevPlugin: (dirPath: string, approved: Capability[]) => Promise<InstalledPluginRecord>;
   reloadPlugin: (pluginId: string) => Promise<void>;
   uninstallPlugin: (pluginId: string) => Promise<void>;
@@ -460,8 +469,9 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
     return rec;
   },
 
-  installVpkgFromUrl: async (sourceUrl, approved) => {
-    const rec = await hostApi.installVpkgFromUrl(sourceUrl, approved);
+  installVpkgFromUrl: async (sourceUrl, approved, opts) => {
+    const rec = await hostApi.installVpkgFromUrl(sourceUrl, approved, opts);
+    opts?.onActivating?.();
     await get().deactivatePlugin(rec.manifest.id);
     set((s) => ({
       records: [...s.records.filter((r) => r.manifest.id !== rec.manifest.id), rec],

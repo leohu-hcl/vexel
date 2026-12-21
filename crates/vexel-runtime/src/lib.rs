@@ -22,8 +22,9 @@ pub mod storage;
 pub mod workers;
 
 pub use marketplace::{
-    fetch_marketplace_index, inspect_vpkg_from_source, install_vpkg_from_source, MarketplaceIndex,
-    MarketplacePluginItem,
+    fetch_marketplace_index, inspect_vpkg_from_source, install_vpkg_from_source,
+    install_vpkg_from_source_with_progress, MarketplaceIndex, MarketplacePluginItem,
+    PluginInstallProgress,
 };
 pub use storage::{
     default_data_dir, resolve_data_dir, ClearCacheReport, SetDataDirResult, StorageInfo,

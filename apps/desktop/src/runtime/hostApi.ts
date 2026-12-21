@@ -63,6 +63,17 @@ export interface MarketplaceIndex {
   plugins: MarketplacePluginItem[];
 }
 
+export interface PluginInstallProgressEvent {
+  installId: string;
+  pluginId: string;
+  phase: "downloading" | "verifying" | "extracting" | "activating" | "done" | "error";
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  bytesPerSec: number;
+  message: string;
+}
+
 export interface SetDataDirResult {
   storageInfo: StorageInfo;
   copiedFiles: number;
@@ -312,11 +323,19 @@ export const hostApi = {
   async installVpkgFromUrl(
     sourceUrl: string,
     approvedCapabilities: Capability[],
+    opts?: {
+      installId?: string;
+      pluginId?: string;
+      expectedSha256?: string | null;
+    },
   ): Promise<InstalledPluginRecord> {
     if (isTauriEnv()) {
       return invoke<InstalledPluginRecord>("host_install_vpkg_from_url", {
         sourceUrl,
         approvedCapabilities,
+        installId: opts?.installId ?? null,
+        pluginId: opts?.pluginId ?? null,
+        expectedSha256: opts?.expectedSha256 ?? null,
       });
     }
     throw new Error("安装远端 .vpkg 需在 Tauri 桌面端中运行");
