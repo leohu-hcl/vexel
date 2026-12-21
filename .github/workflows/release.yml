@@ -34,6 +34,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Resolve release version metadata
         id: meta
@@ -124,6 +126,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Install Linux Tauri system dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -270,6 +274,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Download all platform artifacts
         uses: actions/download-artifact@v8
