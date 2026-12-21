@@ -8,6 +8,7 @@ pub const EVENT_PLUGIN_TOGGLED: &str = "vexel:plugin-toggled";
 pub const EVENT_NAS_POLL: &str = "vexel:nas-poll-event";
 pub const EVENT_LARGE_CACHE_PROGRESS: &str = "vexel://large-cache-progress";
 pub const EVENT_PLUGIN_INSTALL_PROGRESS: &str = "vexel:plugin-install-progress";
+pub const EVENT_APP_UPDATE_PROGRESS: &str = "vexel:app-update-progress";
 
 /// Host bridge injected by desktop (Tauri) or CLI/test harnesses so headless runtime
 /// and plugins never depend on UI/Tauri crates directly.

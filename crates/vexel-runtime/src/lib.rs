@@ -19,6 +19,7 @@ use vexel_rpc_bridge::SidecarManager;
 pub mod marketplace;
 pub mod plugins;
 pub mod storage;
+pub mod updater;
 pub mod workers;
 
 pub use marketplace::{
@@ -28,6 +29,10 @@ pub use marketplace::{
 };
 pub use storage::{
     default_data_dir, resolve_data_dir, ClearCacheReport, SetDataDirResult, StorageInfo,
+};
+pub use updater::{
+    check_app_update, compare_semver, download_app_update_with_progress,
+    is_path_inside_updates_dir, AppUpdateInfo, AppUpdateProgress, DownloadedUpdateResult,
 };
 pub use vexel_rpc_bridge::SidecarRuntimeStatus;
 pub use workers::{start_background_workers, start_background_workers_on};

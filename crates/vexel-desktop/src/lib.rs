@@ -8,16 +8,19 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
 
 use vexel_kernel::{
     Capability, HostEventSink, InstalledPluginRecord, PluginManifest, PluginRegistry,
-    WorkspaceConfig, EVENT_PLUGIN_INSTALL_PROGRESS,
+    WorkspaceConfig, EVENT_APP_UPDATE_PROGRESS, EVENT_PLUGIN_INSTALL_PROGRESS,
 };
 use vexel_media_core::extension_lower;
 use vexel_runtime::{
-    fetch_marketplace_index, inspect_vpkg_from_source, install_vpkg_from_source_with_progress,
-    resolve_data_dir, start_background_workers, ClearCacheReport, MarketplaceIndex,
-    SetDataDirResult, SidecarRuntimeStatus, StorageInfo, VexelRuntime,
+    check_app_update, download_app_update_with_progress, fetch_marketplace_index,
+    inspect_vpkg_from_source, install_vpkg_from_source_with_progress, is_path_inside_updates_dir,
+    resolve_data_dir, start_background_workers, AppUpdateInfo, ClearCacheReport,
+    DownloadedUpdateResult, MarketplaceIndex, SetDataDirResult, SidecarRuntimeStatus, StorageInfo,
+    VexelRuntime,
 };
 
 struct TauriHostEventSink {
@@ -714,6 +717,137 @@ fn host_relaunch_app(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn host_get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn host_check_app_update(
+    app: AppHandle,
+    include_prerelease: Option<bool>,
+) -> Result<AppUpdateInfo, String> {
+    let current_version = app.package_info().version.to_string();
+    let include_pre = include_prerelease.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        check_app_update(&current_version, include_pre, None)
+    })
+    .await
+    .map_err(|e| format!("检查更新任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn host_download_app_update(
+    app: AppHandle,
+    download_url: String,
+    file_name: String,
+    expected_sha256: Option<String>,
+    download_id: Option<String>,
+) -> Result<DownloadedUpdateResult, String> {
+    let dl_id = download_id.unwrap_or_default();
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        download_app_update_with_progress(
+            &download_url,
+            &file_name,
+            expected_sha256.as_deref(),
+            |progress| {
+                let _ = app_handle.emit(
+                    EVENT_APP_UPDATE_PROGRESS,
+                    serde_json::json!({
+                        "downloadId": dl_id,
+                        "phase": progress.phase,
+                        "downloadedBytes": progress.downloaded_bytes,
+                        "totalBytes": progress.total_bytes,
+                        "percent": progress.percent,
+                        "bytesPerSec": progress.bytes_per_sec,
+                        "message": progress.message,
+                    }),
+                );
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("下载更新任务异常: {e}"))?
+}
+
+#[tauri::command]
+fn host_launch_update_installer(
+    app: AppHandle,
+    file_path: String,
+    exit_app: Option<bool>,
+) -> Result<(), String> {
+    let target = PathBuf::from(file_path.trim());
+    if !is_path_inside_updates_dir(&target) {
+        return Err("安全限制：仅允许启动已下载到更新缓存目录内的安装文件".into());
+    }
+    let ext = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    #[cfg(target_os = "windows")]
+    {
+        if ext == "exe" || ext == "msi" {
+            if ext == "msi" {
+                std::process::Command::new("msiexec")
+                    .arg("/i")
+                    .arg(&target)
+                    .spawn()
+                    .map_err(|e| format!("启动 MSI 安装向导失败: {e}"))?;
+            } else {
+                std::process::Command::new(&target)
+                    .spawn()
+                    .map_err(|e| format!("启动安装程序失败: {e}"))?;
+            }
+            if exit_app.unwrap_or(true) {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                    handle.exit(0);
+                });
+            }
+        } else {
+            std::process::Command::new("explorer")
+                .arg(format!("/select,{}", target.display()))
+                .spawn()
+                .map_err(|e| format!("打开更新包所在目录失败: {e}"))?;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (app, exit_app, ext);
+        std::process::Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("打开 macOS 安装镜像失败: {e}"))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = (app, exit_app, ext);
+        std::process::Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("打开 Linux 更新包失败: {e}"))?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn host_open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("仅允许打开 HTTP/HTTPS 外部链接".into());
+    }
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(|e| format!("打开浏览器失败: {e}"))
+}
+
 /// Thin Tauri IPC adapter delegating all plugin calls directly to headless `VexelRuntime`.
 #[tauri::command]
 async fn plugin_dispatch(
@@ -819,6 +953,11 @@ pub fn run() {
             host_clear_media_cache,
             host_reveal_path,
             host_relaunch_app,
+            host_get_app_version,
+            host_check_app_update,
+            host_download_app_update,
+            host_launch_update_installer,
+            host_open_external_url,
             plugin_dispatch,
         ])
         .run(tauri::generate_context!())

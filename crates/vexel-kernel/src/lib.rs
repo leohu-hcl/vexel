@@ -22,8 +22,8 @@ pub use bootstrap::{
 };
 pub use error::{KernelError, KernelResult};
 pub use events::{
-    EventBus, HostEventSink, NoopEventSink, EVENT_LARGE_CACHE_PROGRESS, EVENT_NAS_POLL,
-    EVENT_PLUGIN_INSTALL_PROGRESS, EVENT_PLUGIN_TOGGLED, EVENT_WORKSPACE_REMOVED,
+    EventBus, HostEventSink, NoopEventSink, EVENT_APP_UPDATE_PROGRESS, EVENT_LARGE_CACHE_PROGRESS,
+    EVENT_NAS_POLL, EVENT_PLUGIN_INSTALL_PROGRESS, EVENT_PLUGIN_TOGGLED, EVENT_WORKSPACE_REMOVED,
 };
 pub use gatekeeper::CapabilityGatekeeper;
 pub use path::{display_clean_os_path, normalize_os_path};

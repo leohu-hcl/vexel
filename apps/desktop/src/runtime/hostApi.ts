@@ -87,6 +87,40 @@ export interface ClearCacheReport {
   reclaimedBytes: number;
 }
 
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  tagName: string;
+  hasUpdate: boolean;
+  prerelease: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  publishedAt: string;
+  releaseUrl: string;
+  assetName?: string | null;
+  assetUrl?: string | null;
+  assetSize: number;
+  expectedSha256?: string | null;
+  platform: string;
+}
+
+export interface AppUpdateProgressEvent {
+  downloadId: string;
+  phase: "downloading" | "verifying" | "ready" | "error";
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  bytesPerSec: number;
+  message: string;
+}
+
+export interface DownloadedUpdateResult {
+  filePath: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256Verified: boolean;
+}
+
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -448,6 +482,70 @@ export const hostApi = {
   async relaunchApp(): Promise<void> {
     if (isTauriEnv()) {
       await invoke("host_relaunch_app");
+    }
+  },
+
+  async getAppVersion(): Promise<string> {
+    if (isTauriEnv()) {
+      return invoke<string>("host_get_app_version");
+    }
+    return "2.0.0";
+  },
+
+  async checkAppUpdate(includePrerelease = false): Promise<AppUpdateInfo> {
+    if (isTauriEnv()) {
+      return invoke<AppUpdateInfo>("host_check_app_update", { includePrerelease });
+    }
+    return {
+      currentVersion: "2.0.0",
+      latestVersion: "2.0.0",
+      tagName: "",
+      hasUpdate: false,
+      prerelease: false,
+      releaseName: "",
+      releaseNotes: "",
+      publishedAt: "",
+      releaseUrl: "https://github.com/leohu-hcl/vexel/releases",
+      assetName: null,
+      assetUrl: null,
+      assetSize: 0,
+      expectedSha256: null,
+      platform: "browser",
+    };
+  },
+
+  async downloadAppUpdate(
+    downloadUrl: string,
+    fileName: string,
+    expectedSha256?: string | null,
+    downloadId?: string,
+  ): Promise<DownloadedUpdateResult> {
+    if (isTauriEnv()) {
+      return invoke<DownloadedUpdateResult>("host_download_app_update", {
+        downloadUrl,
+        fileName,
+        expectedSha256: expectedSha256 ?? null,
+        downloadId: downloadId ?? null,
+      });
+    }
+    throw new Error("应用内下载更新安装包需在 Tauri 桌面端中运行");
+  },
+
+  async launchUpdateInstaller(filePath: string, exitApp = true): Promise<void> {
+    if (isTauriEnv()) {
+      await invoke("host_launch_update_installer", { filePath, exitApp });
+      return;
+    }
+    throw new Error("启动安装程序需在 Tauri 桌面端中运行");
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (isTauriEnv()) {
+      await invoke("host_open_external_url", { url });
+      return;
+    }
+    if (typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
     }
   },
 

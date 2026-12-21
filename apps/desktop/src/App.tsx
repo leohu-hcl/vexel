@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
+  ArrowDownToLine,
   Blocks,
   HardDrive,
   PanelRight,
@@ -14,6 +15,7 @@ import { isTauriEnv } from "./runtime/hostApi";
 import { PluginErrorBoundary } from "./runtime/PluginErrorBoundary";
 import { useContributionRegistry } from "./runtime/contributionRegistry";
 import { usePluginManager } from "./runtime/pluginLoader";
+import { useUpdateStore } from "./runtime/updateStore";
 import { useWorkspaceStore } from "./runtime/workspaceStore";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ContextMenuHost } from "./shell/ContextMenuHost";
@@ -22,6 +24,7 @@ import { PluginManagerModal } from "./shell/PluginManagerModal";
 import { StorageSettingsModal } from "./shell/StorageSettingsModal";
 import { ToastHost } from "./shell/ToastHost";
 import { useToastStore } from "./shell/toastStore";
+import { UpdateModal } from "./shell/UpdateModal";
 import { WorkspaceSwitcher } from "./shell/WorkspaceSwitcher";
 
 const INSPECTOR_STORAGE_KEY = "vexel.ui.inspectorOpen";
@@ -121,6 +124,18 @@ export default function App() {
   const setStorageModalOpen = useWorkspaceStore((s) => s.setStorageModalOpen);
   const [droppedVpkgPath, setDroppedVpkgPath] = useState<string | null>(null);
 
+  const appVersion = useUpdateStore((s) => s.currentVersion);
+  const updateInfo = useUpdateStore((s) => s.updateInfo);
+  const skippedUpdateVersion = useUpdateStore((s) => s.skippedVersion);
+  const updateChecking = useUpdateStore((s) => s.checking);
+  const updateModalOpen = useUpdateStore((s) => s.modalOpen);
+  const initAppVersion = useUpdateStore((s) => s.initVersion);
+  const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
+  const setUpdateModalOpen = useUpdateStore((s) => s.setModalOpen);
+  const hasVisibleUpdate = Boolean(
+    updateInfo?.hasUpdate && updateInfo.latestVersion !== skippedUpdateVersion,
+  );
+
   const toggleInspector = useCallback(() => {
     setInspectorOpen((prev) => {
       const next = !prev;
@@ -143,7 +158,13 @@ export default function App() {
   useEffect(() => {
     void refreshWorkspaces();
     void bootstrap(BUILTIN_PLUGINS, pushToast);
-  }, [bootstrap, pushToast, refreshWorkspaces]);
+    void initAppVersion();
+    if (!isTauriEnv()) return;
+    const timer = window.setTimeout(() => {
+      void checkForUpdates({ silent: true, openModal: false });
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [bootstrap, pushToast, refreshWorkspaces, initAppVersion, checkForUpdates]);
 
   // Global drag-and-drop .vpkg hot installation handler in Tauri desktop host
   useEffect(() => {
@@ -269,7 +290,7 @@ export default function App() {
         return;
       }
       if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
-      if (paletteOpen || managerOpen || storageModalOpen) return;
+      if (paletteOpen || managerOpen || storageModalOpen || updateModalOpen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       for (const reg of pluginCommands) {
@@ -282,7 +303,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pluginCommands, paletteOpen, managerOpen, storageModalOpen, toggleInspector]);
+  }, [pluginCommands, paletteOpen, managerOpen, storageModalOpen, updateModalOpen, toggleInspector]);
 
   const hostCommands = useMemo<CommandRegistration[]>(
     () => [
@@ -304,6 +325,16 @@ export default function App() {
         title: "打开 L3 插件管理器（安装 / 启停插件）",
         category: "Host",
         run: () => setManagerOpen(true),
+      },
+      {
+        id: "host.checkAppUpdate",
+        title: appVersion
+          ? `检查应用更新（当前 v${appVersion}）`
+          : "检查应用更新（GitHub Releases）",
+        category: "Host",
+        run: () => {
+          void checkForUpdates({ silent: false, openModal: true });
+        },
       },
       ...activityRail.map((r) => ({
         id: `host.focus.${r.item.id}`,
@@ -336,6 +367,8 @@ export default function App() {
       toggleInspector,
       setStorageModalOpen,
       setActiveViewId,
+      appVersion,
+      checkForUpdates,
     ],
   );
 
@@ -367,6 +400,12 @@ export default function App() {
             label: "打开 L3 插件管理器",
             onClick: () => setManagerOpen(true),
           },
+          {
+            label: appVersion ? `检查应用更新 (v${appVersion})` : "检查应用更新",
+            onClick: () => {
+              void checkForUpdates({ silent: false, openModal: true });
+            },
+          },
         ]);
       }}
     >
@@ -390,6 +429,35 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 pl-2">
+          {hasVisibleUpdate && updateInfo ? (
+            <button
+              type="button"
+              onClick={() => setUpdateModalOpen(true)}
+              title={`发现新版本 v${updateInfo.latestVersion}，点击查看更新详情`}
+              className="h-[26px] px-2.5 rounded-[6px] border border-vx-studio/45 bg-vx-studio/16 text-[11px] font-medium text-[#7dd3fc] hover:bg-vx-studio/24 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors duration-120"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <ArrowDownToLine className="w-3 h-3" />
+              <span>新版本 v{updateInfo.latestVersion}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void checkForUpdates({ silent: false, openModal: true })}
+              title={
+                updateChecking
+                  ? "正在检查更新…"
+                  : appVersion
+                    ? `检查应用更新（当前 v${appVersion}）`
+                    : "检查应用更新"
+              }
+              aria-label="检查应用更新"
+              className="w-[26px] h-[26px] rounded-[6px] border border-transparent text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer transition-colors duration-120"
+            >
+              <ArrowDownToLine className={`w-3.5 h-3.5 ${updateChecking ? "animate-pulse text-[#67c2ff]" : ""}`} />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
@@ -513,6 +581,7 @@ export default function App() {
           setManagerOpen(true);
         }}
       />
+      <UpdateModal />
       <ContextMenuHost />
       <ToastHost />
     </div>
