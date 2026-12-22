@@ -26,6 +26,17 @@ pub struct PlatformDownload {
     pub sha256: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketplacePluginI18n {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketplacePluginItem {
@@ -46,6 +57,8 @@ pub struct MarketplacePluginItem {
     pub platform_downloads: Option<BTreeMap<String, PlatformDownload>>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub i18n: BTreeMap<String, MarketplacePluginI18n>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,6 +223,10 @@ pub struct PluginInstallProgress {
     pub percent: f64,
     pub bytes_per_sec: u64,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_params: Option<serde_json::Value>,
 }
 
 fn parse_last_content_length(headers_raw: &str) -> u64 {
@@ -286,6 +303,16 @@ where
             } else {
                 format!("网络波动，正在第 {} 次重试下载…", attempt + 1)
             },
+            message_key: Some(if attempt == 0 {
+                "pluginInstall.connecting".into()
+            } else {
+                "pluginInstall.retrying".into()
+            }),
+            message_params: if attempt == 0 {
+                None
+            } else {
+                Some(serde_json::json!({ "attempt": attempt + 1 }))
+            },
         });
 
         let mut cmd = Command::new(curl);
@@ -344,6 +371,8 @@ where
                             percent: (pct * 10.0).round() / 10.0,
                             bytes_per_sec: bps,
                             message: "正在下载插件包…".into(),
+                            message_key: Some("pluginInstall.downloading".into()),
+                            message_params: None,
                         });
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -376,6 +405,8 @@ where
                 percent: 100.0,
                 bytes_per_sec: (final_size as f64 / elapsed) as u64,
                 message: "下载完成".into(),
+                message_key: Some("pluginInstall.downloaded".into()),
+                message_params: None,
             });
             return Ok(());
         }
@@ -440,6 +471,8 @@ where
             percent: 100.0,
             bytes_per_sec: 0,
             message: "正在校验插件包完整性与权限声明…".into(),
+            message_key: Some("pluginInstall.verifying".into()),
+            message_params: None,
         });
 
         if let Some(sha) = expected_sha256 {
@@ -468,6 +501,11 @@ where
             percent: 100.0,
             bytes_per_sec: 0,
             message: format!("正在解压并安装 {} v{}…", manifest.name, manifest.version),
+            message_key: Some("pluginInstall.extracting".into()),
+            message_params: Some(serde_json::json!({
+                "name": manifest.name,
+                "version": manifest.version,
+            })),
         });
 
         if let Some(sc) = sidecars {

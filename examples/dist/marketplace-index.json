@@ -1,6 +1,6 @@
 {
   "name": "Vexel 官方外部插件示例索引（L3 生态验证）",
-  "updatedAt": "2026-12-17T10:32:14.295Z",
+  "updatedAt": "2026-12-22T02:19:49.944Z",
   "plugins": [
     {
       "id": "com.vexel.example.git-bridge",
@@ -16,11 +16,21 @@
         "ui:toast"
       ],
       "downloadUrl": "./ext-plugin-git-bridge.vpkg",
-      "sha256": "acd7d522be5d070d429ac2c4a2e722d64aa5c0a8f47767621a1db736ff4b5fe5",
+      "sha256": "08d64af3782d166e0637992b050a1d615052182eeceab107b882e67274131183",
       "tags": [
         "Tier 2 Sidecar",
         "Official Example"
-      ]
+      ],
+      "i18n": {
+        "zh-CN": {
+          "name": "Git 仓库版本桥接（示例 Tier 2 Sidecar .vpkg）",
+          "description": "通过独立 JSON-RPC 2.0 进程外 Sidecar 接入本机 Git 仓库，按提交历史生成跨版本 Diff 并直接调用 Vexel 原生 4 模式视觉 Diff 舞台（零 Base64 传输）。"
+        },
+        "en": {
+          "name": "Git Repository Bridge (Tier 2 Sidecar .vpkg Example)",
+          "description": "Connects local Git repositories via an out-of-process JSON-RPC 2.0 sidecar to diff commits in Vexel's native 4-mode Visual Diff Stage with zero Base64 transfer."
+        }
+      }
     },
     {
       "id": "com.vexel.example.hello-converter",
@@ -37,11 +47,21 @@
         "ui:toast"
       ],
       "downloadUrl": "./ext-plugin-hello-converter.vpkg",
-      "sha256": "ae1b127ff02399aa6985de5ef0553b08c9e223b8062a7de386d7b188a73e2600",
+      "sha256": "bede7861125d74259d350b941ab42b0859d4676b8a2b5a231edf2d510d702974",
       "tags": [
         "Tier 1 ESM",
         "Official Example"
-      ]
+      ],
+      "i18n": {
+        "zh-CN": {
+          "name": "批量图像转换与压缩（示例 Tier 1 .vpkg）",
+          "description": "无需重新编译主程序：拖入安装即可调用宿主受控 image.convert 原语将工作区图片批量转为 WebP / PNG / JPEG 并统计体积压缩率。"
+        },
+        "en": {
+          "name": "Batch Image Converter & Compressor (Tier 1 .vpkg Example)",
+          "description": "Zero-recompile external plugin invoking host image.convert primitives to batch convert workspace images to WebP / PNG / JPEG with compression stats."
+        }
+      }
     }
   ]
 }

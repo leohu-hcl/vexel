@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Button } from "./Button";
+import { useUiKitMessages, type UiKitMessages } from "../i18n";
 
 export interface PermissionItem {
   capability: string;
@@ -14,6 +15,7 @@ export function PermissionDialog({
   tierLabel,
   apiVersion = "1.0",
   permissions,
+  labels,
   onCancel,
   onApprove,
 }: {
@@ -23,9 +25,12 @@ export function PermissionDialog({
   tierLabel: string;
   apiVersion?: string;
   permissions: PermissionItem[];
+  labels?: Partial<UiKitMessages>;
   onCancel: () => void;
   onApprove: () => void;
 }) {
+  const baseMessages = useUiKitMessages();
+  const msg = labels ? { ...baseMessages, ...labels } : baseMessages;
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -55,7 +60,7 @@ export function PermissionDialog({
         <div className="px-5 py-4 border-b border-vx-line flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="vx-display text-[14px] font-semibold tracking-[-0.015em] text-vx-ink truncate">
-              安装外部插件 · {pluginName}
+              {msg.installExternalPlugin} · {pluginName}
             </h2>
             <p className="vx-mono text-[11px] text-vx-ink-muted mt-0.5 truncate">
               {pluginId} · {tierLabel}
@@ -68,7 +73,7 @@ export function PermissionDialog({
 
         <div className="px-5 py-4 flex flex-col gap-3">
           <p className="text-[12px] leading-[18px] text-vx-ink-soft">
-            该插件声明了以下运行权限，所有系统调用均由 Vexel Rust 权限网关按权限清单实时拦截核验：
+            {msg.permissionNotice}
           </p>
           <div className="rounded-[6px] border border-vx-line bg-vx-surface divide-y divide-vx-line overflow-hidden">
             {permissions.map((p) => (
@@ -86,7 +91,11 @@ export function PermissionDialog({
                         : "bg-vx-danger/15 text-[#fca5a5]"
                   }`}
                 >
-                  {p.risk}
+                  {p.risk === "low"
+                    ? msg.riskLow
+                    : p.risk === "scoped"
+                      ? msg.riskScoped
+                      : msg.riskHigh}
                 </span>
               </div>
             ))}
@@ -95,10 +104,10 @@ export function PermissionDialog({
 
         <div className="px-5 py-3 border-t border-vx-line bg-vx-ground flex items-center justify-end gap-2">
           <Button variant="secondary" onClick={onCancel}>
-            取消
+            {msg.cancel}
           </Button>
           <Button variant="primary" onClick={onApprove}>
-            信任并启用插件
+            {msg.trustAndEnablePlugin}
           </Button>
         </div>
       </div>

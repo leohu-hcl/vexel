@@ -19,6 +19,7 @@ export function CasStorageSettingsSection({
   setBusy,
   refreshStorageInfo,
 }: SettingsSectionProps & { ctx: PluginContext }) {
+  const { t } = ctx.i18n.useTranslation();
   const [verifying, setVerifying] = useState(false);
   const [verifyReport, setVerifyReport] = useState<CasVerifyReport | null>(null);
   const [gcRunning, setGcRunning] = useState(false);
@@ -51,17 +52,25 @@ export function CasStorageSettingsSection({
       if (bad === 0) {
         ctx.host.toast(
           "success",
-          `${fullHash ? "全量哈希" : "快速"}校验通过：${rep.okBlobs}/${rep.checkedBlobs} 个 CAS 对象完整 (${rep.durationMs}ms)`,
+          t("settings.verifyPassToast", {
+            mode: fullHash ? t("settings.verifyModeFull") : t("settings.verifyModeFast"),
+            ok: rep.okBlobs,
+            total: rep.checkedBlobs,
+            ms: rep.durationMs,
+          }),
         );
       } else {
         ctx.host.toast(
           "error",
-          `校验发现异常：缺失 ${rep.missingBlobs.length} 个 · 损坏 ${rep.corruptedBlobs.length} 个`,
+          t("settings.verifyBadToast", {
+            missing: rep.missingBlobs.length,
+            corrupted: rep.corruptedBlobs.length,
+          }),
         );
       }
       await refreshStorageInfo();
     } catch (err) {
-      ctx.host.toast("error", `CAS 校验失败: ${String(err)}`);
+      ctx.host.toast("error", t("settings.verifyFailedToast", { error: String(err) }));
     } finally {
       setVerifying(false);
       setBusy(false);
@@ -78,14 +87,17 @@ export function CasStorageSettingsSection({
       if (rep.removedFiles > 0) {
         ctx.host.toast(
           "success",
-          `GC 完成：已清理 ${rep.removedFiles} 个孤立对象，释放 ${formatBytes(rep.reclaimedBytes)}`,
+          t("settings.gcDoneToast", {
+            count: rep.removedFiles,
+            size: formatBytes(rep.reclaimedBytes),
+          }),
         );
       } else {
-        ctx.host.toast("info", "CAS 仓库很干净，暂无孤立对象需要清理");
+        ctx.host.toast("info", t("settings.gcCleanToast"));
       }
       await refreshStorageInfo();
     } catch (err) {
-      ctx.host.toast("error", `CAS 清理失败: ${String(err)}`);
+      ctx.host.toast("error", t("settings.gcFailedToast", { error: String(err) }));
     } finally {
       setGcRunning(false);
       setBusy(false);
@@ -99,35 +111,37 @@ export function CasStorageSettingsSection({
           <div>
             <div className="text-[12.5px] font-semibold text-vx-ink flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-vx-studio shrink-0" />
-              <span>CAS 快照实体仓与空间治理</span>
+              <span>{t("settings.headerTitle")}</span>
               <span className="vx-mono text-[10px] font-normal px-1.5 py-0.5 rounded-[4px] border border-vx-line bg-vx-ground text-vx-ink-muted">
-                版本插件
+                {t("settings.pluginTag")}
               </span>
             </div>
-            <p className="text-[11px] text-vx-ink-muted mt-0.5">
-              去重存储历史快照对象（objects/）；删除工作区或多次重扫留下的未引用对象可通过 GC 安全回收，绝不影响有效快照
-            </p>
+            <p className="text-[11px] text-vx-ink-muted mt-0.5">{t("settings.headerDesc")}</p>
           </div>
           {health && (
             <StatusPill tone={missingBlobs > 0 ? "rejected" : "approved"}>
-              {missingBlobs > 0 ? `缺失 ${missingBlobs} 个对象` : "对象索引正常"}
+              {missingBlobs > 0
+                ? t("settings.missingBlobs", { count: missingBlobs })
+                : t("settings.indexHealthy")}
             </StatusPill>
           )}
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
           <div className="rounded-[6px] border border-vx-line bg-vx-ground/70 p-3">
-            <div className="text-[11px] text-vx-ink-muted">CAS 快照对象</div>
+            <div className="text-[11px] text-vx-ink-muted">{t("settings.casObjectsTitle")}</div>
             <div className="text-[16px] font-semibold vx-mono text-vx-ink mt-1">
               {health ? formatBytes(snapshotBytes) : "—"}
             </div>
             <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
-              {health ? `${snapshotBlobs} 个去重快照对象` : "读取中…"}
+              {health
+                ? t("settings.casObjectsSub", { count: snapshotBlobs })
+                : t("settings.loading")}
             </div>
           </div>
 
           <div className="rounded-[6px] border border-vx-line bg-vx-ground/70 p-3">
-            <div className="text-[11px] text-vx-ink-muted">孤立可回收对象</div>
+            <div className="text-[11px] text-vx-ink-muted">{t("settings.orphanTitle")}</div>
             <div
               className={`text-[16px] font-semibold vx-mono mt-1 ${
                 orphanFiles > 0 ? "text-vx-warn" : "text-vx-ok"
@@ -136,7 +150,11 @@ export function CasStorageSettingsSection({
               {health ? formatBytes(orphanBytes) : "—"}
             </div>
             <div className="text-[10.5px] vx-mono text-vx-ink-muted mt-0.5">
-              {health ? `${orphanFiles} 个孤立文件` : "读取中…"}
+              {health
+                ? orphanFiles > 0
+                  ? t("settings.orphanSub", { count: orphanFiles })
+                  : t("settings.orphanClean")
+                : t("settings.loading")}
             </div>
           </div>
         </div>
@@ -155,7 +173,7 @@ export function CasStorageSettingsSection({
             }
             onClick={() => void handleVerify(false)}
           >
-            快速校验（存在与体积）
+            {verifying ? t("settings.verifyingBtn") : t("settings.fastVerifyBtn")}
           </Button>
           <Button
             size="sm"
@@ -164,7 +182,7 @@ export function CasStorageSettingsSection({
             icon={<ShieldCheck className="w-3.5 h-3.5 text-vx-studio" />}
             onClick={() => void handleVerify(true)}
           >
-            全量 SHA-256 校验
+            {t("settings.fullVerifyBtn")}
           </Button>
           <Button
             size="sm"
@@ -179,7 +197,9 @@ export function CasStorageSettingsSection({
             }
             onClick={() => setConfirmGcOpen(true)}
           >
-            清理孤立 CAS 对象 ({orphanFiles})
+            {gcRunning
+              ? t("settings.gcRunningBtn")
+              : t("settings.gcBtnWithCount", { count: orphanFiles })}
           </Button>
         </div>
 
@@ -194,21 +214,32 @@ export function CasStorageSettingsSection({
                     : "text-[#fca5a5]"
                 }
               >
-                {verifyReport.fullHash ? "全量 SHA-256 校验" : "快速校验"}完成：完整{" "}
-                {verifyReport.okBlobs}/{verifyReport.checkedBlobs} · 缺失{" "}
-                {verifyReport.missingBlobs.length} · 损坏 {verifyReport.corruptedBlobs.length} ·
-                孤立 {verifyReport.orphanFiles} ({formatBytes(verifyReport.orphanBytes)})
+                {t("settings.verifySummaryLine", {
+                  mode: verifyReport.fullHash
+                    ? t("settings.verifyModeFull")
+                    : t("settings.verifyModeFast"),
+                  ok: verifyReport.okBlobs,
+                  checked: verifyReport.checkedBlobs,
+                  missing: verifyReport.missingBlobs.length,
+                  corrupted: verifyReport.corruptedBlobs.length,
+                  orphans: verifyReport.orphanFiles,
+                  orphanSize: formatBytes(verifyReport.orphanBytes),
+                })}
               </span>
               <span className="text-vx-ink-muted shrink-0">{verifyReport.durationMs}ms</span>
             </div>
             {verifyReport.missingBlobs.length > 0 && (
               <div className="text-[10.5px] text-[#fca5a5] break-all">
-                缺失示例：{verifyReport.missingBlobs.slice(0, 3).join(", ")}
+                {t("settings.missingSample", {
+                  items: verifyReport.missingBlobs.slice(0, 3).join(", "),
+                })}
               </div>
             )}
             {verifyReport.corruptedBlobs.length > 0 && (
               <div className="text-[10.5px] text-[#fca5a5] break-all">
-                损坏示例：{verifyReport.corruptedBlobs.slice(0, 3).join(", ")}
+                {t("settings.corruptedSample", {
+                  items: verifyReport.corruptedBlobs.slice(0, 3).join(", "),
+                })}
               </div>
             )}
           </div>
@@ -217,9 +248,12 @@ export function CasStorageSettingsSection({
         {gcReport && (
           <div className="rounded-[6px] border border-vx-ok/35 bg-vx-ok/10 px-3 py-2 text-[11.5px] vx-mono text-[#6ee7b7] flex items-center justify-between gap-2">
             <span>
-              GC 完成：清理 {gcReport.removedFiles} 个孤立文件，释放{" "}
-              {formatBytes(gcReport.reclaimedBytes)}；剩余 {gcReport.remainingFiles} 个有效对象
-              （{formatBytes(gcReport.remainingBytes)}）
+              {t("settings.gcDetailLine", {
+                removed: gcReport.removedFiles,
+                reclaimed: formatBytes(gcReport.reclaimedBytes),
+                remaining: gcReport.remainingFiles,
+                remainingSize: formatBytes(gcReport.remainingBytes),
+              })}
             </span>
             <span className="text-vx-ink-muted shrink-0">{gcReport.durationMs}ms</span>
           </div>
@@ -228,16 +262,16 @@ export function CasStorageSettingsSection({
 
       <ConfirmDialog
         open={confirmGcOpen}
-        title="确认清理孤立 CAS 对象"
+        title={t("settings.confirmGcTitle")}
         description={
           <span>
-            即将永久删除 <strong className="text-vx-ink">{orphanFiles}</strong>{" "}
-            个未被任何现有工作区快照引用的孤立对象文件，预计释放{" "}
-            <strong className="text-vx-ink">{formatBytes(orphanBytes)}</strong>
-            。所有当前有效快照版本不受影响。
+            {t("settings.confirmGcDesc", {
+              count: orphanFiles,
+              size: formatBytes(orphanBytes),
+            })}
           </span>
         }
-        confirmText="开始 GC 清理"
+        confirmText={t("settings.confirmGcBtn")}
         danger
         busy={gcRunning}
         onCancel={() => setConfirmGcOpen(false)}

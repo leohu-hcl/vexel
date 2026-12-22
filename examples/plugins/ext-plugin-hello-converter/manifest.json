@@ -9,6 +9,11 @@
   "frontend": {
     "entry": "frontend/index.mjs"
   },
+  "locales": {
+    "default": "zh-CN",
+    "supported": ["zh-CN", "en"],
+    "dir": "locales"
+  },
   "activationEvents": ["onStartup"],
   "capabilities": [
     "assets:read",

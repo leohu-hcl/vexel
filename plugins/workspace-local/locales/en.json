@@ -1,0 +1,171 @@
+{
+  "$manifest": {
+    "name": "Local Folder & Zero-Config Launchpad",
+    "description": "Mount local art folders directly without database setup, browse folder trees, and run ad-hoc image/folder diffs."
+  },
+  "view": {
+    "title": "Asset Gallery",
+    "shortLabel": "Gallery"
+  },
+  "source": {
+    "local": "Local Folder",
+    "adhoc": "Ad-hoc Diff"
+  },
+  "action": {
+    "openFolder": "Open Folder",
+    "compareFiles": "Compare 2 Files",
+    "compareFolders": "Compare Folders"
+  },
+  "command": {
+    "catWorkspace": "Workspace",
+    "catDiff": "Diff",
+    "openFolder": "Open Local Art Folder (Zero-Config)",
+    "compareFiles": "Ad-hoc Compare 2 Local Images (4-Mode Diff)",
+    "compareFolders": "Ad-hoc Compare 2 Local Folders (Auto-Pair Changes)"
+  },
+  "dialog": {
+    "pickArtFolder": "Select Local Art Folder",
+    "pickTwoImages": "Select 2 Images for 4-Mode Visual Diff",
+    "pickLeftFolder": "Select Base Folder (Left / Old)",
+    "pickRightFolder": "Select Head Folder (Right / New)"
+  },
+  "toast": {
+    "mountedFolder_one": "Mounted local folder: {name} ({count} item)",
+    "mountedFolder_other": "Mounted local folder: {name} ({count} items)",
+    "mountedFolder": "Mounted local folder: {name} ({count} items)",
+    "openFolderFailed": "Failed to open folder: {error}",
+    "enableDiffPluginFirst": "Enable the 'Image Gallery & 4-Mode Visual Diff' plugin in Plugin Manager first",
+    "pickTwoFilesHint": "Select 2 files at once to compare",
+    "adhocPairCreated": "Created ad-hoc image comparison: {name}",
+    "adhocFailed": "Failed to create comparison: {error}",
+    "folderDiffDone_one": "Folder diff complete: {count} change found",
+    "folderDiffDone_other": "Folder diff complete: {count} changes found",
+    "folderDiffDone": "Folder diff complete: {count} changes found",
+    "folderDiffFailed": "Folder diff failed: {error}"
+  },
+  "gallery": {
+    "empty": {
+      "badge": "Vexel · Zero-Config Ready",
+      "taglineWithDiff": "Local Source · 60fps Virtual Grid · 4-Mode Diff",
+      "tagline": "Local Source · 60fps Virtual Grid",
+      "titleWithDiff": "Open any art folder, or launch a visual diff",
+      "title": "Open any local art folder",
+      "subtitleWithDiff": "Zero file copying, zero extra disk usage, no NAS required — browse tens of thousands of local assets at 60fps, or pick any 2 files or folders for 4-mode pixel-level diff.",
+      "subtitle": "Zero file copying, zero extra disk usage — mount local disks directly for instant thumbnail galleries and folder tree search.",
+      "cardOpenFolderTitle": "Open Local Art Folder",
+      "cardOpenFolderDesc": "Parallel Rayon indexing for PNG, PSD, SVG, TGA, EXR, Spine, and fonts.",
+      "cardCompareFilesTitle": "Compare 2 Local Images",
+      "cardCompareFilesDesc": "No setup required — instant side-by-side, curtain, onion-skin, and RGBA pixel diff.",
+      "cardCompareFoldersTitle": "Compare 2 Local Folders",
+      "cardCompareFoldersDesc": "Auto-pair changes between base and head deliveries for keyboard-driven review.",
+      "footerFormats": "FORMATS · PNG · PSD/PSB · SPINE 3.8–4.3 · TTF/OTF · TGA · EXR · MP4",
+      "footerShortcuts": "CTRL+K COMMANDS · CTRL+\\ TOGGLE INSPECTOR"
+    },
+    "tree": {
+      "heading": "Folders ({count})",
+      "expandAll": "Expand all subfolders",
+      "collapseAll": "Collapse all subfolders",
+      "includeSubdirs": "Subdirs",
+      "currentDirOnly": "Direct",
+      "collapseSidebar": "Collapse folder sidebar",
+      "allRoot": "All folders",
+      "collapseFolder": "Collapse folder",
+      "expandFolder": "Expand folder"
+    },
+    "toolbar": {
+      "expandSidebar": "Expand folder sidebar",
+      "searchPlaceholder": "Search filename or path…",
+      "compareSelectedTwo": "Compare 2 selected",
+      "selectedCount": "{count} selected",
+      "selectedTooMany": "{count} selected (max 2 to diff)",
+      "clearSelection": "Clear selection",
+      "viewGrid": "Thumbnail grid view",
+      "viewList": "Compact list view",
+      "rescan": "Rescan workspace folder"
+    },
+    "filter": {
+      "all": "All",
+      "image": "Images",
+      "psd": "PSD",
+      "spine": "Spine",
+      "font": "Fonts"
+    },
+    "sort": {
+      "label": "Sort assets",
+      "byPath": "Path",
+      "bySize": "Size",
+      "byResolution": "Resolution",
+      "byMtime": "Modified"
+    },
+    "status": {
+      "rootDir": "(root)",
+      "summary_one": "{workspace} / {dir} · Showing {shown} / {total} item · {size}",
+      "summary_other": "{workspace} / {dir} · Showing {shown} / {total} items · {size}",
+      "summary": "{workspace} / {dir} · Showing {shown} / {total} items · {size}",
+      "cardSizeAria": "Thumbnail card size",
+      "diffHint": "· Check 2 items to Diff"
+    },
+    "card": {
+      "inspectTooltip": "Inspect full screen"
+    },
+    "list": {
+      "scanning": "Indexing local folder…",
+      "noResults": "No assets match the current filters"
+    },
+    "contextMenu": {
+      "inspectInStage": "Inspect in Stage",
+      "cacheDownload": "Download to local cache",
+      "cacheUpdate": "Update local cache (check & replace)",
+      "cacheCheckUpdate": "Check local cache for updates",
+      "cacheEvict": "Clear local cache for this file",
+      "saveCopy": "Save copy as…",
+      "checkForCompare": "Select for compare",
+      "uncheckForCompare": "Remove from compare",
+      "compareWith": "Compare with {name}",
+      "copyRelativePath": "Copy relative path",
+      "copyAbsolutePath": "Copy absolute path",
+      "relativePathLabel": "relative path",
+      "absolutePathLabel": "absolute path"
+    },
+    "largeCache": {
+      "badgeCached": "Cached",
+      "badgeStale": "Update",
+      "badgeUncached": "Uncached",
+      "tooltipCached": "Downloaded to local large-file cache",
+      "tooltipStale": "Source file updated — re-download to replace local cache",
+      "tooltipUncached": "Over {thresholdMb} MB — not yet downloaded to local large-file cache",
+      "modalTitleStale": "Source Large PSD Updated",
+      "modalTitleUncached": "Download Large PSD to Local Cache",
+      "modalDescStale": "Source file size or modification time has changed. Confirm to re-download and overwrite the local large-file cache; the previous cached object will be cleaned up automatically.",
+      "modalDescUncached": "This PSD exceeds the workspace large-file threshold ({thresholdMb} MB). Confirm to download to the single-slot local cache (auto-overwritten on updates with no version pileup) for instant previews and full layer toggling.",
+      "phaseFinalizing": "Verifying SHA-256 and updating index…",
+      "phaseCopying": "Streaming download to local cache…",
+      "btnSkipPreview": "Skip & Preview",
+      "btnCancel": "Cancel",
+      "btnDownloading": "Downloading…",
+      "btnUpdateAndOpen": "Update Cache & Open",
+      "btnDownloadAndOpen": "Download & Open"
+    },
+    "dialogs": {
+      "pickDirectArtFolder": "Select a local art folder to browse directly",
+      "saveCopyTitle": "Save copy of original file"
+    },
+    "toast": {
+      "rescanFailed": "Failed to rescan folder: {error}",
+      "scanFailed": "Failed to scan folder: {error}",
+      "cacheTransferBusy": "Another large file is already downloading to local cache — please wait",
+      "cacheUpToDate": "Local cache is already up to date: {name}",
+      "cacheUpdated": "Updated local cache ({size})",
+      "cacheUpdatedFreed": "Updated local cache ({size}); replaced old cache and freed {freed}",
+      "cacheDownloaded": "Downloaded to local cache ({size})",
+      "cacheDownloadFailed": "Failed to download to local cache: {error}",
+      "cacheEvicted": "Cleared local large-file cache",
+      "cacheEvictedFreed": "Cleared local large-file cache, freeing {freed}",
+      "cacheEvictFailed": "Failed to clear large-file cache: {error}",
+      "copied": "Copied {label}: {value}",
+      "clipboardFailed": "Failed to copy to clipboard",
+      "savedCopy": "Saved copy ({size}) → {path}",
+      "saveCopyFailed": "Failed to save copy: {error}"
+    }
+  }
+}

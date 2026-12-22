@@ -1,0 +1,136 @@
+{
+  "$manifest": {
+    "name": "Image Gallery & 4-Mode Visual Diff",
+    "description": "60fps virtualized asset grid, single-asset inspection stage, and Side-by-Side / Wipe / Onion / Pixel Diff."
+  },
+  "view": {
+    "title": "Inspect Stage",
+    "shortLabel": "Stage"
+  },
+  "inspector": {
+    "telemetryTitle": "Asset Telemetry"
+  },
+  "command": {
+    "catViewer": "Viewer",
+    "focusStage": "Visual Diff: Focus Inspect & Compare Stage"
+  },
+  "pixelDiff": {
+    "tolerance": "Tolerance",
+    "summary": "Changed {pct}% ({pixels} px) · Max Δ {delta}",
+    "computing": "Rust is computing per-pixel RGBA diff...",
+    "needTwoImages": "Both left and right sides must be decodable images to compute pixel diff"
+  },
+  "slotError": {
+    "title": "Plugin slot error: {label}",
+    "retry": "Retry",
+    "disablePlugin": "Disable Plugin"
+  },
+  "stage": {
+    "bg": {
+      "checker": "Checker",
+      "studio": "Neutral Gray",
+      "dark": "Pure Black",
+      "light": "Light Gray"
+    },
+    "mode": {
+      "side": "Side-by-Side",
+      "wipe": "Wipe",
+      "onion": "Onion",
+      "pixel": "Pixel Diff"
+    },
+    "hud": {
+      "pixelated": "Crisp Pixels",
+      "cycleBgTitle": "Click to cycle canvas background",
+      "zoomOut": "Zoom out",
+      "resetView": "Reset 1:1 view (0)",
+      "zoomIn": "Zoom in",
+      "exitCompare": "Exit Compare"
+    },
+    "toast": {
+      "pixelDiffFailed": "Pixel diff failed: {error}",
+      "largeCacheUpToDate": "Local large-file cache is already up to date",
+      "largeCacheUpdated": "Updated local large-file cache ({size})",
+      "largeCacheUpdatedFreed": "Updated local large-file cache ({size}), freed {freed} of old cache",
+      "largeCacheDownloaded": "Downloaded to local large-file cache ({size})",
+      "largeCacheFailed": "Failed to download to local cache: {error}",
+      "saveCopySuccess": "Saved copy ({size}) → {destPath}",
+      "saveCopyFailed": "Failed to save copy: {error}",
+      "hydrateSuccess": "Fetched to local CAS cache: {relPath}",
+      "hydrateFailed": "Failed to fetch to local cache: {error}"
+    },
+    "back": "Back",
+    "backTo": "Back to {target}",
+    "diffQueueTitle": "Diff Queue ({count})",
+    "collapseDiffQueue": "Collapse diff queue",
+    "expandDiffQueue": "Expand diff queue",
+    "prevAsset": "Previous asset (←)",
+    "nextAsset": "Next asset (→)",
+    "prevDiffItem": "Previous diff item (←)",
+    "nextDiffItem": "Next diff item (→)",
+    "restoreCompositeTitle": "Discard custom layer visibility and restore original Photoshop composite",
+    "restoreComposite": "Restore Composite",
+    "largeCacheCheckTitle": "Check source for changes; automatically download and replace local large-file cache if updated",
+    "largeCacheDownloadTitle": "Download to local large-file cache (no version bloat; enables instant preview and PSD layer toggling)",
+    "largeCacheDownloading": "Downloading {percent}%",
+    "largeCacheUpdate": "Update Cache",
+    "largeCacheCachedCheck": "Cached · Check Updates",
+    "largeCacheDownload": "Cache Locally",
+    "hydrateTitle": "Fetch snapshot revision payload to local CAS",
+    "hydrating": "Fetching...",
+    "hydrateAction": "Fetch Revision",
+    "saveCopyDialogTitle": "Save a Copy of Original File",
+    "saveCopyTitle": "Save a copy of the original file to a local directory",
+    "exporting": "Exporting...",
+    "saveCopy": "Save Copy…",
+    "cacheProgressFinalizing": "Verifying and replacing local cache…",
+    "cacheProgressDownloading": "Caching locally · {name}",
+    "noticeLargeCacheStale": "Source large file updated · Click to replace local cache (no extra disk usage)",
+    "updateNow": "Update Now",
+    "noticeLargePsdUncached": "Large PSD not cached (> {thresholdMb} MB) · Cache locally for instant preview and layer toggling",
+    "downloadToCache": "Cache Locally",
+    "noticeMetadataOnly": "Metadata only — file payload is not cached locally yet",
+    "fetching": "Fetching...",
+    "hydrateNow": "Fetch Payload",
+    "emptyTitle": "Visual Inspection & 4-Mode Diff Stage",
+    "emptyDescription": "Double-click any asset in the Asset Gallery to preview (Image / PSD / Spine / Font / Sequence / Audio & Video / Code), or select 2 images to compare with Side-by-Side, Wipe, Onion, or RGBA Pixel Diff.",
+    "openGallery": "Open Asset Gallery",
+    "liveLayerComposite": "Live Layer Composite",
+    "decodeErrorTitle": "Unable to decode preview for this file",
+    "decodeErrorDescription": "The file may not be cached locally (e.g., offline NAS or metadata-only large file), or it may not contain decodable composite image data. Try caching it locally or saving a copy.",
+    "retry": "Retry",
+    "noViewerDescription": "No enabled viewer plugin for this format ({kind}). Enable a matching viewer in Plugin Manager, or download the original file to open locally.",
+    "fetchToLocalCache": "Fetch to Local Cache",
+    "downloadOriginal": "Download Original File",
+    "noFileOnSide": "(No file on this side)",
+    "onionOpacity": "New Opacity",
+    "onionFlashHint": "Hold Space to flash old"
+  },
+  "telemetry": {
+    "empty": "Select an asset to view live telemetry",
+    "size": "Size",
+    "largeFileCache": "Large-File Cache",
+    "localCache": "Local Cache",
+    "metadataOnly": "Metadata Only",
+    "cacheStatus": {
+      "cached": "Cached",
+      "stale": "Outdated",
+      "uncached": "Uncached"
+    },
+    "largeCacheDownloading": "Caching {percent}%",
+    "largeCacheUpdate": "Update Large-File Cache",
+    "largeCacheCheckUpdate": "Check Cache Updates",
+    "largeCacheDownload": "Cache Large File Locally",
+    "inspectInStage": "Inspect",
+    "hydrating": "Fetching payload...",
+    "hydrateRevision": "Fetch Snapshot Payload",
+    "toast": {
+      "cacheUpToDate": "Local cache is already up to date",
+      "cacheUpdated": "Updated local cache ({size})",
+      "cacheUpdatedFreed": "Updated local cache ({size}), replaced old cache and freed {freed}",
+      "cacheDownloaded": "Downloaded to local cache ({size})",
+      "cacheFailed": "Failed to download to local cache: {error}",
+      "hydrateSuccess": "Fetched revision to local CAS cache: {relPath}",
+      "hydrateFailed": "Failed to fetch to local cache: {error}"
+    }
+  }
+}

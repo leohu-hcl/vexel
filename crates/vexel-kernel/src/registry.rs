@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -6,11 +6,15 @@ use std::sync::{Arc, RwLock};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use zip::ZipArchive;
 
 use crate::error::{KernelError, KernelResult};
 use crate::gatekeeper::CapabilityGatekeeper;
-use crate::plugin::{Capability, PluginManifest, PluginTier, CURRENT_PLUGIN_API_VERSION};
+use crate::plugin::{
+    Capability, ManifestL10nMap, PluginLocalesSpec, PluginManifest, PluginTier,
+    CURRENT_PLUGIN_API_VERSION,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +77,105 @@ pub fn sanitize_rel_subpath(rel: &str) -> KernelResult<PathBuf> {
         return Err(KernelError::InvalidArgument("empty relative path".into()));
     }
     Ok(out)
+}
+
+fn flatten_manifest_l10n_value(
+    prefix: &str,
+    val: &Value,
+    out: &mut BTreeMap<String, String>,
+) {
+    match val {
+        Value::String(s) if !prefix.is_empty() => {
+            out.insert(prefix.to_string(), s.clone());
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                let next = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                flatten_manifest_l10n_value(&next, v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts localized manifest metadata from a plugin locale JSON file's `"$manifest"` object.
+pub fn extract_manifest_l10n_from_json(raw: &str) -> Option<BTreeMap<String, String>> {
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let manifest_obj = val.get("$manifest")?;
+    let mut out = BTreeMap::new();
+    flatten_manifest_l10n_value("", manifest_obj, &mut out);
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn merge_manifest_l10n(target: &mut ManifestL10nMap, extracted: ManifestL10nMap) {
+    for (locale, entries) in extracted {
+        let bucket = target.entry(locale).or_default();
+        for (k, v) in entries {
+            bucket.entry(k).or_insert(v);
+        }
+    }
+}
+
+fn extract_manifest_l10n_from_dir(root: &Path, spec: &PluginLocalesSpec) -> ManifestL10nMap {
+    let mut map = ManifestL10nMap::new();
+    let Ok(safe_dir) = sanitize_rel_subpath(&spec.dir) else {
+        return map;
+    };
+    let locales_dir = root.join(safe_dir);
+    let mut candidates: Vec<String> = spec.supported.clone();
+    if !spec.default.is_empty() && !candidates.iter().any(|l| l == &spec.default) {
+        candidates.push(spec.default.clone());
+    }
+    for locale in candidates {
+        let Ok(safe_file) = sanitize_rel_subpath(&format!("{locale}.json")) else {
+            continue;
+        };
+        let path = locales_dir.join(safe_file);
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Some(entries) = extract_manifest_l10n_from_json(&raw) {
+                map.insert(locale, entries);
+            }
+        }
+    }
+    map
+}
+
+fn extract_manifest_l10n_from_vpkg(
+    archive: &mut ZipArchive<fs::File>,
+    spec: &PluginLocalesSpec,
+) -> ManifestL10nMap {
+    let mut map = ManifestL10nMap::new();
+    let Ok(safe_dir) = sanitize_rel_subpath(&spec.dir) else {
+        return map;
+    };
+    let dir_norm = safe_dir.to_string_lossy().replace('\\', "/");
+    let mut candidates: Vec<String> = spec.supported.clone();
+    if !spec.default.is_empty() && !candidates.iter().any(|l| l == &spec.default) {
+        candidates.push(spec.default.clone());
+    }
+    for locale in candidates {
+        if sanitize_rel_subpath(&format!("{locale}.json")).is_err() {
+            continue;
+        }
+        let entry_name = format!("{dir_norm}/{locale}.json");
+        if let Ok(mut entry) = archive.by_name(&entry_name) {
+            let mut raw = String::new();
+            if entry.read_to_string(&mut raw).is_ok() {
+                if let Some(entries) = extract_manifest_l10n_from_json(&raw) {
+                    map.insert(locale, entries);
+                }
+            }
+        }
+    }
+    map
 }
 
 pub struct PluginRegistry {
@@ -179,13 +282,17 @@ impl PluginRegistry {
             let Ok(raw) = fs::read_to_string(&manifest_path) else {
                 continue;
             };
-            let Ok(manifest) = serde_json::from_str::<PluginManifest>(&raw) else {
+            let Ok(mut manifest) = serde_json::from_str::<PluginManifest>(&raw) else {
                 continue;
             };
             if validate_plugin_id(&manifest.id).is_err()
                 || manifest.api_version != CURRENT_PLUGIN_API_VERSION
             {
                 continue;
+            }
+            if let Some(spec) = &manifest.locales {
+                let extracted = extract_manifest_l10n_from_dir(&path, spec);
+                merge_manifest_l10n(&mut manifest.manifest_l10n, extracted);
             }
 
             let saved = self
@@ -281,7 +388,7 @@ impl PluginRegistry {
                 manifest_path.display()
             ))
         })?;
-        let manifest: PluginManifest = serde_json::from_str(&raw)
+        let mut manifest: PluginManifest = serde_json::from_str(&raw)
             .map_err(|e| KernelError::InvalidArgument(format!("invalid manifest.json: {e}")))?;
         validate_plugin_id(&manifest.id)?;
         if manifest.tier == PluginTier::BuiltIn {
@@ -300,6 +407,11 @@ impl PluginRegistry {
             if let Some(style) = &fe.style {
                 sanitize_rel_subpath(style)?;
             }
+        }
+        if let Some(spec) = &manifest.locales {
+            sanitize_rel_subpath(&spec.dir)?;
+            let extracted = extract_manifest_l10n_from_dir(dir, spec);
+            merge_manifest_l10n(&mut manifest.manifest_l10n, extracted);
         }
         Ok(manifest)
     }
@@ -376,7 +488,7 @@ impl PluginRegistry {
             entry.read_to_string(&mut manifest_raw)?;
         }
 
-        let manifest: PluginManifest = serde_json::from_str(&manifest_raw)
+        let mut manifest: PluginManifest = serde_json::from_str(&manifest_raw)
             .map_err(|e| KernelError::InvalidArgument(format!("invalid manifest.json: {e}")))?;
 
         validate_plugin_id(&manifest.id)?;
@@ -391,6 +503,11 @@ impl PluginRegistry {
             if let Some(style) = &fe.style {
                 sanitize_rel_subpath(style)?;
             }
+        }
+        if let Some(spec) = &manifest.locales {
+            sanitize_rel_subpath(&spec.dir)?;
+            let extracted = extract_manifest_l10n_from_vpkg(&mut archive, spec);
+            merge_manifest_l10n(&mut manifest.manifest_l10n, extracted);
         }
         Ok(manifest)
     }
@@ -776,6 +893,52 @@ mod tests {
         );
         assert!(plugin_root.join(".cache/thumb.png").exists());
         assert!(!plugin_root.join("frontend/obsolete.mjs").exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn inspect_vpkg_extracts_manifest_l10n_from_locales_dir() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexel_reg_l10n_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(4)
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let vpkg = tmp.join("i18n.vpkg");
+        let manifest = r#"{
+            "id": "com.demo.i18n",
+            "name": "示例插件",
+            "description": "默认中文简介",
+            "version": "1.0.0",
+            "apiVersion": "1.0",
+            "tier": "external_esm",
+            "locales": { "default": "zh-CN", "supported": ["zh-CN", "en"], "dir": "locales" },
+            "capabilities": ["ui:toast"]
+        }"#;
+        let en_json = r#"{
+            "$manifest": {
+                "name": "Demo Plugin",
+                "description": "English description",
+                "contributes": { "activityRail": { "demo": { "title": "Demo View" } } }
+            },
+            "hello": "Hello"
+        }"#;
+        make_vpkg(
+            &vpkg,
+            &[("manifest.json", manifest), ("locales/en.json", en_json)],
+        );
+
+        let parsed = PluginRegistry::inspect_vpkg(&vpkg).unwrap();
+        let en = parsed.manifest_l10n.get("en").expect("en manifest l10n");
+        assert_eq!(en.get("name").map(String::as_str), Some("Demo Plugin"));
+        assert_eq!(
+            en.get("description").map(String::as_str),
+            Some("English description")
+        );
+        assert_eq!(
+            en.get("contributes.activityRail.demo.title").map(String::as_str),
+            Some("Demo View")
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

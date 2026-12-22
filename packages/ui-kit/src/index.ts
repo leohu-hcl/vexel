@@ -24,3 +24,9 @@ export {
 } from "./components/StudioChrome";
 export { PermissionDialog, type PermissionItem } from "./components/PermissionDialog";
 export { ConfirmDialog, type ConfirmDialogProps } from "./components/ConfirmDialog";
+export {
+  DEFAULT_UI_KIT_MESSAGES,
+  UiKitLocaleProvider,
+  useUiKitMessages,
+  type UiKitMessages,
+} from "./i18n";

@@ -2,6 +2,26 @@ import type { ComponentType, ReactNode } from "react";
 
 export const VEXEL_PLUGIN_API_VERSION = "1.0" as const;
 
+export type LocaleCode = string;
+export type LocalePreference = "system" | LocaleCode;
+export type TranslationParams = Record<string, string | number | boolean | null | undefined>;
+export type MessageCatalog = Record<string, unknown>;
+/** Accepts either a static string (v1.0 legacy compatible) or a lazy evaluator for hot locale switching. */
+export type LocalizedText = string | (() => string);
+
+export interface SupportedLocaleInfo {
+  code: LocaleCode;
+  nativeName: string;
+}
+
+export interface PluginLocalesSpec {
+  default?: LocaleCode;
+  supported?: LocaleCode[];
+  dir?: string;
+}
+
+export type ManifestL10nMap = Record<LocaleCode, Record<string, string>>;
+
 export type PluginTier = "built_in" | "external_esm" | "external_bridge";
 
 export type Capability =
@@ -81,6 +101,8 @@ export interface PluginManifest {
   description?: string;
   frontend?: FrontendEntry | null;
   backend?: BackendRpcSpec | null;
+  locales?: PluginLocalesSpec | null;
+  manifestL10n?: ManifestL10nMap;
   activationEvents?: string[];
   capabilities: Capability[];
   contributes?: {
@@ -133,7 +155,7 @@ export interface CanvasToolOverlayProps {
 
 export interface CanvasToolRegistration {
   id: string;
-  title: string;
+  title: LocalizedText;
   shortcut?: string;
   icon?: ReactNode;
   order?: number;
@@ -158,9 +180,9 @@ export type ViewRole =
 
 export interface ActivityRailRegistration {
   id: string;
-  title: string;
+  title: LocalizedText;
   /** Compact 2-4 char label shown under the icon in the left navigation rail. */
-  shortLabel?: string;
+  shortLabel?: LocalizedText;
   /** Keep view reachable via commands/focusView without pinning a button in the permanent left rail. */
   hiddenInRail?: boolean;
   /** Semantic roles satisfied by this view (e.g. "stage", "gallery", "timeline"). */
@@ -175,7 +197,7 @@ export interface ActivityRailRegistration {
 
 export interface ViewerRegistration {
   id: string;
-  title: string;
+  title: LocalizedText;
   extensions: string[];
   priority?: number;
   Component: ComponentType<ViewerProps>;
@@ -183,7 +205,7 @@ export interface ViewerRegistration {
 
 export interface InspectorPanelRegistration {
   id: string;
-  title: string;
+  title: LocalizedText;
   order?: number;
   when?: (asset: AssetEntry | null, workspace: WorkspaceConfig | null) => boolean;
   Component: ComponentType<InspectorPanelProps>;
@@ -191,8 +213,8 @@ export interface InspectorPanelRegistration {
 
 export interface CommandRegistration {
   id: string;
-  title: string;
-  category?: string;
+  title: LocalizedText;
+  category?: LocalizedText;
   shortcut?: string;
   run: () => void | Promise<void>;
 }
@@ -255,7 +277,7 @@ export interface SettingsSectionProps {
 
 export interface SettingsSectionRegistration {
   id: string;
-  title: string;
+  title: LocalizedText;
   scope: SettingsSectionScope;
   order?: number;
   /** Optional host domain tags claimed by this section (e.g. ["cas-snapshots"]). */
@@ -266,7 +288,7 @@ export interface SettingsSectionRegistration {
 
 export interface WorkspaceActionRegistration {
   id: string;
-  title: string;
+  title: LocalizedText;
   icon?: ReactNode;
   order?: number;
   /** Mark true to surface as a quick primary action in the workspace switcher header. */
@@ -277,7 +299,7 @@ export interface WorkspaceActionRegistration {
 
 export interface WorkspaceSourceMetaRegistration {
   kind: string;
-  title?: string;
+  title?: LocalizedText;
   icon: ReactNode;
   /** Optional behavior triggered when the user selects a workspace of this sourceKind in the switcher. */
   onSelect?: (workspace: WorkspaceConfig) => void;
@@ -285,7 +307,7 @@ export interface WorkspaceSourceMetaRegistration {
 
 export interface WorkspaceBadgeRegistration {
   id: string;
-  label: string;
+  label: LocalizedText;
   tone?: "accent" | "ok" | "studio" | "muted";
   order?: number;
   when: (workspace: WorkspaceConfig) => boolean;
@@ -465,6 +487,35 @@ export interface SelectionServices {
   subscribe(listener: () => void): Disposable;
 }
 
+export interface HostLocaleServices {
+  get(): LocaleCode;
+  getPreference(): LocalePreference;
+  listSupported(): SupportedLocaleInfo[];
+  subscribe(listener: (locale: LocaleCode) => void): Disposable;
+  formatDate(input: Date | number | string, options?: Intl.DateTimeFormatOptions): string;
+  formatNumber(value: number, options?: Intl.NumberFormatOptions): string;
+  compareText(a: string, b: string): number;
+}
+
+export interface PluginTranslationHookResult {
+  locale: LocaleCode;
+  t: (key: string, params?: TranslationParams, fallback?: string) => string;
+  formatDate: HostLocaleServices["formatDate"];
+  formatNumber: HostLocaleServices["formatNumber"];
+  compareText: HostLocaleServices["compareText"];
+}
+
+export interface PluginI18n {
+  readonly locale: LocaleCode;
+  t(key: string, params?: TranslationParams, fallback?: string): string;
+  /** Returns a lazy evaluator `() => t(...)` for hot-switching registered extension titles. */
+  bind(key: string, params?: TranslationParams, fallback?: string): () => string;
+  /** Registers inline message bundles scoped to this plugin (auto-disposed on deactivation). */
+  registerMessages(bundles: Record<LocaleCode, MessageCatalog>, defaultLocale?: LocaleCode): Disposable;
+  /** React hook backed by useSyncExternalStore that re-renders when host locale or catalogs change. */
+  useTranslation(): PluginTranslationHookResult;
+}
+
 export interface HostServices {
   /** Dispatches a capability-checked backend call via Rust CapabilityGatekeeper. */
   call<T = unknown>(namespace: string, action: string, payload?: unknown): Promise<T>;
@@ -483,7 +534,9 @@ export interface HostServices {
   /** Requests the host to disable a plugin (permitted for built-in slot hosts or self-disable). */
   disablePlugin(pluginId: string): Promise<void>;
   openStorageSettings(): void;
+  openSettings(scope?: SettingsSectionScope): void;
   getStorageDir(): Promise<string | null>;
+  readonly locale: HostLocaleServices;
   readonly workspaces: WorkspaceServices;
   readonly selection: SelectionServices;
   readonly contributions: ContributionServices;
@@ -495,6 +548,7 @@ export interface PluginContext {
   readonly pluginId: string;
   readonly manifest: PluginManifest;
   readonly host: HostServices;
+  readonly i18n: PluginI18n;
   readonly subscriptions: Disposable[];
 
   registerActivityRail(item: ActivityRailRegistration): Disposable;

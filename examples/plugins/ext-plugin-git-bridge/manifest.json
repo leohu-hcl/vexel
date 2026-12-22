@@ -20,6 +20,11 @@
     "idleTimeoutSec": 180,
     "provides": ["sourceProvider", "versionProvider"]
   },
+  "locales": {
+    "default": "zh-CN",
+    "supported": ["zh-CN", "en"],
+    "dir": "locales"
+  },
   "activationEvents": ["onStartup"],
   "capabilities": [
     "assets:read",

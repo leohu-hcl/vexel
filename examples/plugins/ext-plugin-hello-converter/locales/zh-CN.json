@@ -1,0 +1,50 @@
+{
+  "$manifest": {
+    "name": "批量图像转换与压缩（示例 Tier 1 .vpkg）",
+    "description": "无需重新编译主程序：拖入安装即可调用宿主受控 image.convert 原语将工作区图片批量转为 WebP / PNG / JPEG 并统计体积压缩率。",
+    "contributes": {
+      "activityRail": {
+        "ext-hello-converter": { "title": "格式转换 (.vpkg)" }
+      },
+      "inspectorPanels": {
+        "ext-hello-converter.quick": { "title": "快捷转 WebP" }
+      },
+      "commands": {
+        "ext.hello-converter.open": { "title": "打开外部插件：批量图像格式转换 (.vpkg)" }
+      }
+    }
+  },
+  "view": {
+    "title": "格式转换 (.vpkg)",
+    "shortLabel": "转换",
+    "headerSuffix": "批量格式转换",
+    "noWorkspace": "请先打开一个本地工作区，再使用外部 Tier 1 插件进行批量 WebP/PNG/JPEG 转换。",
+    "rescan": "重新扫描",
+    "converting": "转换中…",
+    "convertSelected": "批量转换已选 ({count})",
+    "targetFormat": "目标格式",
+    "maxEdgeLabel": "最大边长限制 (0=原尺寸)",
+    "outSubdirLabel": "输出子目录（工作区内）",
+    "deselectAll": "取消全选",
+    "selectAll": "全选 ({count})",
+    "emptyImages": "工作区暂无可转换的位图资产",
+    "resultSummary": "完成 {converted}/{total} · 原体积 {inSize} → 新体积 {outSize}{savedPart}",
+    "savedPart": "（节省 {pct}%）"
+  },
+  "inspector": {
+    "title": "快捷转 WebP",
+    "sectionTitle": "外部插件 · 快捷转 WebP",
+    "quickConvertBtn": "一键转为 WebP (_converted)"
+  },
+  "command": {
+    "category": "外部插件",
+    "open": "打开外部插件：批量图像格式转换 (.vpkg)"
+  },
+  "toast": {
+    "scanFailed": "扫描工作区失败: {error}",
+    "convertDone": "已转换 {converted}/{total} 张图片 → {outDir}",
+    "convertFailed": "转换失败: {error}",
+    "quickExportDone": "已导出 WebP → {path}",
+    "quickExportFailed": "快捷转 WebP 失败: {error}"
+  }
+}

@@ -22,7 +22,7 @@ import {
   StatusPill,
   type PermissionItem,
 } from "@vexel/ui-kit";
-import type { Capability, PluginManifest } from "@vexel/sdk";
+import type { Capability, PluginManifest, TranslationParams } from "@vexel/sdk";
 import {
   hostApi,
   type MarketplaceIndex,
@@ -30,19 +30,20 @@ import {
   type PluginInstallProgressEvent,
   type SidecarRuntimeStatus,
 } from "../runtime/hostApi";
+import { useHostI18n } from "../runtime/i18nStore";
 import { usePluginManager } from "../runtime/pluginLoader";
 import { useToastStore } from "./toastStore";
 
-const CAP_DESCRIPTIONS: Record<Capability, { desc: string; risk: PermissionItem["risk"] }> = {
-  "assets:read": { desc: "流式读取当前已打开工作区内的资产与缩略图", risk: "low" },
-  "fs:workspace-read": { desc: "遍历或读取已授权工作区目录内的文件", risk: "scoped" },
-  "fs:workspace-write": { desc: "向工作区或用户指定目录写入导出文件", risk: "high" },
-  "storage:plugin-kv": { desc: "读写插件自身隔离命名空间内的 SQLite KV 存储", risk: "low" },
-  "image:primitives": { desc: "调用宿主 Rust 高速图像解析、哈希与缩放原语", risk: "low" },
-  "clipboard:write": { desc: "向系统剪贴板写入文本或合成对比图片", risk: "low" },
-  "http:fetch": { desc: "发起受控 HTTP 请求（如 Webhook / 远端索引）", risk: "scoped" },
-  "process:sidecar": { desc: "拉起插件自带的 Tier 2 进程外后端 Sidecar", risk: "high" },
-  "ui:toast": { desc: "在工作台右下角弹出非阻断提示通知", risk: "low" },
+const CAP_RISK: Record<Capability, PermissionItem["risk"]> = {
+  "assets:read": "low",
+  "fs:workspace-read": "scoped",
+  "fs:workspace-write": "high",
+  "storage:plugin-kv": "low",
+  "image:primitives": "low",
+  "clipboard:write": "low",
+  "http:fetch": "scoped",
+  "process:sidecar": "high",
+  "ui:toast": "low",
 };
 
 type PendingInstall =
@@ -61,23 +62,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function phaseShortLabel(phase: PluginInstallProgressEvent["phase"]): string {
-  switch (phase) {
-    case "downloading":
-      return "下载中";
-    case "verifying":
-      return "校验中";
-    case "extracting":
-      return "解压安装";
-    case "activating":
-      return "激活中";
-    case "done":
-      return "已完成";
-    case "error":
-      return "失败";
-  }
-}
-
 export function PluginManagerModal({
   open,
   onClose,
@@ -89,6 +73,7 @@ export function PluginManagerModal({
   droppedVpkgPath?: string | null;
   onConsumedDrop?: () => void;
 }) {
+  const { locale, t, formatError, resolveManifest } = useHostI18n();
   const {
     records,
     statuses,
@@ -120,6 +105,27 @@ export function PluginManagerModal({
   const [marketplace, setMarketplace] = useState<MarketplaceIndex | null>(null);
   const [loadingMarket, setLoadingMarket] = useState(false);
   const autoFetchedRef = useRef(false);
+
+  const phaseShortLabel = (phase: PluginInstallProgressEvent["phase"]): string =>
+    t(`plugins.phase.${phase}`, undefined, phase);
+
+  const resolveProgressMessage = (prog: PluginInstallProgressEvent): string =>
+    prog.messageKey
+      ? t(
+          prog.messageKey,
+          (prog.messageParams ?? undefined) as TranslationParams | undefined,
+          prog.message,
+        )
+      : prog.message;
+
+  const resolveMarketItem = (item: MarketplacePluginItem) => {
+    const localized = item.i18n?.[locale];
+    return {
+      name: localized?.name || item.name,
+      description: localized?.description || item.description,
+      tags: localized?.tags ?? item.tags,
+    };
+  };
 
   const refreshSidecars = useCallback(async () => {
     try {
@@ -153,7 +159,7 @@ export function PluginManagerModal({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (pendingUninstall) return; // ConfirmDialog handles its own Escape
+      if (pendingUninstall) return;
       e.preventDefault();
       if (pendingInstall) {
         setPendingInstall(null);
@@ -171,14 +177,16 @@ export function PluginManagerModal({
     void hostApi
       .inspectVpkg(droppedVpkgPath)
       .then((manifest) => setPendingInstall({ mode: "vpkg", path: droppedVpkgPath, manifest }))
-      .catch((err) => pushToast("error", `解析拖入的 .vpkg 失败: ${String(err)}`));
-  }, [open, droppedVpkgPath, onConsumedDrop, pushToast]);
+      .catch((err) =>
+        pushToast("error", t("plugins.dropParseFailed", { error: formatError(err) })),
+      );
+  }, [open, droppedVpkgPath, onConsumedDrop, pushToast, t, formatError]);
 
   const handleFetchMarketplace = useCallback(
     async (overrideUrl?: string, quiet = false) => {
       const target = (overrideUrl ?? indexUrl).trim();
       if (!target) {
-        if (!quiet) pushToast("error", "请输入 HTTP/HTTPS 或本地 marketplace-index.json 路径");
+        if (!quiet) pushToast("error", t("plugins.indexUrlRequired"));
         return;
       }
       setLoadingMarket(true);
@@ -187,15 +195,18 @@ export function PluginManagerModal({
         const data = await hostApi.fetchMarketplaceIndex(target);
         setMarketplace(data);
         if (!quiet) {
-          pushToast("success", `已拉取索引：${data.name}（${data.plugins.length} 个插件）`);
+          pushToast(
+            "success",
+            t("plugins.indexFetchedToast", { name: data.name, count: data.plugins.length }),
+          );
         }
       } catch (err) {
-        pushToast("error", String(err));
+        pushToast("error", formatError(err));
       } finally {
         setLoadingMarket(false);
       }
     },
-    [indexUrl, pushToast],
+    [indexUrl, pushToast, t, formatError],
   );
 
   useEffect(() => {
@@ -214,28 +225,28 @@ export function PluginManagerModal({
 
   const handlePickVpkg = async () => {
     try {
-      const path = await hostApi.pickVpkgFile();
+      const path = await hostApi.pickVpkgFile(t("dialog.pickVpkg"));
       if (!path) return;
       const manifest = await hostApi.inspectVpkg(path);
       setPendingInstall({ mode: "vpkg", path, manifest });
     } catch (err) {
-      pushToast("error", String(err));
+      pushToast("error", formatError(err));
     }
   };
 
   const handlePickDevDir = async () => {
     try {
-      const dir = await hostApi.pickFolder("选择包含 manifest.json 的插件开发目录");
+      const dir = await hostApi.pickFolder(t("dialog.pickDevPluginDir"));
       if (!dir) return;
       const manifest = await hostApi.inspectDevPlugin(dir);
       setPendingInstall({ mode: "dev", dirPath: dir, manifest });
     } catch (err) {
-      pushToast("error", String(err));
+      pushToast("error", formatError(err));
     }
   };
 
   const handlePickLocalIndex = async () => {
-    const files = await hostApi.pickFiles("选择本地 marketplace-index.json", false);
+    const files = await hostApi.pickFiles(t("dialog.pickLocalIndex"), false);
     if (files[0]) {
       setIndexUrl(files[0]);
       void handleFetchMarketplace(files[0]);
@@ -249,14 +260,15 @@ export function PluginManagerModal({
         : item.tier === "built_in"
           ? "built_in"
           : "external_esm";
+    const loc = resolveMarketItem(item);
     const manifest: PluginManifest = {
       id: item.id,
-      name: item.name,
+      name: loc.name,
       version: item.version,
       apiVersion: "1.0",
       tier,
       author: item.author,
-      description: item.description,
+      description: loc.description,
       capabilities: item.capabilities ?? [],
     };
     setPendingInstall({
@@ -272,30 +284,33 @@ export function PluginManagerModal({
     const job = pendingInstall;
     setPendingInstall(null);
 
+    const displayName = resolveManifest(job.manifest, "name", job.manifest.name);
     const installId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : `inst_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     activeInstallIdRef.current = installId;
-    activeInstallNameRef.current = job.manifest.name;
+    activeInstallNameRef.current = displayName;
 
     const initialPhase: PluginInstallProgressEvent["phase"] =
       job.mode === "url" ? "downloading" : "extracting";
+    const initialKey =
+      job.mode === "url"
+        ? "pluginInstall.connecting"
+        : job.mode === "vpkg"
+          ? "pluginInstall.extractingLocal"
+          : "pluginInstall.mountingDev";
     setInstallProgress({
       installId,
       pluginId: job.manifest.id,
-      pluginName: job.manifest.name,
+      pluginName: displayName,
       phase: initialPhase,
       downloadedBytes: 0,
       totalBytes: 0,
       percent: 0,
       bytesPerSec: 0,
-      message:
-        job.mode === "url"
-          ? "正在连接并下载插件包…"
-          : job.mode === "vpkg"
-            ? "正在解压并安装本地插件包…"
-            : "正在挂载本地开发目录…",
+      message: t(initialKey),
+      messageKey: initialKey,
     });
 
     try {
@@ -315,7 +330,9 @@ export function PluginManagerModal({
                     ...prev,
                     phase: "activating",
                     percent: 100,
-                    message: `正在激活插件 ${job.manifest.name}…`,
+                    message: t("pluginInstall.activating", { name: displayName }),
+                    messageKey: "pluginInstall.activating",
+                    messageParams: { name: displayName },
                   }
                 : prev,
             );
@@ -327,7 +344,7 @@ export function PluginManagerModal({
       }
       await refreshSidecars();
     } catch (err) {
-      pushToast("error", `安装失败: ${String(err)}`);
+      pushToast("error", t("plugins.installFailed", { error: formatError(err) }));
     } finally {
       if (activeInstallIdRef.current === installId) {
         activeInstallIdRef.current = null;
@@ -353,14 +370,14 @@ export function PluginManagerModal({
         >
           {/* Header */}
           <div className="px-5 py-3.5 border-b border-vx-line flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <Blocks className="w-4 h-4 text-vx-studio" />
-              <div>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Blocks className="w-4 h-4 text-vx-studio shrink-0" />
+              <div className="min-w-0">
                 <h2 className="vx-display text-[14px] font-semibold tracking-[-0.015em] text-vx-ink">
-                  L3 插件管理器 · Plugin Ecosystem
+                  {t("plugins.title")}
                 </h2>
-                <p className="text-[11px] text-vx-ink-muted">
-                  支持拖入 .vpkg 零编译热安装、静态市场索引源、本地开发目录热重载与 Tier 2 Sidecar 生命周期管理
+                <p className="text-[11px] text-vx-ink-muted truncate">
+                  {t("plugins.subtitle")}
                 </p>
               </div>
             </div>
@@ -369,15 +386,15 @@ export function PluginManagerModal({
                 value={tab}
                 onChange={setTab}
                 options={[
-                  { value: "installed", label: `已安装 (${records.length})` },
-                  { value: "marketplace", label: "插件市场索引" },
-                  { value: "dev", label: "安装 / 热重载" },
+                  { value: "installed", label: t("plugins.tabInstalled", { count: records.length }) },
+                  { value: "marketplace", label: t("plugins.tabMarketplace") },
+                  { value: "dev", label: t("plugins.tabDev") },
                 ]}
               />
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="关闭插件管理器"
+                aria-label={t("plugins.closeAria")}
                 className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -398,7 +415,9 @@ export function PluginManagerModal({
                   <span className="font-medium text-vx-ink truncate">
                     {installProgress.pluginName}
                   </span>
-                  <span className="text-vx-ink-soft truncate">{installProgress.message}</span>
+                  <span className="text-vx-ink-soft truncate">
+                    {resolveProgressMessage(installProgress)}
+                  </span>
                 </div>
                 <div className="vx-mono text-[10.5px] text-vx-ink-muted shrink-0 flex items-center gap-2">
                   {installProgress.phase === "downloading" &&
@@ -460,12 +479,18 @@ export function PluginManagerModal({
                 const errMsg = errors[id];
                 const isBusy = busyId === id;
                 const sc = sidecarByPlugin.get(id);
+                const pluginName = resolveManifest(rec.manifest, "name", rec.manifest.name);
+                const pluginDesc = resolveManifest(
+                  rec.manifest,
+                  "description",
+                  rec.manifest.description ?? "",
+                );
                 const tierLabel =
                   rec.manifest.tier === "built_in"
-                    ? "Tier 0 内置"
+                    ? t("plugins.tierBuiltIn")
                     : rec.manifest.tier === "external_esm"
-                      ? "Tier 1 ESM"
-                      : "Tier 2 Bridge";
+                      ? t("plugins.tierEsm")
+                      : t("plugins.tierBridge");
 
                 return (
                   <div
@@ -476,7 +501,7 @@ export function PluginManagerModal({
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-[13px] font-semibold text-vx-ink">
-                            {rec.manifest.name}
+                            {pluginName}
                           </span>
                           <span className="vx-mono text-[10.5px] px-1.5 py-0.5 rounded-[4px] border border-vx-line bg-vx-ground text-vx-ink-soft">
                             {tierLabel}
@@ -485,28 +510,31 @@ export function PluginManagerModal({
                             v{rec.manifest.version} · {id}
                           </span>
                         </div>
-                        {rec.manifest.description && (
-                          <p className="text-[11.5px] text-vx-ink-soft mt-1">
-                            {rec.manifest.description}
-                          </p>
+                        {pluginDesc && (
+                          <p className="text-[11.5px] text-vx-ink-soft mt-1">{pluginDesc}</p>
                         )}
                         {sc && (
                           <div className="mt-1.5 inline-flex items-center gap-2 text-[10.5px] vx-mono text-[#6ee7b7]">
                             <Cpu className="w-3 h-3" />
                             <span>
-                              Sidecar PID {sc.pid} · {sc.protocol} · 调用 {sc.totalCalls} 次 · 空闲{" "}
-                              {sc.idleSecs}s/{sc.idleTimeoutSec}s
+                              {t("plugins.sidecarStatus", {
+                                pid: sc.pid ?? "-",
+                                protocol: sc.protocol,
+                                calls: sc.totalCalls,
+                                idle: sc.idleSecs,
+                                timeout: sc.idleTimeoutSec,
+                              })}
                             </span>
                             <button
                               type="button"
                               onClick={async () => {
                                 await hostApi.stopSidecar(id);
                                 await refreshSidecars();
-                                pushToast("info", `已手动休眠 ${id} 后端进程`);
+                                pushToast("info", t("plugins.stoppedSidecarToast", { id }));
                               }}
                               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[4px] bg-white/[0.06] text-vx-ink-soft hover:text-vx-ink cursor-pointer transition-colors duration-120"
                             >
-                              <Square className="w-2.5 h-2.5" /> 停止进程
+                              <Square className="w-2.5 h-2.5" /> {t("plugins.stopSidecar")}
                             </button>
                           </div>
                         )}
@@ -525,12 +553,12 @@ export function PluginManagerModal({
                           }
                         >
                           {status === "active"
-                            ? "已激活"
+                            ? t("plugins.statusActive")
                             : status === "error"
-                              ? "异常"
+                              ? t("plugins.statusError")
                               : status === "lazy"
-                                ? "懒加载"
-                                : "已停用"}
+                                ? t("plugins.statusLazy")
+                                : t("plugins.statusInactive")}
                         </StatusPill>
 
                         {rec.manifest.tier !== "built_in" && rec.enabled && (
@@ -540,7 +568,7 @@ export function PluginManagerModal({
                             icon={<RefreshCw className="w-3 h-3" />}
                             onClick={() => void reloadPlugin(id)}
                           >
-                            热重载
+                            {t("plugins.hotReload")}
                           </Button>
                         )}
 
@@ -558,7 +586,7 @@ export function PluginManagerModal({
                             }
                           }}
                         >
-                          {rec.enabled ? "停用" : "启用"}
+                          {rec.enabled ? t("plugins.disable") : t("plugins.enable")}
                         </Button>
 
                         {rec.manifest.tier !== "built_in" && (
@@ -567,10 +595,10 @@ export function PluginManagerModal({
                             size="sm"
                             icon={<Trash2 className="w-3 h-3" />}
                             onClick={() =>
-                              setPendingUninstall({ id, name: rec.manifest.name })
+                              setPendingUninstall({ id, name: pluginName })
                             }
                           >
-                            卸载
+                            {t("plugins.uninstall")}
                           </Button>
                         )}
                       </div>
@@ -579,7 +607,9 @@ export function PluginManagerModal({
                     <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-vx-line">
                       <ShieldCheck className="w-3.5 h-3.5 text-vx-ink-muted mr-0.5" />
                       {rec.manifest.capabilities.length === 0 ? (
-                        <span className="text-[11px] text-vx-ink-muted">无系统权限要求</span>
+                        <span className="text-[11px] text-vx-ink-muted">
+                          {t("plugins.noCapabilities")}
+                        </span>
                       ) : (
                         rec.manifest.capabilities.map((cap) => (
                           <span
@@ -620,11 +650,11 @@ export function PluginManagerModal({
                     variant="ghost"
                     onClick={() => setIndexUrl(DEFAULT_MARKETPLACE_INDEX_URL)}
                   >
-                    默认源
+                    {t("plugins.defaultSource")}
                   </Button>
                 )}
                 <Button size="sm" variant="secondary" onClick={() => void handlePickLocalIndex()}>
-                  选本地索引
+                  {t("plugins.pickLocalIndex")}
                 </Button>
                 <Button
                   size="sm"
@@ -632,14 +662,15 @@ export function PluginManagerModal({
                   disabled={loadingMarket}
                   onClick={() => void handleFetchMarketplace()}
                 >
-                  {loadingMarket ? "拉取中…" : "拉取索引"}
+                  {loadingMarket ? t("plugins.fetchingIndex") : t("plugins.fetchIndex")}
                 </Button>
               </div>
 
               {!marketplace ? (
                 <div className="rounded-[8px] border border-dashed border-vx-line p-8 text-center text-[12px] text-vx-ink-muted">
-                  已预填默认插件源（GitHub Pages），点击「拉取索引」即可查看可安装插件；也可替换为团队内网 HTTP 索引或本地{" "}
-                  <code className="vx-mono text-vx-ink">examples/dist/marketplace-index.json</code>。
+                  {t("plugins.marketHintBefore")}
+                  <code className="vx-mono text-vx-ink">examples/dist/marketplace-index.json</code>
+                  {t("plugins.marketHintAfter")}
                 </div>
               ) : (
                 <div className="flex flex-col gap-2.5">
@@ -648,6 +679,7 @@ export function PluginManagerModal({
                     <span className="vx-mono text-vx-ink-muted">{marketplace.updatedAt}</span>
                   </div>
                   {marketplace.plugins.map((item) => {
+                    const loc = resolveMarketItem(item);
                     const installedRec = records.find((r) => r.manifest.id === item.id);
                     const hasUpdate = Boolean(
                       installedRec && installedRec.manifest.version !== item.version,
@@ -668,24 +700,28 @@ export function PluginManagerModal({
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-[13px] font-semibold text-vx-ink">
-                                {item.name}
+                                {loc.name}
                               </span>
                               <span className="vx-mono text-[10.5px] text-vx-ink-muted">
                                 v{item.version} · {item.id}
                               </span>
                               {hasUpdate && installedRec && (
                                 <StatusPill tone="pending">
-                                  已装 v{installedRec.manifest.version} → 可升级
+                                  {t("plugins.installedUpgradable", {
+                                    version: installedRec.manifest.version,
+                                  })}
                                 </StatusPill>
                               )}
-                              {isUpToDate && <StatusPill tone="approved">已是最新</StatusPill>}
-                              {item.tags.map((t) => (
-                                <StatusPill key={t} tone="neutral">
-                                  {t}
+                              {isUpToDate && (
+                                <StatusPill tone="approved">{t("plugins.upToDate")}</StatusPill>
+                              )}
+                              {loc.tags.map((tag) => (
+                                <StatusPill key={tag} tone="neutral">
+                                  {tag}
                                 </StatusPill>
                               ))}
                             </div>
-                            <p className="text-[11.5px] text-vx-ink-soft mt-1">{item.description}</p>
+                            <p className="text-[11.5px] text-vx-ink-soft mt-1">{loc.description}</p>
                           </div>
                           <Button
                             size="sm"
@@ -701,20 +737,24 @@ export function PluginManagerModal({
                             {isInstallingThis && installProgress
                               ? installProgress.phase === "downloading" &&
                                 installProgress.totalBytes > 0
-                                ? `下载中 ${installProgress.percent.toFixed(0)}%`
-                                : `${phaseShortLabel(installProgress.phase)}…`
+                                ? t("plugins.downloadingPct", {
+                                    percent: installProgress.percent.toFixed(0),
+                                  })
+                                : t("plugins.phaseWithEllipsis", {
+                                    phase: phaseShortLabel(installProgress.phase),
+                                  })
                               : hasUpdate
-                                ? `升级到 v${item.version}`
+                                ? t("plugins.upgradeTo", { version: item.version })
                                 : isUpToDate
-                                  ? "重装"
-                                  : "审阅并安装"}
+                                  ? t("plugins.reinstall")
+                                  : t("plugins.reviewAndInstall")}
                           </Button>
                         </div>
 
                         {isInstallingThis && installProgress && (
                           <div className="flex flex-col gap-1 pt-1 border-t border-vx-line">
                             <div className="flex items-center justify-between text-[10.5px] vx-mono text-vx-ink-muted">
-                              <span>{installProgress.message}</span>
+                              <span>{resolveProgressMessage(installProgress)}</span>
                               <span>
                                 {installProgress.phase === "downloading" &&
                                 installProgress.downloadedBytes > 0
@@ -772,28 +812,30 @@ export function PluginManagerModal({
                 <div className="rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-2.5">
                   <div className="flex items-center gap-2 text-[13px] font-semibold text-vx-ink">
                     <PackagePlus className="w-4 h-4 text-vx-studio" />
-                    安装本地 .vpkg 插件包
+                    {t("plugins.localVpkgTitle")}
                   </div>
                   <p className="text-[11.5px] text-vx-ink-soft leading-relaxed">
-                    支持将任意 <code className="vx-mono text-vx-ink">.vpkg</code>{" "}
-                    文件直接拖放至 Vexel 主窗口任意区域，或点击下方选择文件进行零编译热安装。
+                    {t("plugins.localVpkgDescBefore")}
+                    <code className="vx-mono text-vx-ink">.vpkg</code>
+                    {t("plugins.localVpkgDescAfter")}
                   </p>
                   <Button variant="primary" size="sm" onClick={() => void handlePickVpkg()}>
-                    选择 .vpkg 文件安装
+                    {t("plugins.pickVpkgBtn")}
                   </Button>
                 </div>
 
                 <div className="rounded-[8px] border border-vx-line bg-vx-surface p-4 flex flex-col gap-2.5">
                   <div className="flex items-center gap-2 text-[13px] font-semibold text-vx-ink">
                     <FolderCode className="w-4 h-4 text-vx-studio" />
-                    本地开发目录直连（热重载）
+                    {t("plugins.devDirTitle")}
                   </div>
                   <p className="text-[11.5px] text-vx-ink-soft leading-relaxed">
-                    直接挂载含 <code className="vx-mono text-vx-ink">manifest.json</code>{" "}
-                    的插件源码目录（不复制文件，卸载时绝不删源码），修改代码后点击「热重载」立即生效。
+                    {t("plugins.devDirDescBefore")}
+                    <code className="vx-mono text-vx-ink">manifest.json</code>
+                    {t("plugins.devDirDescAfter")}
                   </p>
                   <Button variant="secondary" size="sm" onClick={() => void handlePickDevDir()}>
-                    选择插件开发目录
+                    {t("plugins.pickDevDirBtn")}
                   </Button>
                 </div>
               </div>
@@ -805,18 +847,22 @@ export function PluginManagerModal({
       {pendingInstall && (
         <PermissionDialog
           open
-          pluginName={pendingInstall.manifest.name}
+          pluginName={resolveManifest(
+            pendingInstall.manifest,
+            "name",
+            pendingInstall.manifest.name,
+          )}
           pluginId={pendingInstall.manifest.id}
           tierLabel={
             pendingInstall.manifest.tier === "external_bridge"
-              ? "Tier 2 Sidecar Bridge (.vpkg)"
-              : "Tier 1 ESM (.vpkg)"
+              ? t("plugins.tierBridgeDialog")
+              : t("plugins.tierEsmDialog")
           }
           apiVersion={pendingInstall.manifest.apiVersion}
           permissions={pendingInstall.manifest.capabilities.map((cap) => ({
             capability: cap,
-            description: CAP_DESCRIPTIONS[cap]?.desc ?? "插件声明的系统能力",
-            risk: CAP_DESCRIPTIONS[cap]?.risk ?? "scoped",
+            description: t(`plugins.caps.${cap}`, undefined, t("plugins.capFallback")),
+            risk: CAP_RISK[cap] ?? "scoped",
           }))}
           onCancel={() => setPendingInstall(null)}
           onApprove={() => void handleApproveInstall()}
@@ -825,17 +871,18 @@ export function PluginManagerModal({
 
       <ConfirmDialog
         open={Boolean(pendingUninstall)}
-        title="确认卸载外部插件"
+        title={t("plugins.confirmUninstallTitle")}
         description={
           pendingUninstall ? (
             <span>
-              即将停用并卸载插件 <strong className="text-vx-ink">{pendingUninstall.name}</strong>
-              （<code className="vx-mono text-vx-ink">{pendingUninstall.id}</code>
-              ）。本地源码开发目录不会被删除，但已安装缓存与运行槽位将被清理。
+              {t("plugins.confirmUninstallBefore")}
+              <strong className="text-vx-ink">{pendingUninstall.name}</strong> (
+              <code className="vx-mono text-vx-ink">{pendingUninstall.id}</code>)
+              {t("plugins.confirmUninstallAfter")}
             </span>
           ) : null
         }
-        confirmText="确认卸载"
+        confirmText={t("plugins.confirmUninstallBtn")}
         danger
         busy={Boolean(pendingUninstall && busyId === pendingUninstall.id)}
         onCancel={() => setPendingUninstall(null)}

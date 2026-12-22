@@ -1,0 +1,131 @@
+{
+  "$manifest": {
+    "name": "NAS 共享目录同步源",
+    "description": "可选一等公民插件：支持 Windows UNC 长路径、断线与延迟探活、防半图稳定窗口、定时巡检通知与自动入库。"
+  },
+  "view": {
+    "title": "NAS 源管理",
+    "shortLabel": "NAS"
+  },
+  "source": {
+    "nas": "NAS 共享源"
+  },
+  "action": {
+    "bindSource": "绑定 NAS 源"
+  },
+  "command": {
+    "catNas": "NAS",
+    "pollAll": "NAS：立即巡检全部共享目录"
+  },
+  "toast": {
+    "pollDone": "NAS 巡检完成：共 {total} 个源，{changed} 个存在更新",
+    "pollFailed": "NAS 巡检失败: {error}"
+  },
+  "nas": {
+    "common": {
+      "cancel": "取消"
+    },
+    "mode": {
+      "manual": "仅手动扫描",
+      "watchNotify": "定时巡检通知",
+      "autoIngest": "定时自动入库"
+    },
+    "status": {
+      "dirInaccessible": "目录不可访问",
+      "inaccessible": "不可访问"
+    },
+    "header": {
+      "title": "NAS 共享目录同步源",
+      "subtitle": "UNC 长路径 · 防半图稳定窗口 · 自动挂载 CAS 快照",
+      "vaultTooltipWithDir": "当前本地快照存储仓：{dir}",
+      "vaultTooltipDefault": "更改本地快照存储目录或清理空间",
+      "vaultBtn": "本地快照仓",
+      "pollAllBtn": "全部巡检",
+      "bindBtn": "绑定 NAS 目录"
+    },
+    "addForm": {
+      "title": "绑定新的 NAS / SMB 共享目录",
+      "autoCasPill": "自动挂载 CAS 快照",
+      "pathLabel": "NAS 共享源路径（支持 Windows UNC `\\\\Server\\Share\\中文目录`）",
+      "pathPlaceholder": "\\\\192.168.1.10\\ArtVault\\UI_Delivery",
+      "pickFolderTitle": "选择 NAS / 局域网共享目录",
+      "browseBtn": "选择",
+      "probeBtn": "探活",
+      "namingModeLabel": "工作区命名方式",
+      "nameModeDefault": "使用默认工作区",
+      "nameModeCustom": "自定义创建工作区",
+      "autoNamePrefix": "将按所选目录末级名自动命名：",
+      "autoNamePlaceholder": "（请先选择或输入上方 NAS 路径）",
+      "renameLaterHint": "创建后仍可随时重命名",
+      "customNameLabel": "自定义工作区显示名称（默认取目录名，可自由手动修改）",
+      "restoreFolderName": "恢复目录名「{name}」",
+      "customNamePlaceholder": "如：项目A-UI交付（仅作显示名称，不是本地存储路径）",
+      "localVaultLabel": "本地快照存储仓：",
+      "defaultLocalDir": "默认本地目录",
+      "changeVaultDirBtn": "更改快照仓目录…",
+      "initialSnapshotLabel": "绑定后立即创建初始快照基线 (r001)",
+      "submitBtn": "确认绑定并启用快照"
+    },
+    "probe": {
+      "online": "连通正常 · 采样 {count} 项 · 延迟 {ms}ms",
+      "pathInaccessible": "路径不可访问"
+    },
+    "policy": {
+      "triggerModeLabel": "巡检模式",
+      "intervalPrefix": "周期(分)",
+      "stabilityPrefix": "防半图(秒)",
+      "largeFilePrefix": "大文件(MB)",
+      "saveBtn": "保存策略"
+    },
+    "health": {
+      "pending": "待探测",
+      "onlineWithLatency": "在线 {ms}ms",
+      "offline": "离线"
+    },
+    "card": {
+      "saveNameTitle": "保存新名称",
+      "cancelRenameTitle": "取消重命名",
+      "renameTitle": "重命名工作区",
+      "policySummary": "{mode} · 每 {interval}m · 稳定窗口 {stability}s · 大文件 ≥{threshold}MB 仅元数据",
+      "browseAssetsBtn": "浏览资产",
+      "ingestSnapshotBtn": "入库快照",
+      "pollBtn": "巡检",
+      "timelineBtn": "时间轴",
+      "reviewGateBtn": "审核门禁",
+      "editPolicyTitle": "编辑巡检、防半图与大文件策略",
+      "unbindTitle": "解绑并移除此 NAS 工作区"
+    },
+    "pollBar": {
+      "offline": "巡检离线：{error}",
+      "ingested": "已入库 {id} (+{added} ~{modified} ⇄{renamed} -{deleted})",
+      "pendingChanges": "检测到待入库更新：+{added} ~{modified} ⇄{renamed} -{deleted}",
+      "upToDate": "最新巡检：与快照一致，无新增变更",
+      "skippedUnstable": "防半图跳过 {count} 项"
+    },
+    "confirmRemove": {
+      "title": "确认解绑并移除 NAS 工作区",
+      "descBefore": "即将解绑 NAS 工作区 ",
+      "descAfter": "。NAS 共享目录上的原始文件不会被删除，但 Vexel 本地的同步配置与该工作区对应的 CAS 快照版本记录将被一并清除。",
+      "confirmBtn": "确认移除"
+    },
+    "toast": {
+      "boundSnapshotFailed": "NAS 工作区已绑定，但初始快照失败：{error}",
+      "boundSuccess": "已绑定 NAS 共享源「{name}」并自动挂载 CAS 快照引擎",
+      "bindFailed": "绑定 NAS 目录失败: {error}",
+      "pollOffline": "{name} 离线：{error}",
+      "pollIngested": "{name} 已入库新快照 {id}（+{added} ~{modified} ⇄{renamed} -{deleted}）",
+      "pollChanges": "{name} 发现更新：+{added} / ~{modified} / ⇄{renamed} / -{deleted}",
+      "pollNoChanges": "{name} 巡检完成：暂无新增变更",
+      "pollOneFailed": "巡检失败: {error}",
+      "pollAllDone": "已巡检 {count} 个 NAS 源，其中 {changed} 个存在更新",
+      "pollAllFailed": "批量巡检失败: {error}",
+      "policySaved": "已保存 NAS 同步与防半图策略",
+      "policySaveFailed": "保存策略失败: {error}",
+      "nameRequired": "工作区名称不能为空",
+      "renamed": "工作区已重命名为「{name}」",
+      "renameFailed": "重命名失败: {error}",
+      "unbound": "已解绑 NAS 工作区：{name}",
+      "removeFailed": "移除失败: {error}"
+    }
+  }
+}

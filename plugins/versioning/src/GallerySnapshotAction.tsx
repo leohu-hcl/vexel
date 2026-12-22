@@ -7,6 +7,7 @@ export function GallerySnapshotAction({
   ctx,
   workspace,
 }: WorkspaceToolbarActionProps & { ctx: PluginContext }) {
+  const { t } = ctx.i18n.useTranslation();
   const [snapshotting, setSnapshotting] = useState(false);
 
   const handleEnableLocalSnapshots = async () => {
@@ -15,12 +16,12 @@ export function GallerySnapshotAction({
       await ctx.host.call("snapshot", "attach", {
         workspaceId: workspace.id,
         createInitialSnapshot: true,
-        initialNote: "启用本地 CAS 快照（初始基线）",
+        initialNote: t("galleryAction.initialNote"),
       });
       await ctx.host.workspaces.refresh();
-      ctx.host.toast("success", `已为「${workspace.name}」启用本地快照并生成初始基线 r001`);
+      ctx.host.toast("success", t("galleryAction.enabledToast", { name: workspace.name }));
     } catch (err) {
-      ctx.host.toast("error", `启用本地快照失败: ${String(err)}`);
+      ctx.host.toast("error", t("galleryAction.enableFailed", { error: String(err) }));
     } finally {
       setSnapshotting(false);
     }
@@ -34,16 +35,16 @@ export function GallerySnapshotAction({
         revision?: { id: string } | null;
       }>("snapshot", "create", {
         workspaceId: workspace.id,
-        note: "画廊快捷快照",
+        note: t("galleryAction.quickNote"),
         triggerKind: "manual",
       });
       if (!res.created) {
-        ctx.host.toast("info", "当前目录与最新快照一致，无新增变更");
+        ctx.host.toast("info", t("galleryAction.noChangesToast"));
       } else {
-        ctx.host.toast("success", `已拍摄新快照 ${res.revision?.id ?? ""}`);
+        ctx.host.toast("success", t("galleryAction.createdToast", { id: res.revision?.id ?? "" }));
       }
     } catch (err) {
-      ctx.host.toast("error", `拍摄快照失败: ${String(err)}`);
+      ctx.host.toast("error", t("galleryAction.createFailed", { error: String(err) }));
     } finally {
       setSnapshotting(false);
     }
@@ -58,7 +59,7 @@ export function GallerySnapshotAction({
         icon={<Camera className="w-3.5 h-3.5 text-vx-studio" />}
         onClick={() => void handleQuickSnapshot()}
       >
-        {snapshotting ? "拍摄快照中…" : "打快照"}
+        {snapshotting ? t("galleryAction.snapshottingBtn") : t("galleryAction.takeSnapshotBtn")}
       </Button>
     );
   }
@@ -71,7 +72,7 @@ export function GallerySnapshotAction({
       icon={<History className="w-3.5 h-3.5 text-vx-accent" />}
       onClick={() => void handleEnableLocalSnapshots()}
     >
-      {snapshotting ? "初始化快照..." : "启用本地快照"}
+      {snapshotting ? t("galleryAction.initializingBtn") : t("galleryAction.enableSnapshotBtn")}
     </Button>
   );
 }

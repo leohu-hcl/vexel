@@ -1,12 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tauri::http::{Response, StatusCode};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Wry};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -19,9 +19,44 @@ use vexel_runtime::{
     check_app_update, download_app_update_with_progress, fetch_marketplace_index,
     inspect_vpkg_from_source, install_vpkg_from_source_with_progress, is_path_inside_updates_dir,
     resolve_data_dir, start_background_workers, AppUpdateInfo, ClearCacheReport,
-    DownloadedUpdateResult, MarketplaceIndex, SetDataDirResult, SidecarRuntimeStatus, StorageInfo,
-    VexelRuntime,
+    DownloadedUpdateResult, LocaleInfo, MarketplaceIndex, SetDataDirResult, SidecarRuntimeStatus,
+    StorageInfo, VexelRuntime,
 };
+
+const MAIN_TRAY_ID: &str = "vexel-main-tray";
+
+struct NativeUiHandles {
+    show_item: MenuItem<Wry>,
+    quit_item: MenuItem<Wry>,
+}
+
+fn native_strings(locale: &str) -> (&'static str, &'static str, &'static str) {
+    if locale.eq_ignore_ascii_case("en") || locale.to_ascii_lowercase().starts_with("en-") {
+        (
+            "Vexel — Universal Digital Art Workbench",
+            "Show Vexel",
+            "Quit Vexel",
+        )
+    } else {
+        ("Vexel — 通用数字美术工作台", "显示 Vexel", "退出 Vexel")
+    }
+}
+
+fn apply_native_locale(app: &AppHandle, state: &HostState, locale: &str) {
+    let (title, show_label, quit_label) = native_strings(locale);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_title(title);
+    }
+    if let Ok(guard) = state.native_ui.lock() {
+        if let Some(handles) = guard.as_ref() {
+            let _ = handles.show_item.set_text(show_label);
+            let _ = handles.quit_item.set_text(quit_label);
+        }
+    }
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        let _ = tray.set_tooltip(Some(title));
+    }
+}
 
 struct TauriHostEventSink {
     app: AppHandle,
@@ -46,6 +81,7 @@ impl HostEventSink for TauriHostEventSink {
 pub struct HostState {
     pub runtime: Arc<VexelRuntime>,
     pub media_decode_sem: Arc<tokio::sync::Semaphore>,
+    native_ui: Mutex<Option<NativeUiHandles>>,
 }
 
 impl HostState {
@@ -58,6 +94,7 @@ impl HostState {
         Ok(Self {
             runtime,
             media_decode_sem,
+            native_ui: Mutex::new(None),
         })
     }
 }
@@ -536,6 +573,8 @@ async fn host_install_vpkg_from_url(
                         "percent": prog.percent,
                         "bytesPerSec": prog.bytes_per_sec,
                         "message": prog.message,
+                        "messageKey": prog.message_key,
+                        "messageParams": prog.message_params,
                     }),
                 );
             },
@@ -762,6 +801,8 @@ async fn host_download_app_update(
                         "percent": progress.percent,
                         "bytesPerSec": progress.bytes_per_sec,
                         "message": progress.message,
+                        "messageKey": progress.message_key,
+                        "messageParams": progress.message_params,
                     }),
                 );
             },
@@ -838,6 +879,31 @@ fn host_launch_update_installer(
 }
 
 #[tauri::command]
+fn host_get_locale(
+    app: AppHandle,
+    state: State<'_, HostState>,
+    system_locale: Option<String>,
+) -> LocaleInfo {
+    let info = state.runtime.locale_info(system_locale.as_deref());
+    apply_native_locale(&app, &state, &info.effective_locale);
+    info
+}
+
+#[tauri::command]
+fn host_set_locale(
+    app: AppHandle,
+    state: State<'_, HostState>,
+    preference: String,
+    system_locale: Option<String>,
+) -> Result<LocaleInfo, String> {
+    let info = state
+        .runtime
+        .set_locale(&preference, system_locale.as_deref())?;
+    apply_native_locale(&app, &state, &info.effective_locale);
+    Ok(info)
+}
+
+#[tauri::command]
 fn host_open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
@@ -883,15 +949,30 @@ pub fn run() {
             });
         })
         .setup(|app| {
-            let show = MenuItem::with_id(app, "show", "显示 Vexel", true, None::<&str>)?;
+            let state = app.state::<HostState>();
+            let initial_locale = state.runtime.effective_locale();
+            let (title, show_label, quit_label) = native_strings(&initial_locale);
+
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_title(title);
+            }
+
+            let show = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let quit = MenuItem::with_id(app, "quit", "退出 Vexel", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &sep, &quit])?;
 
+            if let Ok(mut guard) = state.native_ui.lock() {
+                *guard = Some(NativeUiHandles {
+                    show_item: show,
+                    quit_item: quit,
+                });
+            }
+
             if let Some(icon) = app.default_window_icon().cloned() {
-                let _ = TrayIconBuilder::new()
+                let _ = TrayIconBuilder::with_id(MAIN_TRAY_ID)
                     .icon(icon)
-                    .tooltip("Vexel — 通用数字美术工作台")
+                    .tooltip(title)
                     .menu(&menu)
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "show" => {
@@ -957,6 +1038,8 @@ pub fn run() {
             host_check_app_update,
             host_download_app_update,
             host_launch_update_installer,
+            host_get_locale,
+            host_set_locale,
             host_open_external_url,
             plugin_dispatch,
         ])

@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -73,6 +73,7 @@ impl CrashTracker {
 pub struct SidecarManager {
     instances: Mutex<HashMap<String, LiveSidecar>>,
     crashes: Mutex<HashMap<String, CrashTracker>>,
+    locale: RwLock<String>,
     next_id: AtomicU64,
 }
 
@@ -101,7 +102,44 @@ impl SidecarManager {
         Self {
             instances: Mutex::new(HashMap::new()),
             crashes: Mutex::new(HashMap::new()),
+            locale: RwLock::new("zh-CN".to_string()),
             next_id: AtomicU64::new(1),
+        }
+    }
+
+    pub fn current_locale(&self) -> String {
+        self.locale
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "zh-CN".to_string())
+    }
+
+    /// Updates the locale injected into newly spawned sidecars and broadcasts a
+    /// non-blocking JSON-RPC 2.0 `vexel/localeChanged` notification to all live sidecars.
+    pub fn set_locale(&self, locale: &str) {
+        let trimmed = locale.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.locale.write() {
+            *guard = trimmed.to_string();
+        }
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "vexel/localeChanged",
+            "params": { "locale": trimmed },
+        });
+        let Ok(mut line) = serde_json::to_string(&notif) else {
+            return;
+        };
+        line.push('\n');
+        if let Ok(mut map) = self.instances.lock() {
+            for live in map.values_mut() {
+                let _ = live
+                    .stdin
+                    .write_all(line.as_bytes())
+                    .and_then(|_| live.stdin.flush());
+            }
         }
     }
 
@@ -136,6 +174,7 @@ impl SidecarManager {
         plugin_id: &str,
         install_dir: &Path,
         spec: &BackendRpcSpec,
+        locale: &str,
     ) -> KernelResult<LiveSidecar> {
         let entry = Self::resolve_entry(install_dir, spec)?;
         let clean_dir = strip_windows_verbatim_prefix(install_dir);
@@ -161,6 +200,7 @@ impl SidecarManager {
             .env("VEXEL_PLUGIN_ID", plugin_id)
             .env("VEXEL_PLUGIN_DIR", &clean_dir)
             .env("VEXEL_RPC_PROTOCOL", &spec.protocol)
+            .env("VEXEL_LOCALE", locale)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -284,7 +324,8 @@ impl SidecarManager {
         }
 
         if !map.contains_key(plugin_id) {
-            let spawned = Self::spawn_sidecar(plugin_id, install_dir, spec)?;
+            let locale = self.current_locale();
+            let spawned = Self::spawn_sidecar(plugin_id, install_dir, spec, &locale)?;
             map.insert(plugin_id.to_string(), spawned);
         }
 
@@ -526,17 +567,24 @@ mod tests {
             &script,
             r#"
 import readline from "node:readline";
+let currentLocale = process.env.VEXEL_LOCALE || "";
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const req = JSON.parse(line);
+  if (req.id === undefined) {
+    if (req.method === "vexel/localeChanged" && req.params?.locale) {
+      currentLocale = req.params.locale;
+    }
+    return;
+  }
   if (req.method === "crash_once") {
     process.exit(1);
   }
   const resp = {
     jsonrpc: "2.0",
     id: req.id,
-    result: { method: req.method, echo: req.params, pid: process.pid }
+    result: { method: req.method, echo: req.params, pid: process.pid, locale: currentLocale }
   };
   process.stdout.write(JSON.stringify(resp) + "\n");
 });
@@ -554,14 +602,24 @@ rl.on("line", (line) => {
         };
 
         let mgr = SidecarManager::new();
+        mgr.set_locale("en");
         assert!(mgr.list_statuses().is_empty());
 
         let r1 = mgr
             .call("com.test.rpc", &tmp, &spec, "ping", json!({ "msg": "hello" }))
             .unwrap();
         assert_eq!(r1["echo"]["msg"], "hello");
+        assert_eq!(r1["locale"], "en");
         let pid1 = r1["pid"].as_u64().unwrap();
         assert_eq!(mgr.list_statuses().len(), 1);
+
+        // Hot locale switch notifies live sidecar without restarting it
+        mgr.set_locale("zh-CN");
+        let r_locale = mgr
+            .call("com.test.rpc", &tmp, &spec, "ping", json!({}))
+            .unwrap();
+        assert_eq!(r_locale["locale"], "zh-CN");
+        assert_eq!(r_locale["pid"].as_u64().unwrap(), pid1);
 
         // Trigger crash -> next call should cleanly spawn fresh sidecar with new PID
         let _ = mgr.call("com.test.rpc", &tmp, &spec, "crash_once", json!({}));

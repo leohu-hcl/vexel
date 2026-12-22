@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { AlertTriangle, PowerOff, RotateCcw } from "lucide-react";
 import { Button } from "@vexel/ui-kit";
+import { useHostI18n } from "./i18nStore";
 
 interface Props {
   pluginId: string;
@@ -11,6 +12,57 @@ interface Props {
 
 interface State {
   error: Error | null;
+}
+
+function PluginCrashCard({
+  pluginId,
+  slotName,
+  error,
+  onReset,
+  onDisablePlugin,
+}: {
+  pluginId: string;
+  slotName: string;
+  error: Error;
+  onReset: () => void;
+  onDisablePlugin?: (pluginId: string) => void;
+}) {
+  const { t } = useHostI18n();
+  return (
+    <div className="m-3 rounded-[8px] border border-vx-danger/40 bg-vx-rail p-4 flex flex-col gap-3">
+      <div className="flex items-start gap-2.5">
+        <AlertTriangle className="w-4 h-4 text-vx-danger shrink-0 mt-0.5" />
+        <div className="min-w-0 flex-1">
+          <div className="text-[12.5px] font-semibold text-vx-ink">
+            {t("errorBoundary.title")}
+          </div>
+          <div className="vx-mono text-[11px] text-vx-ink-muted mt-0.5 truncate">
+            {pluginId} @ {slotName}
+          </div>
+        </div>
+      </div>
+
+      <pre className="vx-mono text-[11px] text-[#fca5a5] bg-vx-ground border border-vx-line rounded-[6px] p-2.5 overflow-x-auto whitespace-pre-wrap break-words">
+        {error.message || String(error)}
+      </pre>
+
+      <div className="flex items-center gap-2">
+        <Button variant="secondary" size="sm" icon={<RotateCcw className="w-3 h-3" />} onClick={onReset}>
+          {t("errorBoundary.retry")}
+        </Button>
+        {onDisablePlugin && (
+          <Button
+            variant="danger"
+            size="sm"
+            icon={<PowerOff className="w-3 h-3" />}
+            onClick={() => onDisablePlugin(pluginId)}
+          >
+            {t("errorBoundary.disable")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -38,39 +90,13 @@ export class PluginErrorBoundary extends Component<Props, State> {
     }
 
     return (
-      <div className="m-3 rounded-[8px] border border-vx-danger/40 bg-vx-rail p-4 flex flex-col gap-3">
-        <div className="flex items-start gap-2.5">
-          <AlertTriangle className="w-4 h-4 text-vx-danger shrink-0 mt-0.5" />
-          <div className="min-w-0 flex-1">
-            <div className="text-[12.5px] font-semibold text-vx-ink">
-              插件面板异常已隔离 · 主工作台不受影响
-            </div>
-            <div className="vx-mono text-[11px] text-vx-ink-muted mt-0.5 truncate">
-              {this.props.pluginId} @ {this.props.slotName}
-            </div>
-          </div>
-        </div>
-
-        <pre className="vx-mono text-[11px] text-[#fca5a5] bg-vx-ground border border-vx-line rounded-[6px] p-2.5 overflow-x-auto whitespace-pre-wrap break-words">
-          {this.state.error.message || String(this.state.error)}
-        </pre>
-
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" icon={<RotateCcw className="w-3 h-3" />} onClick={this.reset}>
-            重新渲染面板
-          </Button>
-          {this.props.onDisablePlugin && (
-            <Button
-              variant="danger"
-              size="sm"
-              icon={<PowerOff className="w-3 h-3" />}
-              onClick={() => this.props.onDisablePlugin?.(this.props.pluginId)}
-            >
-              禁用此插件
-            </Button>
-          )}
-        </div>
-      </div>
+      <PluginCrashCard
+        pluginId={this.props.pluginId}
+        slotName={this.props.slotName}
+        error={this.state.error}
+        onReset={this.reset}
+        onDisablePlugin={this.props.onDisablePlugin}
+      />
     );
   }
 }

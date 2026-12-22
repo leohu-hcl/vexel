@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   AssetEntry,
   ComparePair,
+  SettingsSectionScope,
   StagePreviewOverride,
   WorkspaceConfig,
 } from "@vexel/sdk";
@@ -65,6 +66,7 @@ interface WorkspaceRuntimeState {
   inspectList: AssetEntry[];
   previewOverride: StagePreviewOverride | null;
   storageModalOpen: boolean;
+  settingsScope: SettingsSectionScope;
   paletteOpen: boolean;
   managerOpen: boolean;
 
@@ -73,6 +75,8 @@ interface WorkspaceRuntimeState {
   removeWorkspace: (id: string) => Promise<void>;
   renameWorkspace: (id: string, name: string) => Promise<WorkspaceConfig>;
   setStorageModalOpen: (open: boolean) => void;
+  openSettingsModal: (scope?: SettingsSectionScope) => void;
+  setSettingsScope: (scope: SettingsSectionScope) => void;
   setPaletteOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setManagerOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   focusView: (viewId: string) => void;
@@ -116,6 +120,7 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   inspectList: [],
   previewOverride: null,
   storageModalOpen: false,
+  settingsScope: "storage",
   paletteOpen: false,
   managerOpen: false,
 
@@ -184,7 +189,19 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
     return updated;
   },
 
-  setStorageModalOpen: (open) => set({ storageModalOpen: open }),
+  setStorageModalOpen: (open) =>
+    set((s) => ({
+      storageModalOpen: open,
+      settingsScope: open ? "storage" : s.settingsScope,
+    })),
+
+  openSettingsModal: (scope = "general") =>
+    set({
+      storageModalOpen: true,
+      settingsScope: scope,
+    }),
+
+  setSettingsScope: (scope) => set({ settingsScope: scope }),
 
   setPaletteOpen: (open) =>
     set((s) => ({ paletteOpen: typeof open === "function" ? open(s.paletteOpen) : open })),

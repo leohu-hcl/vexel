@@ -3,6 +3,7 @@ import { Check, ChevronDown, FolderOpen, Pencil, Trash2, X } from "lucide-react"
 import { ConfirmDialog } from "@vexel/ui-kit";
 import type { WorkspaceBadgeRegistration, WorkspaceConfig } from "@vexel/sdk";
 import { useContributionRegistry } from "../runtime/contributionRegistry";
+import { useHostI18n } from "../runtime/i18nStore";
 import { useWorkspaceStore } from "../runtime/workspaceStore";
 import { useToastStore } from "./toastStore";
 
@@ -14,6 +15,7 @@ const BADGE_TONE_CLASS: Record<NonNullable<WorkspaceBadgeRegistration["tone"]>, 
 };
 
 export function WorkspaceSwitcher() {
+  const { t, formatError, resolveText } = useHostI18n();
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const setActiveWorkspace = useWorkspaceStore((s) => s.setActiveWorkspace);
@@ -46,7 +48,6 @@ export function WorkspaceSwitcher() {
 
   const visibleActions = useMemo(
     () => workspaceActions.filter((entry) => (entry.item.when ? entry.item.when() : true)),
-    // Re-evaluate `when()` whenever registered views/actions change
     [workspaceActions, activityRail],
   );
 
@@ -92,9 +93,9 @@ export function WorkspaceSwitcher() {
     }
     try {
       await renameWorkspace(wsId, trimmed);
-      pushToast("success", `已重命名工作区为「${trimmed}」`);
+      pushToast("success", t("workspace.renamedToast", { name: trimmed }));
     } catch (err) {
-      pushToast("error", `重命名失败: ${String(err)}`);
+      pushToast("error", t("workspace.renameFailed", { error: formatError(err) }));
     } finally {
       setRenamingId(null);
       setRenameDraft("");
@@ -117,7 +118,7 @@ export function WorkspaceSwitcher() {
             BADGE_TONE_CLASS[entry.item.tone ?? "accent"]
           }`}
         >
-          {entry.item.label}
+          {resolveText(entry.item.label)}
         </span>
       ));
 
@@ -127,7 +128,7 @@ export function WorkspaceSwitcher() {
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          title="切换或管理工作区"
+          title={t("workspace.switcherTitle")}
           className={`h-[26px] px-2.5 rounded-[6px] border text-[12px] inline-flex items-center gap-2 max-w-[260px] cursor-pointer transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] ${
             open
               ? "border-vx-studio/60 bg-vx-elevated text-vx-ink"
@@ -143,7 +144,7 @@ export function WorkspaceSwitcher() {
           ) : (
             <>
               <FolderOpen className="w-3.5 h-3.5 text-vx-ink-muted shrink-0" />
-              <span className="text-vx-ink-soft">打开工作区…</span>
+              <span className="text-vx-ink-soft">{t("workspace.openPlaceholder")}</span>
             </>
           )}
           <ChevronDown
@@ -156,7 +157,7 @@ export function WorkspaceSwitcher() {
         {open && (
           <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-[308px] rounded-[10px] border border-white/[0.12] bg-vx-rail shadow-[0_18px_48px_rgba(0,0,0,0.62)] overflow-hidden flex flex-col">
             <div className="px-3 py-2 border-b border-vx-line flex items-center justify-between">
-              <span className="vx-eyebrow">工作区 ({workspaces.length})</span>
+              <span className="vx-eyebrow">{t("workspace.header", { count: workspaces.length })}</span>
               {primaryAction && (
                 <button
                   type="button"
@@ -166,7 +167,7 @@ export function WorkspaceSwitcher() {
                   }}
                   className="text-[11px] font-medium text-[#67c2ff] hover:text-vx-ink cursor-pointer transition-colors"
                 >
-                  + {primaryAction.item.title}
+                  + {resolveText(primaryAction.item.title)}
                 </button>
               )}
             </div>
@@ -175,8 +176,8 @@ export function WorkspaceSwitcher() {
               {workspaces.length === 0 ? (
                 <div className="px-2.5 py-5 text-center text-[11.5px] text-vx-ink-muted">
                   {visibleActions.length > 0
-                    ? "尚未挂载目录，点击下方按钮即可开始"
-                    : "暂无已启用的工作区来源插件"}
+                    ? t("workspace.emptyWithActions")
+                    : t("workspace.emptyNoPlugins")}
                 </div>
               ) : (
                 workspaces.map((ws) => {
@@ -220,7 +221,7 @@ export function WorkspaceSwitcher() {
                           />
                           <button
                             type="button"
-                            title="保存名称"
+                            title={t("workspace.saveName")}
                             onClick={() => void handleSaveRename(ws.id)}
                             className="w-5 h-5 inline-flex items-center justify-center rounded hover:bg-white/[0.08] text-vx-studio cursor-pointer shrink-0"
                           >
@@ -228,7 +229,7 @@ export function WorkspaceSwitcher() {
                           </button>
                           <button
                             type="button"
-                            title="取消"
+                            title={t("common.cancel")}
                             onClick={() => {
                               setRenamingId(null);
                               setRenameDraft("");
@@ -250,7 +251,7 @@ export function WorkspaceSwitcher() {
                           <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
                             <button
                               type="button"
-                              title="重命名工作区"
+                              title={t("workspace.rename")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setRenamingId(ws.id);
@@ -262,7 +263,7 @@ export function WorkspaceSwitcher() {
                             </button>
                             <button
                               type="button"
-                              title="移除工作区"
+                              title={t("workspace.remove")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setOpen(false);
@@ -298,7 +299,7 @@ export function WorkspaceSwitcher() {
                     className="h-7 px-2 rounded-[6px] border border-vx-line bg-vx-surface hover:bg-vx-elevated text-[11px] text-vx-ink-soft hover:text-vx-ink inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   >
                     {entry.item.icon}
-                    <span className="truncate">{entry.item.title}</span>
+                    <span className="truncate">{resolveText(entry.item.title)}</span>
                   </button>
                 ))}
               </div>
@@ -309,17 +310,17 @@ export function WorkspaceSwitcher() {
 
       <ConfirmDialog
         open={Boolean(confirmRemoveWs)}
-        title="确认移除工作区"
+        title={t("workspace.confirmRemoveTitle")}
         description={
           confirmRemoveWs ? (
             <span>
-              即将从 Vexel 移除工作区{" "}
+              {t("workspace.confirmRemoveBefore")}
               <strong className="text-vx-ink">{confirmRemoveWs.name}</strong>
-              。源目录中的原始文件不会被删除，但该工作区在 Vexel 内的本地索引与关联历史记录将被一并清理。
+              {t("workspace.confirmRemoveAfter")}
             </span>
           ) : null
         }
-        confirmText="确认移除"
+        confirmText={t("workspace.confirmRemoveBtn")}
         danger
         busy={removingWs}
         onCancel={() => setConfirmRemoveWs(null)}
@@ -328,10 +329,10 @@ export function WorkspaceSwitcher() {
           setRemovingWs(true);
           try {
             await removeWorkspace(confirmRemoveWs.id);
-            pushToast("info", `已移除工作区：${confirmRemoveWs.name}`);
+            pushToast("info", t("workspace.removedToast", { name: confirmRemoveWs.name }));
             setConfirmRemoveWs(null);
           } catch (err) {
-            pushToast("error", `移除工作区失败: ${String(err)}`);
+            pushToast("error", t("workspace.removeFailed", { error: formatError(err) }));
           } finally {
             setRemovingWs(false);
           }

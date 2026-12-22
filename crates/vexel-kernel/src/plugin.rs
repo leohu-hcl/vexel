@@ -60,6 +60,29 @@ fn default_idle_timeout() -> u64 {
     300
 }
 
+fn default_locale_code() -> String {
+    "zh-CN".to_string()
+}
+
+fn default_locales_dir() -> String {
+    "locales".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginLocalesSpec {
+    #[serde(default = "default_locale_code")]
+    pub default: String,
+    #[serde(default)]
+    pub supported: Vec<String>,
+    #[serde(default = "default_locales_dir")]
+    pub dir: String,
+}
+
+/// Locale -> (manifest field path -> localized text), extracted from plugin `locales/*.json`
+/// `$manifest` sections or inline `manifestL10n` in `manifest.json`.
+pub type ManifestL10nMap = BTreeMap<String, BTreeMap<String, String>>;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContributionPoints {
@@ -105,6 +128,10 @@ pub struct PluginManifest {
     pub frontend: Option<FrontendEntry>,
     #[serde(default)]
     pub backend: Option<BackendRpcSpec>,
+    #[serde(default)]
+    pub locales: Option<PluginLocalesSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub manifest_l10n: ManifestL10nMap,
     #[serde(default)]
     pub activation_events: Vec<String>,
     #[serde(default)]

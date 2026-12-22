@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { Button } from "./Button";
+import { useUiKitMessages } from "../i18n";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -17,13 +18,16 @@ export function ConfirmDialog({
   open,
   title,
   description,
-  confirmText = "确认",
-  cancelText = "取消",
+  confirmText,
+  cancelText,
   danger = false,
   busy = false,
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
+  const uiMessages = useUiKitMessages();
+  const resolvedConfirm = confirmText ?? uiMessages.confirm;
+  const resolvedCancel = cancelText ?? uiMessages.cancel;
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -64,14 +68,14 @@ export function ConfirmDialog({
 
         <div className="px-5 py-3 border-t border-vx-line bg-vx-ground flex items-center justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={onCancel}>
-            {cancelText}
+            {resolvedCancel}
           </Button>
           <Button
             variant={danger ? "danger" : "primary"}
             disabled={busy}
             onClick={onConfirm}
           >
-            {confirmText}
+            {resolvedConfirm}
           </Button>
         </div>
       </div>

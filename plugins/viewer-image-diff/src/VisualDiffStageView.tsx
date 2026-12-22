@@ -59,11 +59,11 @@ const BG_CLASSES: Record<CanvasBg, string> = {
   light: "bg-[#d4d6dc]",
 };
 
-const BG_LABELS: Record<CanvasBg, string> = {
-  checker: "棋盘格",
-  studio: "中性灰",
-  dark: "纯黑底",
-  light: "浅灰底",
+const BG_LABEL_KEYS: Record<CanvasBg, string> = {
+  checker: "stage.bg.checker",
+  studio: "stage.bg.studio",
+  dark: "stage.bg.dark",
+  light: "stage.bg.light",
 };
 
 function formatBytes(bytes: number): string {
@@ -90,8 +90,54 @@ function getLargeThresholdMb(entry: AssetEntry | null): number {
   return typeof v === "number" && v > 0 ? v : 50;
 }
 
+function SlotErrorFallback({
+  ctx,
+  pluginId,
+  label,
+  errorMessage,
+  onRetry,
+  onDisablePlugin,
+}: {
+  ctx: PluginContext;
+  pluginId: string;
+  label: string;
+  errorMessage: string;
+  onRetry: () => void;
+  onDisablePlugin?: (pluginId: string) => void;
+}) {
+  const { t } = ctx.i18n.useTranslation();
+  return (
+    <div className="flex-1 h-full flex flex-col items-center justify-center gap-2.5 p-6 bg-vx-ground/92 text-center">
+      <AlertTriangle className="w-5 h-5 text-vx-danger" />
+      <div className="text-[12.5px] font-semibold text-vx-ink">
+        {t("slotError.title", { label })}
+      </div>
+      <div className="vx-mono text-[10.5px] text-vx-ink-muted">{pluginId}</div>
+      <div className="vx-mono text-[11px] text-vx-ink-soft max-w-md break-all">
+        {errorMessage}
+      </div>
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="secondary" onClick={onRetry}>
+          {t("slotError.retry")}
+        </Button>
+        {onDisablePlugin && (
+          <Button
+            size="sm"
+            variant="danger"
+            icon={<PowerOff className="w-3 h-3" />}
+            onClick={() => onDisablePlugin(pluginId)}
+          >
+            {t("slotError.disablePlugin")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 class SlotErrorBoundary extends Component<
   {
+    ctx: PluginContext;
     pluginId: string;
     label: string;
     onDisablePlugin?: (pluginId: string) => void;
@@ -116,31 +162,14 @@ class SlotErrorBoundary extends Component<
   render() {
     if (this.state.error) {
       return (
-        <div className="flex-1 h-full flex flex-col items-center justify-center gap-2.5 p-6 bg-vx-ground/92 text-center">
-          <AlertTriangle className="w-5 h-5 text-vx-danger" />
-          <div className="text-[12.5px] font-semibold text-vx-ink">
-            插件槽位异常：{this.props.label}
-          </div>
-          <div className="vx-mono text-[10.5px] text-vx-ink-muted">{this.props.pluginId}</div>
-          <div className="vx-mono text-[11px] text-vx-ink-soft max-w-md break-all">
-            {this.state.error.message}
-          </div>
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="secondary" onClick={() => this.setState({ error: null })}>
-              重试加载
-            </Button>
-            {this.props.onDisablePlugin && (
-              <Button
-                size="sm"
-                variant="danger"
-                icon={<PowerOff className="w-3 h-3" />}
-                onClick={() => this.props.onDisablePlugin?.(this.props.pluginId)}
-              >
-                禁用此插件
-              </Button>
-            )}
-          </div>
-        </div>
+        <SlotErrorFallback
+          ctx={this.props.ctx}
+          pluginId={this.props.pluginId}
+          label={this.props.label}
+          errorMessage={this.state.error.message}
+          onRetry={() => this.setState({ error: null })}
+          onDisablePlugin={this.props.onDisablePlugin}
+        />
       );
     }
     return this.props.children;
@@ -148,6 +177,9 @@ class SlotErrorBoundary extends Component<
 }
 
 export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
+  const { t, locale, formatNumber } = ctx.i18n.useTranslation();
+  const resolveText = (value: string | (() => string)) =>
+    typeof value === "function" ? value() : value;
   const [asset, setAsset] = useState<AssetEntry | null>(() => ctx.host.selection.getAsset());
   const [compare, setCompare] = useState<ComparePair | null>(() => ctx.host.selection.getCompare());
   const [inspectList, setInspectList] = useState<AssetEntry[]>(() =>
@@ -340,11 +372,12 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
 
   const backLabel = useMemo(() => {
     void contribTick;
-    if (!prevViewId) return "返回";
+    void locale;
+    if (!prevViewId) return t("stage.back");
     const prev = ctx.host.contributions.listViews().find((v) => v.id === prevViewId);
-    if (!prev) return "返回";
-    return `返回${prev.shortLabel ?? prev.title}`;
-  }, [prevViewId, contribTick, ctx]);
+    if (!prev) return t("stage.back");
+    return t("stage.backTo", { target: prev.shortLabel ?? prev.title });
+  }, [prevViewId, contribTick, ctx, t, locale]);
 
   // Keyboard shortcuts: Esc back/close, Left/Right prev/next asset, 1-4 diff modes, 0 reset view, Space flash old
   useEffect(() => {
@@ -465,7 +498,9 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
         if (alive) setPixelDiff(res);
       })
       .catch((err) => {
-        if (alive) ctx.host.toast("error", `像素差计算失败: ${String(err)}`);
+        if (alive) {
+          ctx.host.toast("error", ctx.i18n.t("stage.toast.pixelDiffFailed", { error: String(err) }));
+        }
       })
       .finally(() => {
         if (alive) setPixelLoading(false);
@@ -579,22 +614,27 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
       setImgError(false);
       setImgRetryTick((t) => t + 1);
       if (res.status === "up_to_date") {
-        ctx.host.toast("info", "本地大文件缓存已是最新，无需重复下载");
+        ctx.host.toast("info", t("stage.toast.largeCacheUpToDate"));
       } else if (res.status === "updated") {
         ctx.host.toast(
           "success",
-          `已更新本地大文件缓存 (${formatBytes(res.entry.sizeBytes)})${
-            res.oldShaRemoved ? `，已自动回收旧缓存 ${formatBytes(res.freedBytes)}` : ""
-          }`,
+          res.oldShaRemoved
+            ? t("stage.toast.largeCacheUpdatedFreed", {
+                size: formatBytes(res.entry.sizeBytes),
+                freed: formatBytes(res.freedBytes),
+              })
+            : t("stage.toast.largeCacheUpdated", {
+                size: formatBytes(res.entry.sizeBytes),
+              }),
         );
       } else {
         ctx.host.toast(
           "success",
-          `已下载到本地大文件缓存 (${formatBytes(res.entry.sizeBytes)})`,
+          t("stage.toast.largeCacheDownloaded", { size: formatBytes(res.entry.sizeBytes) }),
         );
       }
     } catch (err) {
-      ctx.host.toast("error", `下载到本地缓存失败: ${String(err)}`);
+      ctx.host.toast("error", t("stage.toast.largeCacheFailed", { error: String(err) }));
     } finally {
       activeTransferIdRef.current = null;
       setCachingLarge(false);
@@ -605,7 +645,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   const handleDownloadAsset = async (target: AssetEntry | null) => {
     if (!target || exporting) return;
     const defaultName = target.assetRef.relPath.split("/").pop() ?? target.assetRef.relPath;
-    const destPath = await ctx.host.saveFile("另存原文件副本到指定位置", defaultName);
+    const destPath = await ctx.host.saveFile(t("stage.saveCopyDialogTitle"), defaultName);
     if (!destPath) return;
     setExporting(true);
     try {
@@ -622,10 +662,13 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
       );
       ctx.host.toast(
         "success",
-        `已另存副本 (${formatBytes(res.sizeBytes)}) → ${res.destPath}`,
+        t("stage.toast.saveCopySuccess", {
+          size: formatBytes(res.sizeBytes),
+          destPath: res.destPath,
+        }),
       );
     } catch (err) {
-      ctx.host.toast("error", `另存副本失败: ${String(err)}`);
+      ctx.host.toast("error", t("stage.toast.saveCopyFailed", { error: String(err) }));
     } finally {
       setExporting(false);
     }
@@ -643,9 +686,9 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
       ctx.host.selection.setAsset(updated);
       setImgError(false);
       setImgRetryTick((t) => t + 1);
-      ctx.host.toast("success", `已拉取到本地 CAS 缓存：${target.assetRef.relPath}`);
+      ctx.host.toast("success", t("stage.toast.hydrateSuccess", { relPath: target.assetRef.relPath }));
     } catch (err) {
-      ctx.host.toast("error", `拉取到本地缓存失败: ${String(err)}`);
+      ctx.host.toast("error", t("stage.toast.hydrateFailed", { error: String(err) }));
     } finally {
       setHydrating(false);
     }
@@ -675,12 +718,12 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
         <aside className="w-[216px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col">
           <div className="h-9 px-3 border-b border-vx-line-strong flex items-center justify-between gap-2">
             <span className="vx-eyebrow text-vx-ink-soft">
-              差异清单 ({adhocDiff.items.length})
+              {t("stage.diffQueueTitle", { count: adhocDiff.items.length })}
             </span>
             <button
               type="button"
               onClick={() => setQueueOpen(false)}
-              title="收起差异清单"
+              title={t("stage.collapseDiffQueue")}
               className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120"
             >
               <PanelLeft className="w-3.5 h-3.5" />
@@ -737,7 +780,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 <button
                   type="button"
                   onClick={() => setQueueOpen(true)}
-                  title="展开差异清单"
+                  title={t("stage.expandDiffQueue")}
                   className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120"
                 >
                   <PanelLeft className="w-3.5 h-3.5" />
@@ -762,7 +805,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 <button
                   type="button"
                   disabled={inspectIdx <= 0}
-                  title="上一张 (←)"
+                  title={t("stage.prevAsset")}
                   onClick={() => ctx.host.selection.stepInspect(-1)}
                   className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors duration-120"
                 >
@@ -774,7 +817,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 <button
                   type="button"
                   disabled={inspectIdx >= inspectList.length - 1}
-                  title="下一张 (→)"
+                  title={t("stage.nextAsset")}
                   onClick={() => ctx.host.selection.stepInspect(1)}
                   className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors duration-120"
                 >
@@ -789,7 +832,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 <button
                   type="button"
                   disabled={adhocIdx <= 0}
-                  title="上一差异项 (←)"
+                  title={t("stage.prevDiffItem")}
                   onClick={() => stepAdhocDiff(-1)}
                   className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors duration-120"
                 >
@@ -801,7 +844,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 <button
                   type="button"
                   disabled={adhocIdx >= adhocDiff.items.length - 1}
-                  title="下一差异项 (→)"
+                  title={t("stage.nextDiffItem")}
                   onClick={() => stepAdhocDiff(1)}
                   className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors duration-120"
                 >
@@ -821,10 +864,10 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 onChange={setMode}
                 className="border-0 bg-transparent p-0"
                 options={[
-                  { value: "side", label: "并排", shortcut: "1" },
-                  { value: "wipe", label: "卷帘", shortcut: "2" },
-                  { value: "onion", label: "洋葱皮", shortcut: "3" },
-                  { value: "pixel", label: "像素差", shortcut: "4" },
+                  { value: "side", label: t("stage.mode.side"), shortcut: "1" },
+                  { value: "wipe", label: t("stage.mode.wipe"), shortcut: "2" },
+                  { value: "onion", label: t("stage.mode.onion"), shortcut: "3" },
+                  { value: "pixel", label: t("stage.mode.pixel"), shortcut: "4" },
                 ]}
               />
             </div>
@@ -857,7 +900,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                           : "text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06]"
                       }`}
                     >
-                      {viewer.title}
+                      {resolveText(viewer.title)}
                     </button>
                   );
                 })}
@@ -870,11 +913,11 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   <button
                     type="button"
                     onClick={() => ctx.host.selection.setPreviewOverride(null)}
-                    title="放弃自定义图层显隐并切回 Photoshop 原始合并图"
+                    title={t("stage.restoreCompositeTitle")}
                     className="h-6 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium text-[#ff8ab5] hover:bg-vx-guide/18 cursor-pointer whitespace-nowrap transition-colors duration-120"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    <span>还原合并图</span>
+                    <span>{t("stage.restoreComposite")}</span>
                   </button>
                   <span className="w-px h-3.5 bg-vx-line mx-0.5" />
                 </>
@@ -887,8 +930,8 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   onClick={() => void handleCacheLargeAsset(asset)}
                   title={
                     largeCacheState === "cached"
-                      ? "检查源端是否有变更；若有变更自动下载并覆盖本地大文件缓存"
-                      : "下载到本地大文件缓存（不留历史版本堆积，支持快速预览与 PSD 图层显隐）"
+                      ? t("stage.largeCacheCheckTitle")
+                      : t("stage.largeCacheDownloadTitle")
                   }
                   className={`h-6 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors duration-120 ${
                     largeCacheState === "stale"
@@ -909,12 +952,14 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   )}
                   <span>
                     {cachingLarge
-                      ? `下载中 ${(cacheProgress?.percent ?? 0).toFixed(0)}%`
+                      ? t("stage.largeCacheDownloading", {
+                          percent: (cacheProgress?.percent ?? 0).toFixed(0),
+                        })
                       : largeCacheState === "stale"
-                        ? "更新本地缓存"
+                        ? t("stage.largeCacheUpdate")
                         : largeCacheState === "cached"
-                          ? "已缓存 · 检查更新"
-                          : "下载到本地缓存"}
+                          ? t("stage.largeCacheCachedCheck")
+                          : t("stage.largeCacheDownload")}
                   </span>
                 </button>
               )}
@@ -924,7 +969,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   type="button"
                   disabled={hydrating}
                   onClick={() => void handleHydrateAsset(asset)}
-                  title="将快照版本实体补拉到本地 CAS"
+                  title={t("stage.hydrateTitle")}
                   className="h-6 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium text-[#8fd3ff] hover:bg-vx-studio/18 disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors duration-120"
                 >
                   {hydrating ? (
@@ -932,14 +977,14 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   ) : (
                     <HardDriveDownload className="w-3.5 h-3.5" />
                   )}
-                  <span>{hydrating ? "补拉中..." : "补拉版本实体"}</span>
+                  <span>{hydrating ? t("stage.hydrating") : t("stage.hydrateAction")}</span>
                 </button>
               )}
               <button
                 type="button"
                 disabled={exporting}
                 onClick={() => void handleDownloadAsset(asset)}
-                title="将原文件另存副本到本机任意目录"
+                title={t("stage.saveCopyTitle")}
                 className="h-6 px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[11px] font-medium text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors duration-120"
               >
                 {exporting ? (
@@ -947,7 +992,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 ) : (
                   <Download className="w-3.5 h-3.5" />
                 )}
-                <span>{exporting ? "导出中..." : "另存副本…"}</span>
+                <span>{exporting ? t("stage.exporting") : t("stage.saveCopy")}</span>
               </button>
             </div>
           </div>
@@ -961,8 +1006,8 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-vx-studio shrink-0" />
                 <span className="truncate">
                   {cacheProgress.phase === "finalizing"
-                    ? "校验并替换本地缓存…"
-                    : `下载到本地缓存 · ${singleFileName}`}
+                    ? t("stage.cacheProgressFinalizing")
+                    : t("stage.cacheProgressDownloading", { name: singleFileName })}
                 </span>
               </span>
               <span className="text-[#8fd3ff] shrink-0">{cacheProgress.percent.toFixed(1)}%</span>
@@ -986,20 +1031,20 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
         {!isDiffMode && !cacheProgress && asset && (
           largeCacheState === "stale" ? (
             <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 h-8 rounded-[10px] border border-vx-warn/45 bg-vx-hud/95 shadow-[0_10px_26px_rgba(0,0,0,0.45)] text-[11px] text-[#fde68a] whitespace-nowrap">
-              <span>源端大文件已更新 · 点击覆盖本地大文件缓存（不占多余空间）</span>
+              <span>{t("stage.noticeLargeCacheStale")}</span>
               <button
                 type="button"
                 disabled={cachingLarge}
                 onClick={() => void handleCacheLargeAsset(asset)}
                 className="text-vx-ink underline font-medium cursor-pointer disabled:opacity-50"
               >
-                立即更新
+                {t("stage.updateNow")}
               </button>
             </div>
           ) : largeCacheState === "uncached" && asset.kind === "psd" ? (
             <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 h-8 rounded-[10px] border border-vx-studio/35 bg-vx-hud/95 shadow-[0_10px_26px_rgba(0,0,0,0.45)] text-[11px] text-vx-ink-soft whitespace-nowrap">
               <span>
-                大文件 PSD 未缓存（&gt; {getLargeThresholdMb(asset)} MB）· 下载到本地缓存可秒开并支持图层显隐
+                {t("stage.noticeLargePsdUncached", { thresholdMb: getLargeThresholdMb(asset) })}
               </span>
               <button
                 type="button"
@@ -1007,12 +1052,12 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 onClick={() => void handleCacheLargeAsset(asset)}
                 className="text-[#8fd3ff] hover:underline font-medium cursor-pointer disabled:opacity-50"
               >
-                下载到缓存
+                {t("stage.downloadToCache")}
               </button>
             </div>
           ) : asset.metadataOnly ? (
             <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 h-8 rounded-[10px] border border-vx-studio/35 bg-vx-hud/95 shadow-[0_10px_26px_rgba(0,0,0,0.45)] text-[11px] text-vx-ink-soft whitespace-nowrap">
-              <span>大文件当前仅保留元数据，尚未缓存到本地</span>
+              <span>{t("stage.noticeMetadataOnly")}</span>
               {hasVersioning && asset.assetRef.revisionId && (
                 <button
                   type="button"
@@ -1020,7 +1065,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   onClick={() => void handleHydrateAsset(asset)}
                   className="text-[#8fd3ff] hover:underline font-medium cursor-pointer disabled:opacity-50"
                 >
-                  {hydrating ? "拉取中..." : "立即补拉实体"}
+                  {hydrating ? t("stage.fetching") : t("stage.hydrateNow")}
                 </button>
               )}
             </div>
@@ -1031,8 +1076,8 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
         {!isDiffMode && !asset ? (
           <EmptyState
             icon={<GitCompareArrows className="w-5 h-5" />}
-            title="视觉检视与 4 模式 Diff 舞台"
-            description="在「资产画廊」双击任意资产进入专业预览（图片 / PSD / Spine / 字体 / 序列帧 / 音视频 / 源码），或勾选 2 张图片进入并排 / 卷帘 / 洋葱皮 / RGBA 像素差对比。"
+            title={t("stage.emptyTitle")}
+            description={t("stage.emptyDescription")}
             action={
               hasLaunchpad ? (
                 <Button
@@ -1040,7 +1085,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   size="md"
                   onClick={() => void ctx.host.intents.invoke("workspace.openGallery")}
                 >
-                  前往资产画廊选择资产
+                  {t("stage.openGallery")}
                 </Button>
               ) : undefined
             }
@@ -1050,8 +1095,9 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
           <div className="flex-1 min-h-0 flex flex-col bg-vx-ground">
             <SlotErrorBoundary
               key={`${selectedViewer.pluginId}:${selectedViewer.viewer.id}:${asset.assetRef.relPath}`}
+              ctx={ctx}
               pluginId={selectedViewer.pluginId}
-              label={selectedViewer.viewer.title}
+              label={resolveText(selectedViewer.viewer.title)}
               onDisablePlugin={(pid) => void ctx.host.disablePlugin(pid)}
             >
               <selectedViewer.viewer.Component
@@ -1085,7 +1131,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 </span>
                 {activeOverride && (
                   <span className="vx-mono text-[10px] px-1.5 py-0.5 rounded-[4px] leading-none bg-vx-guide/20 text-[#ff8ab5]">
-                    {activeOverride.label ?? "图层实时合成"}
+                    {activeOverride.label ?? t("stage.liveLayerComposite")}
                   </span>
                 )}
                 {activeToolEntry && (
@@ -1096,7 +1142,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                         : "bg-vx-studio/18 text-[#67c2ff]"
                     }`}
                   >
-                    {activeToolEntry.tool.title}
+                    {resolveText(activeToolEntry.tool.title)}
                   </span>
                 )}
               </div>
@@ -1112,10 +1158,10 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   <div className="min-w-[320px] max-w-[440px] p-6 bg-vx-rail/95 border border-vx-line rounded-[10px] flex flex-col items-center gap-3 text-center">
                     <AlertTriangle className="w-5 h-5 text-vx-danger" />
                     <div className="text-[12.5px] font-medium text-vx-ink">
-                      当前无法直接解码预览该文件
+                      {t("stage.decodeErrorTitle")}
                     </div>
                     <div className="text-[11px] text-vx-ink-muted leading-relaxed">
-                      可能是文件未缓存到本地（如 NAS 离线或大文件仅索引元数据），或该文件不包含可解码的合成图像数据。你可以先下载到本地缓存或另存副本到本地查看。
+                      {t("stage.decodeErrorDescription")}
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                       {showLargeCacheControl && (
@@ -1132,7 +1178,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                           }
                           onClick={() => void handleCacheLargeAsset(asset)}
                         >
-                          下载到本地缓存
+                          {t("stage.largeCacheDownload")}
                         </Button>
                       )}
                       {hasVersioning && asset.metadataOnly && asset.assetRef.revisionId && (
@@ -1149,7 +1195,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                           }
                           onClick={() => void handleHydrateAsset(asset)}
                         >
-                          补拉版本实体
+                          {t("stage.hydrateAction")}
                         </Button>
                       )}
                       <Button
@@ -1159,7 +1205,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                         icon={<Download className="w-3.5 h-3.5 text-vx-studio" />}
                         onClick={() => void handleDownloadAsset(asset)}
                       >
-                        另存副本…
+                        {t("stage.saveCopy")}
                       </Button>
                       <Button
                         variant="ghost"
@@ -1170,7 +1216,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                           setImgRetryTick((t) => t + 1);
                         }}
                       >
-                        重试
+                        {t("stage.retry")}
                       </Button>
                     </div>
                   </div>
@@ -1199,8 +1245,9 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   return (
                     <SlotErrorBoundary
                       key={`${pluginId}:${tool.id}`}
+                      ctx={ctx}
                       pluginId={pluginId}
-                      label={tool.title}
+                      label={resolveText(tool.title)}
                       onDisablePlugin={(pid) => void ctx.host.disablePlugin(pid)}
                     >
                       <Overlay
@@ -1235,8 +1282,9 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               return (
                 <SlotErrorBoundary
                   key={`${pluginId}:${tool.id}`}
+                  ctx={ctx}
                   pluginId={pluginId}
-                  label={tool.title}
+                  label={resolveText(tool.title)}
                   onDisablePlugin={(pid) => void ctx.host.disablePlugin(pid)}
                 >
                   <Overlay
@@ -1257,7 +1305,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
           <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground/92 p-8 text-center">
             <div className="text-[13px] font-medium text-vx-ink">{asset.assetRef.relPath}</div>
             <div className="text-[11.5px] text-vx-ink-muted">
-              当前格式（{asset.kind.toUpperCase()}）暂无已启用的查看器插件。可在「插件管理器」中启用对应格式查看器，或直接下载原文件到本地打开。
+              {t("stage.noViewerDescription", { kind: asset.kind.toUpperCase() })}
             </div>
             <div className="flex items-center gap-2 pt-1">
               {hasVersioning && asset.metadataOnly && asset.assetRef.revisionId && (
@@ -1268,7 +1316,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   icon={<HardDriveDownload className="w-3.5 h-3.5 text-vx-studio" />}
                   onClick={() => void handleHydrateAsset(asset)}
                 >
-                  拉取到本地缓存
+                  {t("stage.fetchToLocalCache")}
                 </Button>
               )}
               <Button
@@ -1278,7 +1326,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 icon={<Download className="w-3.5 h-3.5" />}
                 onClick={() => void handleDownloadAsset(asset)}
               >
-                下载原文件到本地
+                {t("stage.downloadOriginal")}
               </Button>
             </div>
           </div>
@@ -1312,7 +1360,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                     className="max-w-[88%] max-h-[78%] object-contain select-none"
                   />
                 ) : (
-                  <span className="text-[12px] text-vx-ink-muted">（此侧无文件）</span>
+                  <span className="text-[12px] text-vx-ink-muted">{t("stage.noFileOnSide")}</span>
                 )}
                 {crosshair && (
                   <>
@@ -1413,7 +1461,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               />
             )}
             <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 h-8 rounded-[10px] border border-white/[0.11] bg-vx-hud shadow-[0_10px_26px_rgba(0,0,0,0.45)] flex items-center gap-3 text-[11px]">
-              <span className="text-vx-ink-soft">新版透明度</span>
+              <span className="text-vx-ink-soft">{t("stage.onionOpacity")}</span>
               <Slider
                 min={0}
                 max={100}
@@ -1424,7 +1472,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               <span className="vx-mono text-vx-ink w-9 text-right">
                 {flashOld ? "OLD" : `${Math.round(onionOpacity * 100)}%`}
               </span>
-              <span className="text-vx-ink-muted">长按 Space 闪看旧图</span>
+              <span className="text-vx-ink-muted">{t("stage.onionFlashHint")}</span>
             </div>
           </div>
         ) : (
@@ -1437,7 +1485,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
             className="flex-1 relative flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing"
           >
             <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 h-8 rounded-[10px] border border-white/[0.11] bg-vx-hud shadow-[0_10px_26px_rgba(0,0,0,0.45)] flex items-center gap-3 text-[11px]">
-              <span className="text-vx-ink-soft">色差容差</span>
+              <span className="text-vx-ink-soft">{t("pixelDiff.tolerance")}</span>
               <Slider
                 tone="guide"
                 min={0}
@@ -1449,7 +1497,11 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               <span className="vx-mono text-vx-ink w-6 text-right">{tolerance}</span>
               {pixelDiff && (
                 <span className="vx-mono text-[#ff8ab5]">
-                  变动 {pixelDiff.changedPct.toFixed(2)}% ({pixelDiff.changedPixels.toLocaleString()} px) · Max Δ {pixelDiff.maxChannelDelta}
+                  {t("pixelDiff.summary", {
+                    pct: pixelDiff.changedPct.toFixed(2),
+                    pixels: formatNumber(pixelDiff.changedPixels),
+                    delta: pixelDiff.maxChannelDelta,
+                  })}
                 </span>
               )}
             </div>
@@ -1457,7 +1509,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
             {pixelLoading ? (
               <div className="flex items-center gap-2 text-[12px] text-vx-ink-soft">
                 <Loader2 className="w-4 h-4 animate-spin text-vx-studio" />
-                <span>Rust 正在计算逐像素 RGBA 差异...</span>
+                <span>{t("pixelDiff.computing")}</span>
               </div>
             ) : pixelDiff ? (
               <img
@@ -1469,7 +1521,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 className="max-w-[82%] max-h-[76%] object-contain select-none"
               />
             ) : (
-              <span className="text-[12px] text-vx-ink-muted">需要左右两侧均为可解码图像才能计算像素差</span>
+              <span className="text-[12px] text-vx-ink-muted">{t("pixelDiff.needTwoImages")}</span>
             )}
           </div>
         )}
@@ -1480,21 +1532,21 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
             <FloatingHud>
               <HudButton active={pixelated} onClick={() => setPixelated((v) => !v)}>
                 <Grid3X3 className="w-3.5 h-3.5" />
-                <span>像素锐利</span>
+                <span>{t("stage.hud.pixelated")}</span>
               </HudButton>
-              <HudButton onClick={cycleBg} title="点击循环切换画布底色">
+              <HudButton onClick={cycleBg} title={t("stage.hud.cycleBgTitle")}>
                 <Palette className="w-3.5 h-3.5" />
-                <span>{BG_LABELS[bg]}</span>
+                <span>{t(BG_LABEL_KEYS[bg])}</span>
               </HudButton>
               <HudDivider />
               <HudButton
-                title="缩小"
+                title={t("stage.hud.zoomOut")}
                 onClick={() => setZoom((z) => Math.max(0.15, Number((z / 1.25).toFixed(3))))}
               >
                 <Minus className="w-3 h-3" />
               </HudButton>
               <HudButton
-                title="复位 1:1 视角 (0)"
+                title={t("stage.hud.resetView")}
                 onClick={() => {
                   setZoom(1);
                   setPan({ x: 0, y: 0 });
@@ -1503,7 +1555,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                 <span className="vx-mono text-[11px]">{Math.round(zoom * 100)}%</span>
               </HudButton>
               <HudButton
-                title="放大"
+                title={t("stage.hud.zoomIn")}
                 onClick={() => setZoom((z) => Math.min(16, Number((z * 1.25).toFixed(3))))}
               >
                 <Plus className="w-3 h-3" />
@@ -1515,6 +1567,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   <HudDivider />
                   {matchingCanvasTools.map((entry) => {
                     const active = activeToolId === entry.tool.id;
+                    const toolTitle = resolveText(entry.tool.title);
                     return (
                       <HudButton
                         key={`${entry.pluginId}:${entry.tool.id}`}
@@ -1522,13 +1575,13 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                         tone={entry.tool.tone ?? "default"}
                         title={
                           entry.tool.shortcut
-                            ? `${entry.tool.title} (${entry.tool.shortcut})`
-                            : entry.tool.title
+                            ? `${toolTitle} (${entry.tool.shortcut})`
+                            : toolTitle
                         }
                         onClick={() => toggleCanvasTool(entry)}
                       >
                         {entry.tool.icon}
-                        <span>{entry.tool.title}</span>
+                        <span>{toolTitle}</span>
                       </HudButton>
                     );
                   })}
@@ -1540,7 +1593,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
                   <HudDivider />
                   <HudButton onClick={() => ctx.host.selection.setCompare(null)}>
                     <Layers className="w-3.5 h-3.5" />
-                    <span>退出对比</span>
+                    <span>{t("stage.hud.exitCompare")}</span>
                   </HudButton>
                 </>
               )}
@@ -1553,6 +1606,7 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
 }
 
 export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
+  const { t } = ctx.i18n.useTranslation();
   const [asset, setAsset] = useState<AssetEntry | null>(() => ctx.host.selection.getAsset());
   const [compare, setCompare] = useState<ComparePair | null>(() => ctx.host.selection.getCompare());
   const [exporting, setExporting] = useState(false);
@@ -1613,19 +1667,27 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
       });
       ctx.host.selection.setAsset(res.entry);
       if (res.status === "up_to_date") {
-        ctx.host.toast("info", "本地缓存已是最新");
+        ctx.host.toast("info", t("telemetry.toast.cacheUpToDate"));
       } else if (res.status === "updated") {
         ctx.host.toast(
           "success",
-          `已更新本地缓存 (${formatBytes(res.entry.sizeBytes)})${
-            res.oldShaRemoved ? `，已替换旧缓存释放 ${formatBytes(res.freedBytes)}` : ""
-          }`,
+          res.oldShaRemoved
+            ? t("telemetry.toast.cacheUpdatedFreed", {
+                size: formatBytes(res.entry.sizeBytes),
+                freed: formatBytes(res.freedBytes),
+              })
+            : t("telemetry.toast.cacheUpdated", {
+                size: formatBytes(res.entry.sizeBytes),
+              }),
         );
       } else {
-        ctx.host.toast("success", `已下载到本地缓存 (${formatBytes(res.entry.sizeBytes)})`);
+        ctx.host.toast(
+          "success",
+          t("telemetry.toast.cacheDownloaded", { size: formatBytes(res.entry.sizeBytes) }),
+        );
       }
     } catch (err) {
-      ctx.host.toast("error", `下载到本地缓存失败: ${String(err)}`);
+      ctx.host.toast("error", t("telemetry.toast.cacheFailed", { error: String(err) }));
     } finally {
       transferIdRef.current = null;
       setCachingLarge(false);
@@ -1636,7 +1698,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
   const handleDownload = async () => {
     if (!target || exporting) return;
     const defaultName = target.assetRef.relPath.split("/").pop() ?? target.assetRef.relPath;
-    const destPath = await ctx.host.saveFile("另存原文件副本到指定位置", defaultName);
+    const destPath = await ctx.host.saveFile(t("stage.saveCopyDialogTitle"), defaultName);
     if (!destPath) return;
     setExporting(true);
     try {
@@ -1651,9 +1713,15 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
           destPath,
         },
       );
-      ctx.host.toast("success", `已另存副本 (${formatBytes(res.sizeBytes)}) → ${res.destPath}`);
+      ctx.host.toast(
+        "success",
+        t("stage.toast.saveCopySuccess", {
+          size: formatBytes(res.sizeBytes),
+          destPath: res.destPath,
+        }),
+      );
     } catch (err) {
-      ctx.host.toast("error", `另存副本失败: ${String(err)}`);
+      ctx.host.toast("error", t("stage.toast.saveCopyFailed", { error: String(err) }));
     } finally {
       setExporting(false);
     }
@@ -1669,9 +1737,12 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
         relPath: target.assetRef.relPath,
       });
       ctx.host.selection.setAsset(updated);
-      ctx.host.toast("success", `已补拉到本地 CAS 缓存：${target.assetRef.relPath}`);
+      ctx.host.toast(
+        "success",
+        t("telemetry.toast.hydrateSuccess", { relPath: target.assetRef.relPath }),
+      );
     } catch (err) {
-      ctx.host.toast("error", `补拉到本地缓存失败: ${String(err)}`);
+      ctx.host.toast("error", t("telemetry.toast.hydrateFailed", { error: String(err) }));
     } finally {
       setHydrating(false);
     }
@@ -1679,13 +1750,13 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
 
   return (
     <InspectorSection
-      title="Asset Telemetry"
+      title={t("inspector.telemetryTitle")}
       right={target ? <span className="vx-mono">{target.kind.toUpperCase()}</span> : null}
     >
       {!target ? (
         <div className="text-[11.5px] text-vx-ink-muted flex items-center gap-1.5">
           <Crosshair className="w-3.5 h-3.5" />
-          <span>选中任意资产查看实时参数</span>
+          <span>{t("telemetry.empty")}</span>
         </div>
       ) : (
         <div className="flex flex-col gap-2 text-[11.5px]">
@@ -1705,7 +1776,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
             </div>
           ) : null}
           <div className="flex justify-between text-vx-ink-soft">
-            <span>体积</span>
+            <span>{t("telemetry.size")}</span>
             <span className="vx-mono text-vx-ink">{formatBytes(target.sizeBytes)}</span>
           </div>
           <div className="flex justify-between text-vx-ink-soft">
@@ -1716,7 +1787,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
           </div>
           {cacheState && (
             <div className="flex items-center justify-between text-vx-ink-soft">
-              <span>大文件本地缓存</span>
+              <span>{t("telemetry.largeFileCache")}</span>
               <StatusPill
                 tone={
                   cacheState === "cached"
@@ -1727,17 +1798,17 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
                 }
               >
                 {cacheState === "cached"
-                  ? "已缓存"
+                  ? t("telemetry.cacheStatus.cached")
                   : cacheState === "stale"
-                    ? "源端有更新"
-                    : "未缓存"}
+                    ? t("telemetry.cacheStatus.stale")
+                    : t("telemetry.cacheStatus.uncached")}
               </StatusPill>
             </div>
           )}
           {!cacheState && target.metadataOnly && (
             <div className="flex items-center justify-between text-vx-ink-soft">
-              <span>本地缓存</span>
-              <StatusPill tone="synced">仅元数据</StatusPill>
+              <span>{t("telemetry.localCache")}</span>
+              <StatusPill tone="synced">{t("telemetry.metadataOnly")}</StatusPill>
             </div>
           )}
           {cacheProgress && (
@@ -1775,12 +1846,14 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
                 onClick={() => void handleCacheLarge()}
               >
                 {cachingLarge
-                  ? `下载到缓存中 ${(cacheProgress?.percent ?? 0).toFixed(0)}%`
+                  ? t("telemetry.largeCacheDownloading", {
+                      percent: (cacheProgress?.percent ?? 0).toFixed(0),
+                    })
                   : cacheState === "stale"
-                    ? "更新本地大文件缓存"
+                    ? t("telemetry.largeCacheUpdate")
                     : cacheState === "cached"
-                      ? "检查本地缓存更新"
-                      : "下载到本地大文件缓存"}
+                      ? t("telemetry.largeCacheCheckUpdate")
+                      : t("telemetry.largeCacheDownload")}
               </Button>
             )}
             <div className="flex gap-1.5">
@@ -1791,7 +1864,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
                 icon={<Sparkles className="w-3 h-3 text-vx-studio" />}
                 onClick={() => ctx.host.selection.openInspect(target)}
               >
-                舞台检视
+                {t("telemetry.inspectInStage")}
               </Button>
               <Button
                 variant="secondary"
@@ -1807,7 +1880,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
                 }
                 onClick={() => void handleDownload()}
               >
-                {exporting ? "导出中..." : "另存副本…"}
+                {exporting ? t("stage.exporting") : t("stage.saveCopy")}
               </Button>
             </div>
             {hasVersioning && target.metadataOnly && target.assetRef.revisionId && (
@@ -1825,7 +1898,7 @@ export function AssetTelemetryInspector({ ctx }: { ctx: PluginContext }) {
                 }
                 onClick={() => void handleHydrate()}
               >
-                {hydrating ? "正在补拉实体..." : "补拉快照版本实体"}
+                {hydrating ? t("telemetry.hydrating") : t("telemetry.hydrateRevision")}
               </Button>
             )}
           </div>

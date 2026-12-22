@@ -1,0 +1,14 @@
+{
+  "$manifest": {
+    "name": "Git 仓库版本桥接（示例 Tier 2 Sidecar .vpkg）",
+    "description": "通过独立 JSON-RPC 2.0 进程外 Sidecar 接入本机 Git 仓库，按提交历史生成跨版本 Diff 并直接调用 Vexel 原生 4 模式视觉 Diff 舞台（零 Base64 传输）。",
+    "contributes": {
+      "activityRail": {
+        "ext-git-bridge": { "title": "Git 桥接 (Sidecar)" }
+      },
+      "commands": {
+        "ext.git-bridge.open": { "title": "打开外部插件：Git 仓库版本桥接 (Tier 2 Sidecar)" }
+      }
+    }
+  }
+}

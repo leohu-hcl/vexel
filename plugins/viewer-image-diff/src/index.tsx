@@ -6,8 +6,8 @@ export const viewerImageDiffPlugin: VexelPlugin = {
   activate(ctx) {
     ctx.registerActivityRail({
       id: "image-diff",
-      title: "检视舞台",
-      shortLabel: "舞台",
+      title: ctx.i18n.bind("view.title"),
+      shortLabel: ctx.i18n.bind("view.shortLabel"),
       roles: ["stage"],
       handlesIntents: ["asset.openStage"],
       icon: <GitCompareArrows className="w-4 h-4" />,
@@ -17,15 +17,15 @@ export const viewerImageDiffPlugin: VexelPlugin = {
 
     ctx.registerInspectorPanel({
       id: "image-diff.telemetry",
-      title: "Asset Telemetry",
+      title: ctx.i18n.bind("inspector.telemetryTitle"),
       order: 10,
       Component: () => <AssetTelemetryInspector ctx={ctx} />,
     });
 
     ctx.registerCommand({
       id: "diff.focusStage",
-      title: "视觉 Diff：聚焦检视与对比舞台",
-      category: "Viewer",
+      title: ctx.i18n.bind("command.focusStage"),
+      category: ctx.i18n.bind("command.catViewer"),
       shortcut: "1-4",
       run: () => ctx.host.focusView("image-diff"),
     });

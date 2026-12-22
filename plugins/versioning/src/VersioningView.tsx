@@ -33,15 +33,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatTime(ms: number): string {
-  const d = new Date(ms);
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mi = String(d.getMinutes()).padStart(2, "0");
-  return `${mm}-${dd} ${hh}:${mi}`;
-}
-
 function isDimensionChanged(item: DiffEntry): boolean {
   const o = item.oldAsset;
   const n = item.newAsset;
@@ -50,6 +41,7 @@ function isDimensionChanged(item: DiffEntry): boolean {
 }
 
 export function VersioningView({ ctx }: { ctx: PluginContext }) {
+  const { t, locale, formatDate, formatNumber } = ctx.i18n.useTranslation();
   const [workspaces, setWorkspaces] = useState<WorkspaceConfig[]>(() => ctx.host.workspaces.list());
   const [activeWsId, setActiveWsId] = useState<string | null>(() => ctx.host.workspaces.activeId());
 
@@ -130,12 +122,12 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
           setDiffResult(null);
         }
       } catch (err) {
-        ctx.host.toast("error", `加载快照时间轴失败: ${String(err)}`);
+        ctx.host.toast("error", t("timeline.loadFailed", { error: String(err) }));
       } finally {
         setLoading(false);
       }
     },
-    [ctx, fromSel, toSel],
+    [ctx, fromSel, locale, t, toSel],
   );
 
   useEffect(() => {
@@ -156,14 +148,14 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
       await ctx.host.call("snapshot", "attach", {
         workspaceId: activeWs.id,
         createInitialSnapshot: true,
-        initialNote: "启用本地 CAS 快照（初始基线）",
+        initialNote: t("timeline.initialNote"),
       });
       await ctx.host.workspaces.refresh();
       ctx.host.workspaces.setActive(activeWs.id);
-      ctx.host.toast("success", `已为「${activeWs.name}」启用本地 CAS 快照并生成 r001 基线`);
+      ctx.host.toast("success", t("timeline.attachSuccess", { name: activeWs.name }));
       await reloadAll(activeWs.id, "empty", "latest");
     } catch (err) {
-      ctx.host.toast("error", `启用本地快照失败: ${String(err)}`);
+      ctx.host.toast("error", t("timeline.attachFailed", { error: String(err) }));
     } finally {
       setWorking(false);
     }
@@ -181,13 +173,18 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
       if (p.hasChanges) {
         ctx.host.toast(
           "info",
-          `检测到变更：新增 ${p.added} / 修改 ${p.modified} / 重命名 ${p.renamed} / 删除 ${p.deleted}`,
+          t("timeline.scanChangesFound", {
+            added: p.added,
+            modified: p.modified,
+            renamed: p.renamed,
+            deleted: p.deleted,
+          }),
         );
       } else {
-        ctx.host.toast("success", "源目录与最新快照完全一致，暂无新增变更");
+        ctx.host.toast("success", t("timeline.scanNoChanges"));
       }
     } catch (err) {
-      ctx.host.toast("error", `扫描变更失败: ${String(err)}`);
+      ctx.host.toast("error", t("timeline.scanFailed", { error: String(err) }));
     } finally {
       setWorking(false);
     }
@@ -199,22 +196,27 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
     try {
       const res = await ctx.host.call<SnapshotCreateResult>("snapshot", "create", {
         workspaceId: activeWs.id,
-        note: snapNote.trim() || "手动拍摄快照",
+        note: snapNote.trim() || t("timeline.manualSnapshotNote"),
         triggerKind: "manual",
       });
       if (!res.created) {
-        ctx.host.toast("info", "与最新快照相比无文件变化，跳过空快照");
+        ctx.host.toast("info", t("timeline.snapshotSkipped"));
       } else if (res.revision) {
         setSnapNote("");
         setPreview(null);
         ctx.host.toast(
           "success",
-          `已生成快照 ${res.revision.id}（新增对象 ${res.newBlobs} / 去重复用 ${res.dedupBlobs}，${res.durationMs}ms）`,
+          t("timeline.snapshotCreated", {
+            id: res.revision.id,
+            newBlobs: res.newBlobs,
+            dedupBlobs: res.dedupBlobs,
+            ms: res.durationMs,
+          }),
         );
         await reloadAll(activeWs.id, fromSel, "latest");
       }
     } catch (err) {
-      ctx.host.toast("error", `创建快照失败: ${String(err)}`);
+      ctx.host.toast("error", t("timeline.snapshotFailed", { error: String(err) }));
     } finally {
       setWorking(false);
     }
@@ -224,10 +226,10 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
     if (!activeWs) return;
     try {
       await ctx.host.call("snapshot", "setBaseline", { workspaceId: activeWs.id, revId });
-      ctx.host.toast("success", `已将 ${revId} 锁定为当前基线`);
+      ctx.host.toast("success", t("timeline.baselineSet", { revId }));
       await reloadAll(activeWs.id, fromSel, toSel);
     } catch (err) {
-      ctx.host.toast("error", `设置基线失败: ${String(err)}`);
+      ctx.host.toast("error", t("timeline.baselineFailed", { error: String(err) }));
     }
   };
 
@@ -240,10 +242,10 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
         revId: diffResult.toRev.id,
         relPath: item.relPath,
       });
-      ctx.host.toast("success", `已按需补拉大文件实体到 CAS：${item.relPath}`);
+      ctx.host.toast("success", t("timeline.hydrateSuccess", { path: item.relPath }));
       await reloadAll(activeWs.id, fromSel, toSel);
     } catch (err) {
-      ctx.host.toast("error", `补拉实体失败: ${String(err)}`);
+      ctx.host.toast("error", t("timeline.hydrateFailed", { error: String(err) }));
     } finally {
       setHydratingPath(null);
     }
@@ -280,12 +282,25 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
     }
   }, [activeWs?.id, fromSel, toSel, filterKind, query]);
 
+  const filterTabs = useMemo<[ChangeFilter, string][]>(() => {
+    if (!diffResult) return [];
+    void locale;
+    return [
+      ["all", t("timeline.filterAll", { count: formatNumber(diffResult.stats.total) })],
+      ["modified", t("timeline.filterModified", { count: formatNumber(diffResult.stats.modified) })],
+      ["added", t("timeline.filterAdded", { count: formatNumber(diffResult.stats.added) })],
+      ["renamed", t("timeline.filterRenamed", { count: formatNumber(diffResult.stats.renamed) })],
+      ["deleted", t("timeline.filterDeleted", { count: formatNumber(diffResult.stats.deleted) })],
+      ["dim", t("timeline.filterDimChanged", { count: formatNumber(diffResult.stats.dimensionChanged) })],
+    ];
+  }, [diffResult, formatNumber, locale, t]);
+
   if (!activeWs) {
     return (
       <EmptyState
         icon={<History className="w-5 h-5" />}
-        title="CAS 快照与版本时间轴"
-        description="先在「资产画廊」打开任意目录或在「NAS 源」绑定共享目录，即可启用 SHA-256 去重快照、基线锁定与跨版本视觉 Diff。"
+        title={t("timeline.emptyNoWsTitle")}
+        description={t("timeline.emptyNoWsDesc")}
         action={
           canMountWorkspace ? (
             <Button
@@ -293,7 +308,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
               size="md"
               onClick={() => void ctx.host.intents.invoke("workspace.mount")}
             >
-              前往挂载工作区
+              {t("timeline.mountWorkspaceBtn")}
             </Button>
           ) : undefined
         }
@@ -308,17 +323,17 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
       <aside className="w-[248px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col overflow-hidden">
         <div className="h-10 px-3 border-b border-vx-line-strong flex items-center justify-between gap-2 shrink-0">
           <span className="vx-eyebrow truncate">
-            版本快照
+            {t("timeline.sidebarTitle")}
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
             {stats && isVersioned && (
               <span className="vx-mono text-[10px] text-vx-ink-muted">
-                CAS {formatBytes(stats.casTotalBytes)}
+                {t("badge.cas")} {formatBytes(stats.casTotalBytes)}
               </span>
             )}
             <button
               type="button"
-              title="收起时间轴侧栏"
+              title={t("timeline.collapseSidebar")}
               onClick={() => setSidebarOpen(false)}
               className="w-5 h-5 rounded-[4px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120"
             >
@@ -332,10 +347,10 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
             <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3.5 flex flex-col gap-2.5">
               <div className="flex items-center gap-2 text-[12.5px] font-medium text-vx-ink">
                 <Sparkles className="w-4 h-4 text-vx-studio" />
-                <span>当前本地目录未启用快照</span>
+                <span>{t("timeline.unversionedTitle")}</span>
               </div>
               <p className="text-[11.5px] text-vx-ink-soft leading-relaxed">
-                原地挂接通用 CAS 快照引擎（不修改源目录文件），立即可拍摄版本快照、锁定交付基线、追踪重命名 ⇄ 与跨版本像素 Diff。
+                {t("timeline.unversionedDesc")}
               </p>
               <Button
                 variant="primary"
@@ -344,7 +359,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                 icon={working ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
                 onClick={handleAttachLocalSnapshot}
               >
-                {working ? "正在生成初始基线..." : "一键启用本地快照版本管理"}
+                {working ? t("timeline.enablingBaselineBtn") : t("timeline.enableSnapshotBtn")}
               </Button>
             </div>
           </div>
@@ -358,7 +373,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                 onKeyDown={(e) => {
                   if (e.key === "Enter") void handleCreateSnapshot();
                 }}
-                placeholder="快照说明（如：登录页二轮交付）"
+                placeholder={t("timeline.notePlaceholder")}
                 className="h-7 text-[11.5px]"
               />
               <div className="flex gap-1.5">
@@ -376,7 +391,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                   }
                   onClick={handleCreateSnapshot}
                 >
-                  打快照
+                  {t("timeline.takeSnapshotBtn")}
                 </Button>
                 <Button
                   variant="secondary"
@@ -385,15 +400,15 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                   icon={<RefreshCw className="w-3.5 h-3.5" />}
                   onClick={handleScanPreview}
                 >
-                  扫描变更
+                  {t("timeline.scanChangesBtn")}
                 </Button>
               </div>
             </div>
 
             {/* Revision Timeline */}
             <div className="px-3 pt-2.5 pb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.06em] text-vx-ink-muted">
-              <span>Timeline ({revisions.length})</span>
-              <span className="vx-mono">{stats?.casBlobCount ?? 0} blobs</span>
+              <span>{t("timeline.listHeading", { count: revisions.length })}</span>
+              <span className="vx-mono">{t("timeline.blobCount", { count: stats?.casBlobCount ?? 0 })}</span>
             </div>
             <div className="flex-1 overflow-y-auto px-2 pb-3 flex flex-col gap-1">
               {revisions.map((rev) => {
@@ -416,17 +431,22 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                         {rev.isBaseline && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[4px] bg-vx-accent/25 text-[#b5bdf8] text-[9.5px] font-medium">
                             <Pin className="w-2.5 h-2.5" />
-                            基线
+                            {t("timeline.baselineBadge")}
                           </span>
                         )}
                         {rev.triggerKind === "auto_ingest" && (
                           <span className="px-1 py-0.5 rounded-[3px] bg-white/[0.06] text-vx-ink-muted text-[9.5px]">
-                            自动
+                            {t("timeline.autoBadge")}
                           </span>
                         )}
                       </div>
                       <span className="vx-mono text-[10px] text-vx-ink-muted shrink-0">
-                        {formatTime(rev.createdMs)}
+                        {formatDate(rev.createdMs, {
+                          month: "2-digit",
+                          day: "2-digit",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
                       </span>
                     </div>
 
@@ -442,7 +462,9 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                         {rev.added > 0 && <span className="text-[#6ee7b7]">+{rev.added}</span>}
                         {rev.renamed > 0 && <span className="text-[#8fd3ff]">⇄{rev.renamed}</span>}
                         {rev.deleted > 0 && <span className="text-[#fca5a5]">-{rev.deleted}</span>}
-                        <span className="text-vx-ink-muted">· {rev.totalFiles}项</span>
+                        <span className="text-vx-ink-muted">
+                          · {t("timeline.itemCount", { count: rev.totalFiles })}
+                        </span>
                       </div>
                       {!rev.isBaseline && (
                         <button
@@ -453,7 +475,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                           }}
                           className="text-[10px] text-vx-ink-muted hover:text-vx-studio cursor-pointer"
                         >
-                          设基线
+                          {t("timeline.setBaselineBtn")}
                         </button>
                       )}
                     </div>
@@ -475,7 +497,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
               {!sidebarOpen && (
                 <button
                   type="button"
-                  title="展开时间轴侧栏"
+                  title={t("timeline.expandSidebar")}
                   onClick={() => setSidebarOpen(true)}
                   className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-vx-ink-soft hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120 shrink-0"
                 >
@@ -489,13 +511,13 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                 disabled={!isVersioned || revisions.length === 0}
                 className="vx-mono h-7"
               >
-                <option value="baseline">[基线] Baseline</option>
-                <option value="prev">上一版</option>
-                <option value="empty">空 (全部文件)</option>
+                <option value="baseline">{t("timeline.optionBaseline")}</option>
+                <option value="prev">{t("timeline.optionPrev")}</option>
+                <option value="empty">{t("timeline.optionEmpty")}</option>
                 {revisions.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.label}
-                    {r.isBaseline ? " [基线]" : ""}
+                    {r.isBaseline ? ` [${t("timeline.baselineBadge")}]` : ""}
                   </option>
                 ))}
               </Select>
@@ -507,11 +529,11 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                 disabled={!isVersioned || revisions.length === 0}
                 className="vx-mono h-7"
               >
-                <option value="latest">最新</option>
+                <option value="latest">{t("timeline.optionLatest")}</option>
                 {revisions.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.label}
-                    {r.isBaseline ? " [基线]" : ""}
+                    {r.isBaseline ? ` [${t("timeline.baselineBadge")}]` : ""}
                   </option>
                 ))}
               </Select>
@@ -526,7 +548,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                   setToSel("latest");
                 }}
               >
-                基线 → 最新
+                {t("timeline.baselineToLatestBtn")}
               </Button>
             </>
           }
@@ -536,7 +558,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
               <Input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="筛选变更路径…"
+                placeholder={t("timeline.filterPlaceholder")}
                 className="h-7 pl-8 w-48 text-[11.5px]"
               />
             </div>
@@ -547,14 +569,21 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
         {preview && preview.hasChanges && (
           <div className="px-4 py-2 bg-vx-studio/12 border-b border-vx-studio/30 flex items-center justify-between gap-3 text-[11.5px]">
             <div className="flex items-center gap-2 text-vx-ink">
-              <StatusPill tone="synced">待入库变更</StatusPill>
+              <StatusPill tone="synced">{t("timeline.pendingChangesPill")}</StatusPill>
               <span className="vx-mono text-[11px]">
-                新增 +{preview.added} · 修改 ~{preview.modified} · 重命名 ⇄{preview.renamed} · 删除 -{preview.deleted}
-                {preview.skippedUnstable > 0 ? ` · 防半图跳过 ${preview.skippedUnstable}` : ""}
+                {t("timeline.pendingSummary", {
+                  added: preview.added,
+                  modified: preview.modified,
+                  renamed: preview.renamed,
+                  deleted: preview.deleted,
+                })}
+                {preview.skippedUnstable > 0
+                  ? ` · ${t("timeline.pendingSkippedUnstable", { count: preview.skippedUnstable })}`
+                  : ""}
               </span>
             </div>
             <Button size="sm" variant="studio" disabled={working} onClick={handleCreateSnapshot}>
-              立即入库为新快照
+              {t("timeline.commitSnapshotBtn")}
             </Button>
           </div>
         )}
@@ -563,16 +592,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
         {diffResult && (
           <div className="h-9 px-4 border-b border-vx-line bg-vx-ground flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-1">
-              {(
-                [
-                  ["all", `全部 (${diffResult.stats.total})`],
-                  ["modified", `修改 (${diffResult.stats.modified})`],
-                  ["added", `新增 (${diffResult.stats.added})`],
-                  ["renamed", `重命名 ⇄ (${diffResult.stats.renamed})`],
-                  ["deleted", `删除 (${diffResult.stats.deleted})`],
-                  ["dim", `尺寸变化 (${diffResult.stats.dimensionChanged})`],
-                ] as [ChangeFilter, string][]
-              ).map(([k, lbl]) => (
+              {filterTabs.map(([k, lbl]) => (
                 <button
                   key={k}
                   type="button"
@@ -588,7 +608,10 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
               ))}
             </div>
             <span className="vx-mono text-[10.5px] text-vx-ink-muted">
-              {diffResult.fromRev?.label ?? "∅"} → {diffResult.toRev.label} · 点击任意行进入 4 模式视觉 Diff
+              {t("timeline.diffHint", {
+                from: diffResult.fromRev?.label ?? "∅",
+                to: diffResult.toRev.label,
+              })}
             </span>
           </div>
         )}
@@ -598,17 +621,17 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
           {loading ? (
             <div className="h-full flex items-center justify-center gap-2 text-[12px] text-vx-ink-muted">
               <Loader2 className="w-4 h-4 animate-spin text-vx-studio" />
-              <span>计算跨版本累积变更清单...</span>
+              <span>{t("timeline.computingDiff")}</span>
             </div>
           ) : !isVersioned ? (
             <div className="h-full flex items-center justify-center text-[12px] text-vx-ink-muted">
-              在左侧点击「一键启用本地快照版本管理」即可解锁跨版本对比与基线追踪
+              {t("timeline.unversionedHint")}
             </div>
           ) : filteredItems.length === 0 ? (
             <div className="h-full flex items-center justify-center text-[12px] text-vx-ink-muted">
               {revisions.length === 0
-                ? "暂无快照记录，点击左侧「打快照」创建首个基线 r001"
-                : "所选版本区间内无符合条件的变更"}
+                ? t("timeline.noRevisionsHint")
+                : t("timeline.noMatchingChanges")}
             </div>
           ) : (
             <div
@@ -644,8 +667,8 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                         ctx.host.selection.openCompare({
                           left: item.oldAsset ?? null,
                           right: item.newAsset ?? null,
-                          leftLabel: `${diffResult?.fromRev?.label ?? "旧版"}`,
-                          rightLabel: `${diffResult?.toRev.label ?? "新版"}`,
+                          leftLabel: diffResult?.fromRev?.label ?? t("timeline.fallbackOldLabel"),
+                          rightLabel: diffResult?.toRev.label ?? t("timeline.fallbackNewLabel"),
                           title: item.relPath,
                         });
                       }}
@@ -700,7 +723,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                           </div>
                           {item.prevRelPath && (
                             <div className="vx-mono text-[10px] text-vx-ink-muted truncate">
-                              原路径: {item.prevRelPath}
+                              {t("timeline.prevPath", { path: item.prevRelPath })}
                             </div>
                           )}
                         </div>
@@ -724,7 +747,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
                               void handleHydrate(item);
                             }}
                           >
-                            补拉实体
+                            {t("timeline.hydrateBtn")}
                           </Button>
                         )}
                         <span className="vx-mono text-[10.5px] text-vx-ink-muted w-24 text-right">

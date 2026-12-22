@@ -47,6 +47,10 @@ pub struct AppUpdateProgress {
     pub percent: f64,
     pub bytes_per_sec: u64,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_params: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -541,6 +545,8 @@ where
                         percent: 100.0,
                         bytes_per_sec: 0,
                         message: "已命中本地校验通过的安装包，可直接安装".into(),
+                        message_key: Some("updater.cachedReady".into()),
+                        message_params: None,
                     });
                     return Ok(DownloadedUpdateResult {
                         file_path: dest_path.to_string_lossy().to_string(),
@@ -577,6 +583,16 @@ where
             } else {
                 format!("网络波动，正在第 {} 次重试下载…", attempt + 1)
             },
+            message_key: Some(if attempt == 0 {
+                "updater.connecting".into()
+            } else {
+                "updater.retrying".into()
+            }),
+            message_params: Some(if attempt == 0 {
+                serde_json::json!({ "fileName": clean_name })
+            } else {
+                serde_json::json!({ "attempt": attempt + 1 })
+            }),
         });
 
         let mut cmd = Command::new(curl_bin());
@@ -635,6 +651,8 @@ where
                             percent: (pct * 10.0).round() / 10.0,
                             bytes_per_sec: bps,
                             message: format!("正在下载 {clean_name}…"),
+                            message_key: Some("updater.downloading".into()),
+                            message_params: Some(serde_json::json!({ "fileName": clean_name })),
                         });
                     }
                     std::thread::sleep(Duration::from_millis(120));
@@ -668,6 +686,8 @@ where
                 percent: 100.0,
                 bytes_per_sec: (final_size as f64 / elapsed) as u64,
                 message: "下载完成".into(),
+                message_key: Some("updater.downloaded".into()),
+                message_params: None,
             });
             download_ok = true;
             break;
@@ -696,6 +716,8 @@ where
             percent: 100.0,
             bytes_per_sec: 0,
             message: "正在校验 SHA-256 完整性…".into(),
+            message_key: Some("updater.verifying".into()),
+            message_params: None,
         });
         let actual = compute_file_sha256(&tmp_path)?;
         if actual != *expected {
@@ -712,6 +734,11 @@ where
                 percent: 100.0,
                 bytes_per_sec: 0,
                 message: err.clone(),
+                message_key: Some("updater.sha256Mismatch".into()),
+                message_params: Some(serde_json::json!({
+                    "expected": &expected[..expected.len().min(12)],
+                    "actual": &actual[..actual.len().min(12)],
+                })),
             });
             return Err(err);
         }
@@ -737,6 +764,12 @@ where
         } else {
             "下载完成，可以开始安装".into()
         },
+        message_key: Some(if sha256_verified {
+            "updater.readyVerified".into()
+        } else {
+            "updater.ready".into()
+        }),
+        message_params: None,
     });
 
     Ok(DownloadedUpdateResult {

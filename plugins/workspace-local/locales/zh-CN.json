@@ -1,0 +1,165 @@
+{
+  "$manifest": {
+    "name": "本地目录与零配置启动台",
+    "description": "免建库直连本地美术目录、层级目录树与临时双图/双目录对比会话。"
+  },
+  "view": {
+    "title": "资产画廊",
+    "shortLabel": "画廊"
+  },
+  "source": {
+    "local": "本地目录",
+    "adhoc": "临时对比"
+  },
+  "action": {
+    "openFolder": "打开本地目录",
+    "compareFiles": "双图对比",
+    "compareFolders": "双目录对比"
+  },
+  "command": {
+    "catWorkspace": "工作区",
+    "catDiff": "对比",
+    "openFolder": "打开本地美术目录（零配置直连）",
+    "compareFiles": "临时对比 2 张本地图片（4 模式 Diff）",
+    "compareFolders": "临时对比 2 个本地文件夹（自动配对差异）"
+  },
+  "dialog": {
+    "pickArtFolder": "选择本地美术目录",
+    "pickTwoImages": "选择 2 张图片进行 4 模式视觉对比",
+    "pickLeftFolder": "选择旧版目录（Left / Base）",
+    "pickRightFolder": "选择新版目录（Right / Head）"
+  },
+  "toast": {
+    "mountedFolder": "已挂载本地目录：{name}（{count} 项）",
+    "openFolderFailed": "打开目录失败: {error}",
+    "enableDiffPluginFirst": "请先在插件管理器中启用「图像画廊与 4 模式视觉 Diff」插件",
+    "pickTwoFilesHint": "请一次选择 2 个文件进行对比",
+    "adhocPairCreated": "已创建临时双图对比：{name}",
+    "adhocFailed": "创建对比失败: {error}",
+    "folderDiffDone": "目录对比完成：发现 {count} 项差异",
+    "folderDiffFailed": "目录对比失败: {error}"
+  },
+  "gallery": {
+    "empty": {
+      "badge": "Vexel · 零配置即开即用",
+      "taglineWithDiff": "Local Source · 60fps Virtual Grid · 4-Mode Diff",
+      "tagline": "Local Source · 60fps Virtual Grid",
+      "titleWithDiff": "打开任意美术目录，或直接拉起视觉对比",
+      "title": "打开任意本地美术目录",
+      "subtitleWithDiff": "不拷贝文件、不占用额外硬盘、无需配置 NAS：本地目录秒开万级资产缩略图画廊，选中任意 2 项或直接挑 2 个文件/目录即可进入 4 模式像素级 Diff。",
+      "subtitle": "不拷贝文件、不占用额外硬盘：直连本地磁盘秒开万级资产缩略图画廊与目录树检索。",
+      "cardOpenFolderTitle": "打开本地美术目录",
+      "cardOpenFolderDesc": "Rayon 并发极速索引 PNG / PSD / SVG / TGA / EXR / Spine / 字体。",
+      "cardCompareFilesTitle": "对比 2 张本地图片",
+      "cardCompareFilesDesc": "无需建库，秒开并排 / 卷帘 / 洋葱皮 / RGBA 像素差高亮。",
+      "cardCompareFoldersTitle": "对比 2 个本地文件夹",
+      "cardCompareFoldersDesc": "自动配对新旧交付目录变更，逐图键盘巡检核对。",
+      "footerFormats": "FORMATS · PNG · PSD/PSB · SPINE 3.8–4.3 · TTF/OTF · TGA · EXR · MP4",
+      "footerShortcuts": "CTRL+K 命令面板 · CTRL+\\ 切换检视器"
+    },
+    "tree": {
+      "heading": "目录 ({count})",
+      "expandAll": "全部展开子目录",
+      "collapseAll": "全部收起子目录",
+      "includeSubdirs": "含子目录",
+      "currentDirOnly": "仅当前层",
+      "collapseSidebar": "收起目录树侧栏",
+      "allRoot": "全部根目录",
+      "collapseFolder": "收起目录",
+      "expandFolder": "展开目录"
+    },
+    "toolbar": {
+      "expandSidebar": "展开目录树侧栏",
+      "searchPlaceholder": "搜索文件名或路径…",
+      "compareSelectedTwo": "对比选中 2 项",
+      "selectedCount": "已选 {count} 项",
+      "selectedTooMany": "已选 {count} 项（限 2 项对比）",
+      "clearSelection": "清空已勾选条目",
+      "viewGrid": "缩略图网格视图",
+      "viewList": "紧凑列表视图",
+      "rescan": "重新扫描当前工作区目录"
+    },
+    "filter": {
+      "all": "全部",
+      "image": "图片",
+      "psd": "PSD",
+      "spine": "Spine",
+      "font": "字体"
+    },
+    "sort": {
+      "label": "资产排序方式",
+      "byPath": "按路径",
+      "bySize": "按体积",
+      "byResolution": "按分辨率",
+      "byMtime": "按修改时间"
+    },
+    "status": {
+      "rootDir": "(根目录)",
+      "summary": "{workspace} / {dir} · 显示 {shown} / {total} 项 · {size}",
+      "cardSizeAria": "缩略图卡片尺寸",
+      "diffHint": "· 勾选 2 项即可 Diff"
+    },
+    "card": {
+      "inspectTooltip": "全屏检视"
+    },
+    "list": {
+      "scanning": "正在并发索引本地目录...",
+      "noResults": "当前筛选条件下没有资产"
+    },
+    "contextMenu": {
+      "inspectInStage": "在舞台检视",
+      "cacheDownload": "下载到本地大文件缓存",
+      "cacheUpdate": "更新本地缓存 (检查并替换)",
+      "cacheCheckUpdate": "检查本地缓存更新",
+      "cacheEvict": "清除该文件本地缓存",
+      "saveCopy": "另存副本到指定位置…",
+      "checkForCompare": "勾选用于对比",
+      "uncheckForCompare": "取消对比勾选",
+      "compareWith": "与 {name} 对比",
+      "copyRelativePath": "复制相对路径",
+      "copyAbsolutePath": "复制本机绝对路径",
+      "relativePathLabel": "相对路径",
+      "absolutePathLabel": "绝对路径"
+    },
+    "largeCache": {
+      "badgeCached": "已缓存",
+      "badgeStale": "有更新",
+      "badgeUncached": "未缓存",
+      "tooltipCached": "已下载到本地大文件缓存",
+      "tooltipStale": "源端文件已更新，可重新下载覆盖本地缓存",
+      "tooltipUncached": "大于 {thresholdMb} MB，尚未下载到本地大文件缓存",
+      "modalTitleStale": "源端大文件 PSD 已更新",
+      "modalTitleUncached": "下载大文件 PSD 到本地缓存",
+      "modalDescStale": "检测到源文件大小或修改时间已变化。确认后将重新下载并自动覆盖本地大文件缓存，旧缓存对象会自动清理，不占用多余空间。",
+      "modalDescUncached": "该 PSD 超过工作区大文件阈值（{thresholdMb} MB）。确认后将下载到本地单槽缓存（不留多版本堆积，后续更新自动覆盖），支持秒开预览与完整图层显隐。",
+      "phaseFinalizing": "校验 SHA-256 并写入索引…",
+      "phaseCopying": "正在流式下载到本地缓存…",
+      "btnSkipPreview": "跳过，直接预览",
+      "btnCancel": "取消",
+      "btnDownloading": "下载中…",
+      "btnUpdateAndOpen": "更新缓存并打开",
+      "btnDownloadAndOpen": "确认下载并打开"
+    },
+    "dialogs": {
+      "pickDirectArtFolder": "选择要直连浏览的本地美术目录",
+      "saveCopyTitle": "另存原文件副本到指定位置"
+    },
+    "toast": {
+      "rescanFailed": "重新扫描目录失败: {error}",
+      "scanFailed": "扫描目录失败: {error}",
+      "cacheTransferBusy": "当前已有大文件正在下载到本地缓存，请稍候",
+      "cacheUpToDate": "本地缓存已是最新：{name}",
+      "cacheUpdated": "已更新本地缓存 ({size})",
+      "cacheUpdatedFreed": "已更新本地缓存 ({size})，已自动替换旧缓存释放 {freed}",
+      "cacheDownloaded": "已下载到本地缓存 ({size})",
+      "cacheDownloadFailed": "下载到本地缓存失败: {error}",
+      "cacheEvicted": "已清除本地大文件缓存",
+      "cacheEvictedFreed": "已清除本地大文件缓存，释放 {freed}",
+      "cacheEvictFailed": "清除大文件缓存失败: {error}",
+      "copied": "已复制{label}：{value}",
+      "clipboardFailed": "写入剪贴板失败",
+      "savedCopy": "已另存副本 ({size}) → {path}",
+      "saveCopyFailed": "另存副本失败: {error}"
+    }
+  }
+}

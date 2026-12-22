@@ -126,6 +126,26 @@ for (const dirName of pluginDirs) {
   fs.writeFileSync(vpkgPath, archiveBuf);
 
   const sha256 = crypto.createHash("sha256").update(archiveBuf).digest("hex");
+  const i18n = {};
+  if (manifest.locales) {
+    const locDir = path.join(dirPath, manifest.locales.dir || "locales");
+    for (const loc of manifest.locales.supported || []) {
+      const locFile = path.join(locDir, `${loc}.json`);
+      if (!fs.existsSync(locFile)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(locFile, "utf8"));
+        const m = parsed.$manifest;
+        if (m && typeof m === "object") {
+          const entry = {};
+          if (typeof m.name === "string") entry.name = m.name;
+          if (typeof m.description === "string") entry.description = m.description;
+          if (Object.keys(entry).length > 0) i18n[loc] = entry;
+        }
+      } catch {
+        // ignore invalid locale file
+      }
+    }
+  }
   marketplacePlugins.push({
     id: manifest.id,
     name: manifest.name,
@@ -137,6 +157,7 @@ for (const dirName of pluginDirs) {
     downloadUrl: `./${vpkgName}`,
     sha256,
     tags: [manifest.tier === "external_bridge" ? "Tier 2 Sidecar" : "Tier 1 ESM", "Official Example"],
+    ...(Object.keys(i18n).length > 0 ? { i18n } : {}),
   });
 
   console.log(`[packed] ${vpkgName} (${archiveBuf.length} bytes, sha256=${sha256.slice(0, 12)}…)`);

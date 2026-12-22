@@ -286,11 +286,143 @@ function checkSdkPurity() {
   pass(`SDK purity verified across ${files.length} file(s) (zero domain DTO leakage)`);
 }
 
+// ============================================================================
+// 6. i18n Catalog Integrity & Placeholder Parity Gate
+// ============================================================================
+function flattenLocaleObj(obj, prefix = "", out = {}) {
+  for (const [k, v] of Object.entries(obj)) {
+    const next = prefix ? `${prefix}.${k}` : k;
+    if (typeof v === "string") {
+      out[next] = v;
+    } else if (v && typeof v === "object" && !Array.isArray(v)) {
+      flattenLocaleObj(v, next, out);
+    }
+  }
+  return out;
+}
+
+function extractPlaceholders(str) {
+  const found = new Set();
+  for (const m of str.matchAll(/\{([a-zA-Z0-9_.-]+)\}/g)) {
+    found.add(m[1]);
+  }
+  return [...found].sort();
+}
+
+const PLURAL_SUFFIX_RE = /_(zero|one|two|few|many|other)$/;
+
+function checkLocaleBundleSet(label, dirPath, baseLocale, supportedLocales) {
+  const basePath = path.join(dirPath, `${baseLocale}.json`);
+  if (!fs.existsSync(basePath)) {
+    fail("i18n", `${label} missing base locale file '${rel(basePath)}'`);
+    return 0;
+  }
+
+  let baseFlat;
+  try {
+    baseFlat = flattenLocaleObj(JSON.parse(fs.readFileSync(basePath, "utf8")));
+  } catch (err) {
+    fail("i18n", `invalid JSON in ${rel(basePath)}: ${err.message}`);
+    return 0;
+  }
+
+  let checkedFiles = 1;
+  for (const loc of supportedLocales) {
+    if (loc === baseLocale) continue;
+    const locPath = path.join(dirPath, `${loc}.json`);
+    if (!fs.existsSync(locPath)) {
+      fail("i18n", `${label} declares locale '${loc}' but missing '${rel(locPath)}'`);
+      continue;
+    }
+    let flat;
+    try {
+      flat = flattenLocaleObj(JSON.parse(fs.readFileSync(locPath, "utf8")));
+    } catch (err) {
+      fail("i18n", `invalid JSON in ${rel(locPath)}: ${err.message}`);
+      continue;
+    }
+    checkedFiles += 1;
+
+    for (const [key, baseVal] of Object.entries(baseFlat)) {
+      if (!(key in flat)) {
+        fail("i18n", `${rel(locPath)} is missing translation key '${key}'`);
+        continue;
+      }
+      const baseParams = extractPlaceholders(baseVal);
+      const locParams = extractPlaceholders(flat[key]);
+      if (baseParams.join(",") !== locParams.join(",")) {
+        fail(
+          "i18n",
+          `${rel(locPath)} key '${key}' placeholder mismatch: expected {${baseParams.join(", ")}}, got {${locParams.join(", ")}}`,
+        );
+      }
+    }
+
+    for (const key of Object.keys(flat)) {
+      if (key in baseFlat) continue;
+      // Allow language-specific plural variants (e.g. `foo_one` / `foo_other`) when base key `foo` exists
+      const stem = key.replace(PLURAL_SUFFIX_RE, "");
+      if (stem !== key && stem in baseFlat) {
+        const baseParams = extractPlaceholders(baseFlat[stem]);
+        const locParams = extractPlaceholders(flat[key]);
+        if (baseParams.join(",") !== locParams.join(",")) {
+          fail(
+            "i18n",
+            `${rel(locPath)} plural key '${key}' placeholder mismatch: expected {${baseParams.join(", ")}}, got {${locParams.join(", ")}}`,
+          );
+        }
+        continue;
+      }
+      fail("i18n", `${rel(locPath)} has stale/extra key '${key}' absent from ${baseLocale}.json`);
+    }
+  }
+  return checkedFiles;
+}
+
+function checkI18nCatalogs() {
+  let totalFiles = 0;
+
+  // 1. Desktop host catalogs
+  totalFiles += checkLocaleBundleSet(
+    "desktop host",
+    path.join(ROOT, "apps/desktop/src/locales"),
+    "zh-CN",
+    ["zh-CN", "en"],
+  );
+
+  // 2. Built-in plugins & example plugins declaring `locales`
+  const roots = [path.join(ROOT, "plugins"), path.join(ROOT, "examples/plugins")];
+  let pluginSets = 0;
+  for (const rootDir of roots) {
+    if (!fs.existsSync(rootDir)) continue;
+    for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const manifestFile = path.join(rootDir, entry.name, "manifest.json");
+      if (!fs.existsSync(manifestFile)) continue;
+      let data;
+      try {
+        data = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+      } catch {
+        continue;
+      }
+      if (!data.locales) continue;
+      const baseLocale = data.locales.default || "zh-CN";
+      const supported = Array.isArray(data.locales.supported) ? data.locales.supported : [baseLocale];
+      const locDir = path.join(rootDir, entry.name, data.locales.dir || "locales");
+      totalFiles += checkLocaleBundleSet(data.id || entry.name, locDir, baseLocale, supported);
+      pluginSets += 1;
+    }
+  }
+
+  pass(`i18n catalog integrity & placeholder parity verified across ${totalFiles} locale files (host + ${pluginSets} localized plugins)`);
+}
+
 checkRustDag();
 checkManifests();
 checkDesktopHostPurity();
 checkFrontendPluginIsolation();
 checkSdkPurity();
+checkI18nCatalogs();
 
 for (const ok of checks) {
   console.log(`  [PASS] ${ok}`);

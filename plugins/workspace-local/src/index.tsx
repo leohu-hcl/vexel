@@ -5,8 +5,10 @@ import { LocalWorkspaceView } from "./LocalWorkspaceView";
 
 export const workspaceLocalPlugin: VexelPlugin = {
   activate(ctx) {
+    const t = ctx.i18n.t;
+
     const openLocalFolder = async () => {
-      const picked = await ctx.host.pickFolder("选择本地美术目录");
+      const picked = await ctx.host.pickFolder(t("dialog.pickArtFolder"));
       if (!picked) return;
       try {
         const res = await ctx.host.call<{ workspace: WorkspaceConfig; scan: LocalScanResult }>(
@@ -17,20 +19,23 @@ export const workspaceLocalPlugin: VexelPlugin = {
         await ctx.host.workspaces.refresh();
         ctx.host.workspaces.setActive(res.workspace.id);
         ctx.host.focusView("launchpad");
-        ctx.host.toast("success", `已挂载本地目录：${res.workspace.name}（${res.scan.totalFiles} 项）`);
+        ctx.host.toast(
+          "success",
+          t("toast.mountedFolder", { name: res.workspace.name, count: res.scan.totalFiles }),
+        );
       } catch (err) {
-        ctx.host.toast("error", `打开目录失败: ${String(err)}`);
+        ctx.host.toast("error", t("toast.openFolderFailed", { error: String(err) }));
       }
     };
 
     const compareLocalFiles = async () => {
       if (!ctx.host.intents.canHandle("asset.openStage")) {
-        ctx.host.toast("info", "请先在插件管理器中启用「图像画廊与 4 模式视觉 Diff」插件");
+        ctx.host.toast("info", t("toast.enableDiffPluginFirst"));
         return;
       }
-      const files = await ctx.host.pickFiles("选择 2 张图片进行 4 模式视觉对比", true);
+      const files = await ctx.host.pickFiles(t("dialog.pickTwoImages"), true);
       if (files.length < 2) {
-        if (files.length === 1) ctx.host.toast("info", "请一次选择 2 个文件进行对比");
+        if (files.length === 1) ctx.host.toast("info", t("toast.pickTwoFilesHint"));
         return;
       }
       try {
@@ -51,20 +56,20 @@ export const workspaceLocalPlugin: VexelPlugin = {
             title: res.workspace.name,
           });
         }
-        ctx.host.toast("success", `已创建临时双图对比：${res.workspace.name}`);
+        ctx.host.toast("success", t("toast.adhocPairCreated", { name: res.workspace.name }));
       } catch (err) {
-        ctx.host.toast("error", `创建对比失败: ${String(err)}`);
+        ctx.host.toast("error", t("toast.adhocFailed", { error: String(err) }));
       }
     };
 
     const compareLocalFolders = async () => {
       if (!ctx.host.intents.canHandle("asset.openStage")) {
-        ctx.host.toast("info", "请先在插件管理器中启用「图像画廊与 4 模式视觉 Diff」插件");
+        ctx.host.toast("info", t("toast.enableDiffPluginFirst"));
         return;
       }
-      const left = await ctx.host.pickFolder("选择旧版目录（Left / Base）");
+      const left = await ctx.host.pickFolder(t("dialog.pickLeftFolder"));
       if (!left) return;
-      const right = await ctx.host.pickFolder("选择新版目录（Right / Head）");
+      const right = await ctx.host.pickFolder(t("dialog.pickRightFolder"));
       if (!right) return;
       try {
         const res = await ctx.host.call<{ workspace: WorkspaceConfig; diff: AdhocDiffSummary }>(
@@ -86,16 +91,16 @@ export const workspaceLocalPlugin: VexelPlugin = {
         } else {
           void ctx.host.intents.invoke("asset.openStage");
         }
-        ctx.host.toast("success", `目录对比完成：发现 ${res.diff.items.length} 项差异`);
+        ctx.host.toast("success", t("toast.folderDiffDone", { count: res.diff.items.length }));
       } catch (err) {
-        ctx.host.toast("error", `目录对比失败: ${String(err)}`);
+        ctx.host.toast("error", t("toast.folderDiffFailed", { error: String(err) }));
       }
     };
 
     ctx.registerActivityRail({
       id: "launchpad",
-      title: "资产画廊",
-      shortLabel: "画廊",
+      title: ctx.i18n.bind("view.title"),
+      shortLabel: ctx.i18n.bind("view.shortLabel"),
       roles: ["gallery"],
       handlesIntents: ["workspace.openGallery", "workspace.mount"],
       icon: <FolderOpen className="w-4 h-4" />,
@@ -105,13 +110,13 @@ export const workspaceLocalPlugin: VexelPlugin = {
 
     ctx.registerWorkspaceSourceMeta({
       kind: "local",
-      title: "本地目录",
+      title: ctx.i18n.bind("source.local"),
       icon: <FolderOpen className="w-3.5 h-3.5 shrink-0 text-vx-studio" />,
     });
 
     ctx.registerWorkspaceSourceMeta({
       kind: "adhoc",
-      title: "临时对比",
+      title: ctx.i18n.bind("source.adhoc"),
       icon: <GitCompareArrows className="w-3.5 h-3.5 shrink-0 text-vx-accent" />,
       onSelect: () => {
         void ctx.host.intents.invoke("asset.openStage");
@@ -120,7 +125,7 @@ export const workspaceLocalPlugin: VexelPlugin = {
 
     ctx.registerWorkspaceAction({
       id: "local.open-folder",
-      title: "打开本地目录",
+      title: ctx.i18n.bind("action.openFolder"),
       icon: <FolderPlus className="w-3.5 h-3.5 text-vx-studio shrink-0" />,
       order: 10,
       primary: true,
@@ -129,7 +134,7 @@ export const workspaceLocalPlugin: VexelPlugin = {
 
     ctx.registerWorkspaceAction({
       id: "local.compare-files",
-      title: "双图对比",
+      title: ctx.i18n.bind("action.compareFiles"),
       icon: <GitCompareArrows className="w-3.5 h-3.5 text-vx-accent shrink-0" />,
       order: 30,
       when: () => ctx.host.intents.canHandle("asset.openStage"),
@@ -138,7 +143,7 @@ export const workspaceLocalPlugin: VexelPlugin = {
 
     ctx.registerWorkspaceAction({
       id: "local.compare-folders",
-      title: "双目录对比",
+      title: ctx.i18n.bind("action.compareFolders"),
       icon: <Database className="w-3.5 h-3.5 text-vx-ink-soft shrink-0" />,
       order: 40,
       when: () => ctx.host.intents.canHandle("asset.openStage"),
@@ -147,23 +152,23 @@ export const workspaceLocalPlugin: VexelPlugin = {
 
     ctx.registerCommand({
       id: "local.openFolder",
-      title: "打开本地美术目录（零配置直连）",
-      category: "Workspace",
+      title: ctx.i18n.bind("command.openFolder"),
+      category: ctx.i18n.bind("command.catWorkspace"),
       shortcut: "Ctrl O",
       run: openLocalFolder,
     });
 
     ctx.registerCommand({
       id: "local.compareFiles",
-      title: "临时对比 2 张本地图片（4 模式 Diff）",
-      category: "Diff",
+      title: ctx.i18n.bind("command.compareFiles"),
+      category: ctx.i18n.bind("command.catDiff"),
       run: compareLocalFiles,
     });
 
     ctx.registerCommand({
       id: "local.compareFolders",
-      title: "临时对比 2 个本地文件夹（自动配对差异）",
-      category: "Diff",
+      title: ctx.i18n.bind("command.compareFolders"),
+      category: ctx.i18n.bind("command.catDiff"),
       run: compareLocalFolders,
     });
   },

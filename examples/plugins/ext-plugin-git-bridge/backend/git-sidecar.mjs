@@ -6,6 +6,11 @@ import readline from "node:readline";
 const PLUGIN_DIR = process.env.VEXEL_PLUGIN_DIR || process.cwd();
 const CACHE_ROOT = path.join(PLUGIN_DIR, ".cache");
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "tga", "psd"]);
+let currentLocale = process.env.VEXEL_LOCALE || "zh-CN";
+
+function msg(zh, en) {
+  return currentLocale.toLowerCase().startsWith("en") ? en : zh;
+}
 
 function runGit(repoPath, args, encoding = "utf8") {
   return execFileSync("git", args, {
@@ -25,13 +30,13 @@ function handleMethod(method, params = {}) {
   switch (method) {
     case "git.ping": {
       const version = execFileSync("git", ["--version"], { encoding: "utf8", windowsHide: true }).trim();
-      return { ok: true, gitVersion: version, pid: process.pid, protocol: "jsonrpc-stdio" };
+      return { ok: true, gitVersion: version, pid: process.pid, protocol: "jsonrpc-stdio", locale: currentLocale };
     }
 
     case "git.listCommits": {
       const repoPath = String(params.repoPath || "").trim();
       if (!repoPath || !fs.existsSync(repoPath)) {
-        throw new Error(`Git 仓库路径不存在: ${repoPath}`);
+        throw new Error(msg(`Git 仓库路径不存在: ${repoPath}`, `Git repository path does not exist: ${repoPath}`));
       }
       const limit = Math.min(Math.max(Number(params.limit) || 30, 1), 100);
       const raw = runGit(repoPath, [
@@ -56,7 +61,7 @@ function handleMethod(method, params = {}) {
       const fromRev = String(params.fromRev || "").trim();
       const toRev = String(params.toRev || "HEAD").trim();
       if (!repoPath || !fromRev || !toRev) {
-        throw new Error("缺少 repoPath / fromRev / toRev 参数");
+        throw new Error(msg("缺少 repoPath / fromRev / toRev 参数", "Missing required parameters: repoPath / fromRev / toRev"));
       }
       const raw = runGit(repoPath, ["diff", "--name-status", "-M", fromRev, toRev]);
       const items = [];
@@ -92,7 +97,7 @@ function handleMethod(method, params = {}) {
       const rev = String(params.rev || "").trim();
       const relPath = String(params.relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
       if (!repoPath || !rev || !relPath) {
-        throw new Error("缺少 repoPath / rev / relPath 参数");
+        throw new Error(msg("缺少 repoPath / rev / relPath 参数", "Missing required parameters: repoPath / rev / relPath"));
       }
       const safeRev = rev.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 16);
       const buf = runGit(repoPath, ["show", `${rev}:${relPath}`], "buffer");
@@ -126,6 +131,12 @@ rl.on("line", (line) => {
     return;
   }
   const id = req.id;
+  if (id === undefined) {
+    if (req.method === "vexel/localeChanged" && typeof req.params?.locale === "string") {
+      currentLocale = req.params.locale;
+    }
+    return;
+  }
   try {
     const result = handleMethod(req.method, req.params || {});
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");

@@ -1,0 +1,136 @@
+{
+  "$manifest": {
+    "name": "图像画廊与 4 模式视觉 Diff",
+    "description": "60fps 虚拟化资产网格、单图检视台与并排/卷帘/洋葱皮/像素差专业对比。"
+  },
+  "view": {
+    "title": "检视舞台",
+    "shortLabel": "舞台"
+  },
+  "inspector": {
+    "telemetryTitle": "资产参数"
+  },
+  "command": {
+    "catViewer": "检视器",
+    "focusStage": "视觉 Diff：聚焦检视与对比舞台"
+  },
+  "pixelDiff": {
+    "tolerance": "色差容差",
+    "summary": "变动 {pct}% ({pixels} px) · Max Δ {delta}",
+    "computing": "Rust 正在计算逐像素 RGBA 差异...",
+    "needTwoImages": "需要左右两侧均为可解码图像才能计算像素差"
+  },
+  "slotError": {
+    "title": "插件槽位异常：{label}",
+    "retry": "重试加载",
+    "disablePlugin": "禁用此插件"
+  },
+  "stage": {
+    "bg": {
+      "checker": "棋盘格",
+      "studio": "中性灰",
+      "dark": "纯黑底",
+      "light": "浅灰底"
+    },
+    "mode": {
+      "side": "并排",
+      "wipe": "卷帘",
+      "onion": "洋葱皮",
+      "pixel": "像素差"
+    },
+    "hud": {
+      "pixelated": "像素锐利",
+      "cycleBgTitle": "点击循环切换画布底色",
+      "zoomOut": "缩小",
+      "resetView": "复位 1:1 视角 (0)",
+      "zoomIn": "放大",
+      "exitCompare": "退出对比"
+    },
+    "toast": {
+      "pixelDiffFailed": "像素差计算失败：{error}",
+      "largeCacheUpToDate": "本地大文件缓存已是最新，无需重复下载",
+      "largeCacheUpdated": "已更新本地大文件缓存 ({size})",
+      "largeCacheUpdatedFreed": "已更新本地大文件缓存 ({size})，已自动回收旧缓存 {freed}",
+      "largeCacheDownloaded": "已下载到本地大文件缓存 ({size})",
+      "largeCacheFailed": "下载到本地缓存失败：{error}",
+      "saveCopySuccess": "已另存副本 ({size}) → {destPath}",
+      "saveCopyFailed": "另存副本失败：{error}",
+      "hydrateSuccess": "已拉取到本地 CAS 缓存：{relPath}",
+      "hydrateFailed": "拉取到本地缓存失败：{error}"
+    },
+    "back": "返回",
+    "backTo": "返回{target}",
+    "diffQueueTitle": "差异清单 ({count})",
+    "collapseDiffQueue": "收起差异清单",
+    "expandDiffQueue": "展开差异清单",
+    "prevAsset": "上一张 (←)",
+    "nextAsset": "下一张 (→)",
+    "prevDiffItem": "上一差异项 (←)",
+    "nextDiffItem": "下一差异项 (→)",
+    "restoreCompositeTitle": "放弃自定义图层显隐并切回 Photoshop 原始合并图",
+    "restoreComposite": "还原合并图",
+    "largeCacheCheckTitle": "检查源端是否有变更；若有变更自动下载并覆盖本地大文件缓存",
+    "largeCacheDownloadTitle": "下载到本地大文件缓存（不留历史版本堆积，支持快速预览与 PSD 图层显隐）",
+    "largeCacheDownloading": "下载中 {percent}%",
+    "largeCacheUpdate": "更新本地缓存",
+    "largeCacheCachedCheck": "已缓存 · 检查更新",
+    "largeCacheDownload": "下载到本地缓存",
+    "hydrateTitle": "将快照版本实体补拉到本地 CAS",
+    "hydrating": "补拉中...",
+    "hydrateAction": "补拉版本实体",
+    "saveCopyDialogTitle": "另存原文件副本到指定位置",
+    "saveCopyTitle": "将原文件另存副本到本机任意目录",
+    "exporting": "导出中...",
+    "saveCopy": "另存副本…",
+    "cacheProgressFinalizing": "校验并替换本地缓存…",
+    "cacheProgressDownloading": "下载到本地缓存 · {name}",
+    "noticeLargeCacheStale": "源端大文件已更新 · 点击覆盖本地大文件缓存（不占多余空间）",
+    "updateNow": "立即更新",
+    "noticeLargePsdUncached": "大文件 PSD 未缓存（> {thresholdMb} MB）· 下载到本地缓存可秒开并支持图层显隐",
+    "downloadToCache": "下载到缓存",
+    "noticeMetadataOnly": "大文件当前仅保留元数据，尚未缓存到本地",
+    "fetching": "拉取中...",
+    "hydrateNow": "立即补拉实体",
+    "emptyTitle": "视觉检视与 4 模式 Diff 舞台",
+    "emptyDescription": "在「资产画廊」双击任意资产进入专业预览（图片 / PSD / Spine / 字体 / 序列帧 / 音视频 / 源码），或勾选 2 张图片进入并排 / 卷帘 / 洋葱皮 / RGBA 像素差对比。",
+    "openGallery": "前往资产画廊选择资产",
+    "liveLayerComposite": "图层实时合成",
+    "decodeErrorTitle": "当前无法直接解码预览该文件",
+    "decodeErrorDescription": "可能是文件未缓存到本地（如 NAS 离线或大文件仅索引元数据），或该文件不包含可解码的合成图像数据。你可以先下载到本地缓存或另存副本到本地查看。",
+    "retry": "重试",
+    "noViewerDescription": "当前格式（{kind}）暂无已启用的查看器插件。可在「插件管理器」中启用对应格式查看器，或直接下载原文件到本地打开。",
+    "fetchToLocalCache": "拉取到本地缓存",
+    "downloadOriginal": "下载原文件到本地",
+    "noFileOnSide": "（此侧无文件）",
+    "onionOpacity": "新版透明度",
+    "onionFlashHint": "长按 Space 闪看旧图"
+  },
+  "telemetry": {
+    "empty": "选中任意资产查看实时参数",
+    "size": "体积",
+    "largeFileCache": "大文件本地缓存",
+    "localCache": "本地缓存",
+    "metadataOnly": "仅元数据",
+    "cacheStatus": {
+      "cached": "已缓存",
+      "stale": "源端有更新",
+      "uncached": "未缓存"
+    },
+    "largeCacheDownloading": "下载到缓存中 {percent}%",
+    "largeCacheUpdate": "更新本地大文件缓存",
+    "largeCacheCheckUpdate": "检查本地缓存更新",
+    "largeCacheDownload": "下载到本地大文件缓存",
+    "inspectInStage": "舞台检视",
+    "hydrating": "正在补拉实体...",
+    "hydrateRevision": "补拉快照版本实体",
+    "toast": {
+      "cacheUpToDate": "本地缓存已是最新",
+      "cacheUpdated": "已更新本地缓存 ({size})",
+      "cacheUpdatedFreed": "已更新本地缓存 ({size})，已替换旧缓存释放 {freed}",
+      "cacheDownloaded": "已下载到本地缓存 ({size})",
+      "cacheFailed": "下载到本地缓存失败：{error}",
+      "hydrateSuccess": "已补拉到本地 CAS 缓存：{relPath}",
+      "hydrateFailed": "补拉到本地缓存失败：{error}"
+    }
+  }
+}

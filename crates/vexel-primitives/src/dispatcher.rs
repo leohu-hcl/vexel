@@ -428,6 +428,8 @@ mod tests {
             description: String::new(),
             frontend: None,
             backend: None,
+            locales: None,
+            manifest_l10n: Default::default(),
             activation_events: vec![],
             capabilities: caps,
             contributes: ContributionPoints::default(),

@@ -10,20 +10,12 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatTimeShort(ms: number): string {
-  const d = new Date(ms);
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mi = String(d.getMinutes()).padStart(2, "0");
-  return `${mm}-${dd} ${hh}:${mi}`;
-}
-
 export function FileHistoryInspector({
   ctx,
   workspace,
   asset,
 }: InspectorPanelProps & { ctx: PluginContext }) {
+  const { t, formatDate } = ctx.i18n.useTranslation();
   const [points, setPoints] = useState<FileHistoryPoint[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -61,18 +53,22 @@ export function FileHistoryInspector({
 
   return (
     <InspectorSection
-      title="File Evolution"
-      right={<span className="vx-mono text-[10px]">{points.length} 版</span>}
+      title={t("inspector.sectionTitle")}
+      right={
+        <span className="vx-mono text-[10px]">
+          {t("inspector.revisionCount", { count: points.length })}
+        </span>
+      }
     >
       {loading ? (
         <div className="flex items-center gap-2 text-[11px] text-vx-ink-muted py-1">
           <Loader2 className="w-3.5 h-3.5 animate-spin text-vx-studio" />
-          <span>读取单文件快照历史...</span>
+          <span>{t("inspector.loading")}</span>
         </div>
       ) : points.length === 0 ? (
         <div className="text-[11px] text-vx-ink-muted flex items-center gap-1.5">
           <History className="w-3.5 h-3.5 shrink-0" />
-          <span>当前文件尚未进入快照记录</span>
+          <span>{t("inspector.empty")}</span>
         </div>
       ) : (
         <div className="flex flex-col gap-1.5 max-h-64 overflow-y-auto">
@@ -97,11 +93,18 @@ export function FileHistoryInspector({
                         pt.change === "added" ? "text-[#6ee7b7]" : "text-[#fcd34d]"
                       }`}
                     >
-                      {pt.change === "added" ? "新增" : "修改"}
+                      {pt.change === "added"
+                        ? t("inspector.changeAdded")
+                        : t("inspector.changeModified")}
                     </span>
                   </button>
                   <span className="vx-mono text-[10px] text-vx-ink-muted">
-                    {formatTimeShort(pt.createdMs)}
+                    {formatDate(pt.createdMs, {
+                      month: "2-digit",
+                      day: "2-digit",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
                   </span>
                 </div>
 
@@ -131,13 +134,13 @@ export function FileHistoryInspector({
                         ctx.host.selection.openCompare({
                           left: older.asset,
                           right: pt.asset,
-                          leftLabel: `${older.label} (旧)`,
-                          rightLabel: `${pt.label} (新)`,
+                          leftLabel: `${older.label} (${t("inspector.oldTag")})`,
+                          rightLabel: `${pt.label} (${t("inspector.newTag")})`,
                           title: pt.asset.assetRef.relPath,
                         })
                       }
                     >
-                      对比 {older.label} → {pt.label}
+                      {t("inspector.comparePair", { from: older.label, to: pt.label })}
                     </Button>
                   </div>
                 )}

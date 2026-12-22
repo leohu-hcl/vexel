@@ -1,0 +1,14 @@
+{
+  "$manifest": {
+    "name": "Git Repository Bridge (Tier 2 Sidecar .vpkg Example)",
+    "description": "Connects local Git repositories via an out-of-process JSON-RPC 2.0 sidecar to diff commits in Vexel's native 4-mode Visual Diff Stage with zero Base64 transfer.",
+    "contributes": {
+      "activityRail": {
+        "ext-git-bridge": { "title": "Git Bridge (Sidecar)" }
+      },
+      "commands": {
+        "ext.git-bridge.open": { "title": "Open External Plugin: Git Repository Bridge (Tier 2 Sidecar)" }
+      }
+    }
+  }
+}

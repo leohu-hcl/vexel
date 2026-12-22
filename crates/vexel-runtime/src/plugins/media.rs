@@ -201,6 +201,8 @@ mod tests {
             services: Arc::new(ServiceRegistry::new()),
             events: Arc::new(EventBus::default()),
             sidecars: Arc::new(SidecarManager::new()),
+            locale_preference: std::sync::RwLock::new("system".into()),
+            locale: std::sync::RwLock::new("zh-CN".into()),
         };
 
         assert!(resolve_pixel_diff_side(&ctx, "__ext:com.test.ext", ".cache/compare/a.png", None).is_ok());

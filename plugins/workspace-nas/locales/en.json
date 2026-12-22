@@ -1,0 +1,137 @@
+{
+  "$manifest": {
+    "name": "NAS Shared Folder Sync Source",
+    "description": "Optional first-class plugin supporting Windows UNC paths, latency & disconnect probes, write-stability windows, scheduled polling notifications, and auto-ingest."
+  },
+  "view": {
+    "title": "NAS Sources",
+    "shortLabel": "NAS"
+  },
+  "source": {
+    "nas": "NAS Share"
+  },
+  "action": {
+    "bindSource": "Bind NAS Source"
+  },
+  "command": {
+    "catNas": "NAS",
+    "pollAll": "NAS: Poll All Shared Folders Now"
+  },
+  "toast": {
+    "pollDone": "NAS poll complete: {total} source(s), {changed} updated",
+    "pollFailed": "NAS poll failed: {error}"
+  },
+  "nas": {
+    "common": {
+      "cancel": "Cancel"
+    },
+    "mode": {
+      "manual": "Manual Scan Only",
+      "watchNotify": "Scheduled Poll & Notify",
+      "autoIngest": "Scheduled Auto-Ingest"
+    },
+    "status": {
+      "dirInaccessible": "Directory inaccessible",
+      "inaccessible": "Inaccessible"
+    },
+    "header": {
+      "title": "NAS Shared Folder Sync Sources",
+      "subtitle": "Windows UNC Paths · Write-Stability Window · Auto CAS Snapshots",
+      "vaultTooltipWithDir": "Current local snapshot vault: {dir}",
+      "vaultTooltipDefault": "Change local snapshot vault directory or reclaim space",
+      "vaultBtn": "Snapshot Vault",
+      "pollAllBtn": "Poll All",
+      "bindBtn": "Bind NAS Folder"
+    },
+    "addForm": {
+      "title": "Bind New NAS / SMB Shared Folder",
+      "autoCasPill": "Auto CAS Snapshots",
+      "pathLabel": "NAS share path (supports Windows UNC `\\\\Server\\Share\\ArtFolder`)",
+      "pathPlaceholder": "\\\\192.168.1.10\\ArtVault\\UI_Delivery",
+      "pickFolderTitle": "Select NAS / LAN Shared Folder",
+      "browseBtn": "Browse",
+      "probeBtn": "Probe",
+      "namingModeLabel": "Workspace Naming",
+      "nameModeDefault": "Default Name",
+      "nameModeCustom": "Custom Name",
+      "autoNamePrefix": "Automatically named from folder:",
+      "autoNamePlaceholder": "(Select or enter a NAS path above)",
+      "renameLaterHint": "Can be renamed anytime later",
+      "customNameLabel": "Custom workspace display name (defaults to folder name)",
+      "restoreFolderName": "Restore \"{name}\"",
+      "customNamePlaceholder": "e.g. ProjectA-UI-Delivery (display label only, not a local path)",
+      "localVaultLabel": "Local Snapshot Vault:",
+      "defaultLocalDir": "Default local directory",
+      "changeVaultDirBtn": "Change Vault Directory…",
+      "initialSnapshotLabel": "Create initial snapshot baseline (r001) right after binding",
+      "submitBtn": "Bind & Enable Snapshots"
+    },
+    "probe": {
+      "online_one": "Reachable · {count} sampled item · {ms}ms latency",
+      "online_other": "Reachable · {count} sampled items · {ms}ms latency",
+      "online": "Reachable · {count} sampled items · {ms}ms latency",
+      "pathInaccessible": "Path inaccessible"
+    },
+    "policy": {
+      "triggerModeLabel": "Poll Mode",
+      "intervalPrefix": "Interval (m)",
+      "stabilityPrefix": "Stability (s)",
+      "largeFilePrefix": "Large (MB)",
+      "saveBtn": "Save Policy"
+    },
+    "health": {
+      "pending": "Pending",
+      "onlineWithLatency": "Online {ms}ms",
+      "offline": "Offline"
+    },
+    "card": {
+      "saveNameTitle": "Save new name",
+      "cancelRenameTitle": "Cancel rename",
+      "renameTitle": "Rename workspace",
+      "policySummary": "{mode} · Every {interval}m · Stability {stability}s · ≥{threshold}MB metadata only",
+      "browseAssetsBtn": "Browse Assets",
+      "ingestSnapshotBtn": "Ingest Snapshot",
+      "pollBtn": "Poll",
+      "timelineBtn": "Timeline",
+      "reviewGateBtn": "Review Gate",
+      "editPolicyTitle": "Edit polling, write-stability & large-file policy",
+      "unbindTitle": "Unbind and remove this NAS workspace"
+    },
+    "pollBar": {
+      "offline": "Poll offline: {error}",
+      "ingested": "Ingested {id} (+{added} ~{modified} ⇄{renamed} -{deleted})",
+      "pendingChanges": "Pending updates: +{added} ~{modified} ⇄{renamed} -{deleted}",
+      "upToDate": "Latest poll: up to date with snapshot",
+      "skippedUnstable_one": "Skipped {count} unstable file",
+      "skippedUnstable_other": "Skipped {count} unstable files",
+      "skippedUnstable": "Skipped {count} unstable files"
+    },
+    "confirmRemove": {
+      "title": "Unbind & Remove NAS Workspace",
+      "descBefore": "You are about to unbind NAS workspace ",
+      "descAfter": ". Original files on the NAS share will NOT be deleted, while local sync settings and CAS snapshot history for this workspace in Vexel will be cleared.",
+      "confirmBtn": "Remove"
+    },
+    "toast": {
+      "boundSnapshotFailed": "NAS workspace bound, but initial snapshot failed: {error}",
+      "boundSuccess": "Bound NAS share \"{name}\" with CAS snapshot engine enabled",
+      "bindFailed": "Failed to bind NAS folder: {error}",
+      "pollOffline": "{name} offline: {error}",
+      "pollIngested": "{name} ingested snapshot {id} (+{added} ~{modified} ⇄{renamed} -{deleted})",
+      "pollChanges": "{name} updates detected: +{added} / ~{modified} / ⇄{renamed} / -{deleted}",
+      "pollNoChanges": "{name} poll complete: no new changes",
+      "pollOneFailed": "Poll failed: {error}",
+      "pollAllDone_one": "Polled {count} NAS source ({changed} updated)",
+      "pollAllDone_other": "Polled {count} NAS sources ({changed} updated)",
+      "pollAllDone": "Polled {count} NAS sources ({changed} updated)",
+      "pollAllFailed": "Batch poll failed: {error}",
+      "policySaved": "Saved NAS sync and write-stability policy",
+      "policySaveFailed": "Failed to save policy: {error}",
+      "nameRequired": "Workspace name cannot be empty",
+      "renamed": "Renamed workspace to \"{name}\"",
+      "renameFailed": "Rename failed: {error}",
+      "unbound": "Unbound NAS workspace: {name}",
+      "removeFailed": "Failed to remove workspace: {error}"
+    }
+  }
+}

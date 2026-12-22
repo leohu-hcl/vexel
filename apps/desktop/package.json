@@ -13,6 +13,7 @@
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "@vexel/contracts": "*",
+    "@vexel/i18n": "*",
     "@vexel/plugin-versioning": "*",
     "@vexel/plugin-viewer-image-diff": "*",
     "@vexel/plugin-workspace-local": "*",

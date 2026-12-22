@@ -1,14 +1,17 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use vexel_kernel::{
-    normalize_os_path, AssetEntry, AssetLocator, BackendPlugin, CapabilityGatekeeper, ChangeKind,
-    DispatchRequest, EventBus, HostEventSink, InstalledPluginRecord, KernelError, KernelResult,
-    NoopEventSink, PluginManifest, PluginRegistry, ServiceRegistry, WorkspaceConfig,
-    WorkspaceStore, EVENT_PLUGIN_TOGGLED, EVENT_WORKSPACE_REMOVED,
+    extract_manifest_l10n_from_json, normalize_locale_preference, normalize_os_path,
+    resolve_effective_locale, resolve_locale_preference_with_bootstrap, write_bootstrap_locale,
+    AssetEntry, AssetLocator, BackendPlugin, CapabilityGatekeeper, ChangeKind, DispatchRequest,
+    EventBus, HostEventSink, InstalledPluginRecord, KernelError, KernelResult, NoopEventSink,
+    PluginManifest, PluginRegistry, ServiceRegistry, WorkspaceConfig, WorkspaceStore,
+    EVENT_LOCALE_CHANGED, EVENT_PLUGIN_TOGGLED, EVENT_WORKSPACE_REMOVED,
 };
 use vexel_media_core::MediaCache;
 use vexel_plugin_local::scan_local_folder;
@@ -24,8 +27,8 @@ pub mod workers;
 
 pub use marketplace::{
     fetch_marketplace_index, inspect_vpkg_from_source, install_vpkg_from_source,
-    install_vpkg_from_source_with_progress, MarketplaceIndex, MarketplacePluginItem,
-    PluginInstallProgress,
+    install_vpkg_from_source_with_progress, MarketplaceIndex, MarketplacePluginI18n,
+    MarketplacePluginItem, PluginInstallProgress,
 };
 pub use storage::{
     default_data_dir, resolve_data_dir, ClearCacheReport, SetDataDirResult, StorageInfo,
@@ -56,13 +59,67 @@ const BUILTIN_MANIFEST_JSONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Loads all Tier 0 built-in plugin manifests from the repository's single source of truth.
+const BUILTIN_LOCALE_JSONS: &[(&str, &str, &str)] = &[
+    (
+        "vexel.workspace.local",
+        "zh-CN",
+        include_str!("../../../plugins/workspace-local/locales/zh-CN.json"),
+    ),
+    (
+        "vexel.workspace.local",
+        "en",
+        include_str!("../../../plugins/workspace-local/locales/en.json"),
+    ),
+    (
+        "vexel.viewer.image-diff",
+        "zh-CN",
+        include_str!("../../../plugins/viewer-image-diff/locales/zh-CN.json"),
+    ),
+    (
+        "vexel.viewer.image-diff",
+        "en",
+        include_str!("../../../plugins/viewer-image-diff/locales/en.json"),
+    ),
+    (
+        "vexel.workspace.nas",
+        "zh-CN",
+        include_str!("../../../plugins/workspace-nas/locales/zh-CN.json"),
+    ),
+    (
+        "vexel.workspace.nas",
+        "en",
+        include_str!("../../../plugins/workspace-nas/locales/en.json"),
+    ),
+    (
+        "vexel.versioning",
+        "zh-CN",
+        include_str!("../../../plugins/versioning/locales/zh-CN.json"),
+    ),
+    (
+        "vexel.versioning",
+        "en",
+        include_str!("../../../plugins/versioning/locales/en.json"),
+    ),
+];
+
+/// Loads all Tier 0 built-in plugin manifests from the repository's single source of truth,
+/// including localized `$manifest` metadata extracted from embedded `locales/*.json` bundles.
 pub fn builtin_plugin_manifests() -> Vec<PluginManifest> {
     BUILTIN_MANIFEST_JSONS
         .iter()
         .map(|(path, raw)| {
-            serde_json::from_str::<PluginManifest>(raw)
-                .unwrap_or_else(|e| panic!("invalid built-in manifest '{path}': {e}"))
+            let mut manifest = serde_json::from_str::<PluginManifest>(raw)
+                .unwrap_or_else(|e| panic!("invalid built-in manifest '{path}': {e}"));
+            for (plugin_id, locale, loc_raw) in BUILTIN_LOCALE_JSONS {
+                if *plugin_id == manifest.id {
+                    if let Some(entries) = extract_manifest_l10n_from_json(loc_raw) {
+                        manifest
+                            .manifest_l10n
+                            .insert((*locale).to_string(), entries);
+                    }
+                }
+            }
+            manifest
         })
         .collect()
 }
@@ -76,6 +133,14 @@ pub fn change_kind_str(change: ChangeKind) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocaleInfo {
+    pub preference: String,
+    pub effective_locale: String,
+    pub env_override: Option<String>,
+}
+
 /// Shared kernel host context passed to every `BackendPlugin` adapter.
 /// Exposes only L0/L1 primitives and decoupled `ServiceRegistry` / `EventBus` contracts.
 pub struct RuntimeContext {
@@ -87,6 +152,8 @@ pub struct RuntimeContext {
     pub services: Arc<ServiceRegistry>,
     pub events: Arc<EventBus>,
     pub sidecars: Arc<SidecarManager>,
+    pub locale_preference: RwLock<String>,
+    pub locale: RwLock<String>,
 }
 
 impl RuntimeContext {
@@ -268,6 +335,11 @@ impl VexelRuntime {
         let events = Arc::new(EventBus::new(sink));
         let sidecars = Arc::new(SidecarManager::new());
 
+        let default_dir = default_data_dir();
+        let initial_pref = resolve_locale_preference_with_bootstrap(&default_dir);
+        let initial_effective = resolve_effective_locale(&initial_pref, None);
+        sidecars.set_locale(&initial_effective);
+
         let snapshots = Arc::new(
             SnapshotEngine::open(data_dir.join("snapshots")).map_err(|e| e.to_string())?,
         );
@@ -290,6 +362,8 @@ impl VexelRuntime {
             services,
             events,
             sidecars,
+            locale_preference: RwLock::new(initial_pref),
+            locale: RwLock::new(initial_effective),
         });
 
         // Self-register all BackendPlugin adapters into the dynamic namespace router
@@ -324,6 +398,77 @@ impl VexelRuntime {
         self.ctx.events.set_sink(sink);
     }
 
+    pub fn effective_locale(&self) -> String {
+        self.ctx
+            .locale
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "zh-CN".to_string())
+    }
+
+    pub fn locale_info(&self, system_hint: Option<&str>) -> LocaleInfo {
+        let env_override = std::env::var("VEXEL_LOCALE")
+            .ok()
+            .as_deref()
+            .and_then(normalize_locale_preference);
+        let preference = env_override.clone().unwrap_or_else(|| {
+            self.ctx
+                .locale_preference
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "system".to_string())
+        });
+        let effective = resolve_effective_locale(&preference, system_hint);
+        let prev = self.effective_locale();
+        if prev != effective {
+            if let Ok(mut g) = self.ctx.locale.write() {
+                *g = effective.clone();
+            }
+            self.ctx.sidecars.set_locale(&effective);
+        }
+        LocaleInfo {
+            preference,
+            effective_locale: effective,
+            env_override,
+        }
+    }
+
+    pub fn set_locale(
+        &self,
+        preference: &str,
+        system_hint: Option<&str>,
+    ) -> Result<LocaleInfo, String> {
+        let norm = normalize_locale_preference(preference)
+            .ok_or_else(|| format!("invalid locale preference '{preference}'"))?;
+        let default_dir = default_data_dir();
+        write_bootstrap_locale(&default_dir, Some(&norm)).map_err(|e| e.to_wire_string())?;
+        if let Ok(mut g) = self.ctx.locale_preference.write() {
+            *g = norm.clone();
+        }
+        let env_override = std::env::var("VEXEL_LOCALE")
+            .ok()
+            .as_deref()
+            .and_then(normalize_locale_preference);
+        let active_pref = env_override.clone().unwrap_or_else(|| norm.clone());
+        let effective = resolve_effective_locale(&active_pref, system_hint);
+        if let Ok(mut g) = self.ctx.locale.write() {
+            *g = effective.clone();
+        }
+        self.ctx.sidecars.set_locale(&effective);
+        self.ctx.events.emit(
+            EVENT_LOCALE_CHANGED,
+            &json!({
+                "preference": active_pref,
+                "effectiveLocale": effective,
+            }),
+        );
+        Ok(LocaleInfo {
+            preference: active_pref,
+            effective_locale: effective,
+            env_override,
+        })
+    }
+
     /// Unified dynamic dispatch router: checks owner-plugin enabled guard, routes to registered
     /// `BackendPlugin`, and falls back to L1 `PrimitiveDispatcher` (`kv`, `fs`, `image`).
     pub fn dispatch(
@@ -336,11 +481,7 @@ impl VexelRuntime {
         if let Some(plugin) = self.routes.get(namespace) {
             if plugin.require_owner_enabled() {
                 if let Err(e) = self.ctx.gatekeeper.require_enabled(plugin.plugin_id()) {
-                    return Err(format!(
-                        "{}（{}）已停用，无法执行 {namespace}.{action}: {e}",
-                        plugin.display_name(),
-                        plugin.plugin_id()
-                    ));
+                    return Err(e.to_wire_string());
                 }
             }
             return plugin
@@ -350,12 +491,12 @@ impl VexelRuntime {
                     action,
                     payload,
                 })
-                .map_err(|e| e.to_string());
+                .map_err(|e| e.to_wire_string());
         }
 
         self.primitives
             .dispatch(caller_plugin_id, namespace, action, payload)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_wire_string())
     }
 
     /// Removes a workspace and notifies every registered `StorageContributor` + `EventBus`.
@@ -443,6 +584,13 @@ mod tests {
             assert!(seen.insert(m.id.clone()), "duplicate plugin id: {}", m.id);
             assert_eq!(m.tier, PluginTier::BuiltIn);
             assert_eq!(m.api_version, CURRENT_PLUGIN_API_VERSION);
+            assert!(m.locales.is_some(), "built-in plugin '{}' should declare locales", m.id);
+            let en = m
+                .manifest_l10n
+                .get("en")
+                .unwrap_or_else(|| panic!("built-in plugin '{}' missing en manifest_l10n", m.id));
+            assert!(en.get("name").is_some_and(|s| !s.is_empty()));
+            assert!(en.get("description").is_some_and(|s| !s.is_empty()));
         }
     }
 

@@ -5,6 +5,7 @@ import {
   type AppUpdateProgressEvent,
   type DownloadedUpdateResult,
 } from "./hostApi";
+import { formatHostError, i18nEngine } from "./i18nStore";
 
 const SKIPPED_VERSION_KEY = "vexel.ui.skippedUpdateVersion";
 const INCLUDE_PRERELEASE_KEY = "vexel.ui.includePrerelease";
@@ -119,7 +120,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       });
       return info;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatHostError(err);
       set({
         checking: false,
         checkError: silent ? null : msg,
@@ -170,7 +171,9 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         totalBytes: updateInfo.assetSize || 0,
         percent: 0,
         bytesPerSec: 0,
-        message: `正在准备下载 ${updateInfo.assetName}…`,
+        message: i18nEngine.tHost("updater.preparing", { fileName: updateInfo.assetName }),
+        messageKey: "updater.preparing",
+        messageParams: { fileName: updateInfo.assetName },
       },
     });
 
@@ -188,7 +191,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       });
       return res;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatHostError(err);
       set({
         downloading: false,
         downloadError: msg,

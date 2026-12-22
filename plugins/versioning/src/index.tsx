@@ -15,8 +15,8 @@ const versioningPlugin: VexelPlugin = {
   activate(ctx) {
     ctx.registerActivityRail({
       id: "versioning",
-      title: "版本时间轴",
-      shortLabel: "版本",
+      title: ctx.i18n.bind("view.title"),
+      shortLabel: ctx.i18n.bind("view.shortLabel"),
       roles: ["timeline"],
       handlesIntents: ["versioning.openTimeline"],
       icon: <History className="w-4 h-4" />,
@@ -26,7 +26,7 @@ const versioningPlugin: VexelPlugin = {
 
     ctx.registerWorkspaceBadge({
       id: "cas-badge",
-      label: "CAS",
+      label: ctx.i18n.bind("badge.cas"),
       tone: "accent",
       order: 10,
       when: (ws) => ws.versionProvider === "snapshot",
@@ -34,7 +34,7 @@ const versioningPlugin: VexelPlugin = {
 
     ctx.registerInspectorPanel({
       id: "file-history",
-      title: "单文件演变历史",
+      title: ctx.i18n.bind("inspector.fileHistoryTitle"),
       order: 60,
       when: (asset, workspace) => Boolean(asset && workspace?.versionProvider === "snapshot"),
       Component: (props: InspectorPanelProps) => <FileHistoryInspector {...props} ctx={ctx} />,
@@ -42,14 +42,14 @@ const versioningPlugin: VexelPlugin = {
 
     ctx.registerCommand({
       id: "versioning.openTimeline",
-      title: "打开版本时间轴与跨版本 Diff",
-      category: "Versioning",
+      title: ctx.i18n.bind("command.openTimeline"),
+      category: ctx.i18n.bind("command.catVersioning"),
       run: () => ctx.host.focusView("versioning"),
     });
 
     ctx.registerSettingsSection({
       id: "cas-governance",
-      title: "CAS 快照仓与空间治理",
+      title: ctx.i18n.bind("settings.sectionTitle"),
       scope: "storage",
       order: 20,
       handles: ["cas-snapshots"],
@@ -70,7 +70,7 @@ const versioningPlugin: VexelPlugin = {
 
     ctx.registerAssetAction({
       id: "versioning.hydrate",
-      label: "补拉快照版本实体 (CAS)",
+      label: () => ctx.i18n.t("assetAction.hydrateLabel"),
       icon: <HardDriveDownload className="w-3.5 h-3.5 text-vx-studio" />,
       order: 20,
       when: (asset) => Boolean(asset.metadataOnly && asset.assetRef.revisionId),
@@ -84,9 +84,15 @@ const versioningPlugin: VexelPlugin = {
           });
           updateAsset(updated);
           ctx.host.selection.setAsset(updated);
-          ctx.host.toast("success", `已拉取到本地 CAS 缓存：${asset.assetRef.relPath}`);
+          ctx.host.toast(
+            "success",
+            ctx.i18n.t("assetAction.hydrateSuccess", { path: asset.assetRef.relPath }),
+          );
         } catch (err) {
-          ctx.host.toast("error", `拉取到本地缓存失败: ${String(err)}`);
+          ctx.host.toast(
+            "error",
+            ctx.i18n.t("assetAction.hydrateFailed", { error: String(err) }),
+          );
         }
       },
     });

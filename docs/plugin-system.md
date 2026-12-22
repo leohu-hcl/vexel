@@ -351,9 +351,10 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | 属性 / 方法 | 说明 |
 | --- | --- |
 | `ctx.pluginId` | 当前插件唯一 ID（后端鉴权以此为调用方身份） |
-| `ctx.manifest` | 插件清单只读副本 |
+| `ctx.manifest` | 插件清单只读副本（含自动提取的 `manifestL10n`） |
+| `ctx.i18n` | 插件独立命名空间多语言服务（`t`、`bind`、`registerMessages`、`useTranslation`），停用时自动释放 |
 | `ctx.subscriptions` | `Disposable[]`，插件也可手动 `push` 自定义清理器，停用时宿主自动逐一 `dispose()` |
-| `ctx.register*` | 9 类受控 UI/命令扩展点注册函数 |
+| `ctx.register*` | 12 类受控 UI/命令/Intent 扩展点注册函数（标题字段支持 `LocalizedText = string \| (() => string)` 免重启热切换） |
 
 ### 3.2 `ctx.host` 核心方法
 
@@ -370,10 +371,12 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | `showContextMenu` | `showContextMenu(x, y, entries) => void` | 在鼠标坐标唤起宿主统一风格的右键菜单 |
 | `isOverlayOpen` | `isOverlayOpen() => boolean` | 查询当前是否有宿主弹窗（命令面板/插件管理器/存储设置）、右键菜单或对话框打开，供插件安全抑制快捷键而无需探测宿主 DOM |
 | `disablePlugin` | `disablePlugin(pluginId) => Promise<void>` | 请求停用故障插件（仅允许内置宿主槽位或插件自停用，外部插件不可跨停用其他插件） |
-| `openStorageSettings` | `openStorageSettings() => void` | 打开宿主「存储与缓存设置」弹窗 |
+| `openStorageSettings` / `openSettings` | `openSettings(scope?: "general" \| "storage") => void` | 打开宿主设置弹窗并定位到指定分页（保留 `openStorageSettings()` 兼容） |
 | `getStorageDir` | `getStorageDir() => Promise<string \| null>` | 读取当前生效（或已配置）的本地数据根目录路径 |
 
 ### 3.3 `ctx.host` 响应式子服务
+
+- **`ctx.host.locale`**：`get()`, `getPreference()`, `listSupported()`, `subscribe(listener)`, `formatDate(input, opts?)`, `formatNumber(val, opts?)`, `compareText(a, b)` —— 宿主流式语言偏好与原生 `Intl` 格式化原语
 
 - **`ctx.host.workspaces`**：`list()`, `activeId()`, `setActive(id)`, `refresh()`, `remove(id)`, `rename(id, name)`, `subscribe(listener)`
 - **`ctx.host.selection`**：`getAsset()`, `setAsset(asset)`, `getCompare()`, `setCompare(pair)`, `openInspect(asset, list?)`, `openCompare(pair)`, `getInspectList()`, `stepInspect(-1 | 1)`, `getPreviewOverride()`, `setPreviewOverride(override)`, `subscribe(listener)`
@@ -473,6 +476,11 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
     "idleTimeoutSec": 180,
     "provides": ["sourceProvider", "versionProvider"]
   },
+  "locales": {
+    "default": "zh-CN",
+    "supported": ["zh-CN", "en"],
+    "dir": "locales"
+  },
   "activationEvents": ["onStartup"],
   "capabilities": ["assets:read", "fs:workspace-read", "ui:toast"],
   "contributes": {
@@ -532,6 +540,19 @@ const { Button, Input, InspectorSection, StatusPill } = uiKit;
    - 移除动态注入的 `<link>` 样式表；
    - 调用 `useContributionRegistry.getState().disposeByPlugin(pluginId)` 彻底清除所有 UI 贡献；
    - 热重载时自动附带 `?t=${Date.now()}` 绕过浏览器 ESM 模块缓存重新加载。
+
+### 5.6 多语言（i18n / l10n）插件开发规范
+
+Vexel 提供面向 Tier 0 / Tier 1 / Tier 2 全生态的零依赖多语言底层支持，且对旧版 `apiVersion: "1.0"` 插件 100% 向后兼容：
+
+1. **目录与清单声明（推荐）**：在插件根目录下创建 `locales/zh-CN.json`、`locales/en.json`，并在 `manifest.json` 中声明 `"locales": { "default": "zh-CN", "supported": ["zh-CN", "en"], "dir": "locales" }`。
+   - JSON 内的保留字段 `"$manifest"`（如 `"name"`, `"description"`, `"contributes.activityRail.<id>.title"`）会在插件未安装/未激活前由 Rust `PluginRegistry` 自动提取，供权限弹窗、插件管理器与懒加载命令面板使用；
+   - 其余字段自动注入当前插件隔离的 `ctx.i18n` 命名空间，停用时随 `disposeByPlugin` 自动释放。
+2. **极简单文件内联注册**：若不希望拆分 JSON 文件，可在 `activate(ctx)` 中直接调用 `ctx.i18n.registerMessages({ "zh-CN": {...}, en: {...} })`。
+3. **免重启即时热切换**：
+   - 注册扩展点时用 `title: ctx.i18n.bind("view.title")`（返回惰性求值函数 `() => string`），用户切换语言时宿主自动刷新标题且**不重置视图状态**；
+   - React 组件内调用 `const { t, formatDate, formatNumber, compareText } = ctx.i18n.useTranslation()` 即可自动响应式重渲染。
+4. **Tier 2 Sidecar 语言同步**：宿主拉起 Sidecar 时自动注入环境变量 `VEXEL_LOCALE`；运行期切换语言时向存活 Sidecar 推送 JSON-RPC 2.0 Notification `{"jsonrpc":"2.0","method":"vexel/localeChanged","params":{"locale":"en"}}`（无 `id`，无需响应）。
 
 ---
 
@@ -634,4 +655,4 @@ npm run v2:pack:plugins
 - [ ] **最小权限**：`manifest.json` 与后端 `dispatch` 是否只申请和校验了必要 `Capability`，且路径经过 `resolve_scoped_path` / `sanitize_rel_subpath`？
 - [ ] **流式零 Base64**：图片/媒体传输是否统一走 `ctx.host.assetUrl`（`vexel://`）而非在 JSON IPC 中传输 Base64？
 - [ ] **视觉统一与容错**：组件是否使用 `@vexel/ui-kit` 和 `vx-*` 语义色板，并由宿主 `PluginErrorBoundary` 隔离渲染异常？
-- [ ] **CI 架构门禁通过**：提交前运行 `npm run check:arch`，确保 Cargo 依赖 DAG、清单单一事实源、宿主壳层纯净度、插件隔离边界及 SDK 纯净度全部通过校验。
+- [ ] **CI 架构门禁通过**：提交前运行 `npm run check:arch`，确保 Cargo 依赖 DAG、清单单一事实源、宿主壳层纯净度、插件隔离边界、SDK 纯净度及多语言词典对齐（Gate 6）全部通过校验。

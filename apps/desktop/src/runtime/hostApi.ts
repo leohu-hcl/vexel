@@ -1,6 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import {
+  detectBrowserLocale,
+  normalizePreference,
+  resolveEffectiveLocale,
+  type LocaleCode,
+  type LocalePreference,
+} from "@vexel/i18n";
 import type {
   AssetRef,
   Capability,
@@ -11,6 +18,18 @@ import type {
 } from "@vexel/sdk";
 
 export type { StorageInfo };
+
+export interface LocaleInfo {
+  preference: LocalePreference;
+  effectiveLocale: LocaleCode;
+  envOverride?: string | null;
+}
+
+export interface MarketplacePluginI18n {
+  name?: string;
+  description?: string;
+  tags?: string[];
+}
 
 export interface StorageActionResult {
   message?: string;
@@ -55,6 +74,7 @@ export interface MarketplacePluginItem {
   sha256?: string | null;
   platformDownloads?: Record<string, MarketplacePlatformDownload> | null;
   tags: string[];
+  i18n?: Record<string, MarketplacePluginI18n>;
 }
 
 export interface MarketplaceIndex {
@@ -72,6 +92,8 @@ export interface PluginInstallProgressEvent {
   percent: number;
   bytesPerSec: number;
   message: string;
+  messageKey?: string | null;
+  messageParams?: Record<string, unknown> | null;
 }
 
 export interface SetDataDirResult {
@@ -112,6 +134,8 @@ export interface AppUpdateProgressEvent {
   percent: number;
   bytesPerSec: number;
   message: string;
+  messageKey?: string | null;
+  messageParams?: Record<string, unknown> | null;
 }
 
 export interface DownloadedUpdateResult {
@@ -212,7 +236,7 @@ export const hostApi = {
     return structuredClone(target);
   },
 
-  async pickFolder(title = "选择目录"): Promise<string | null> {
+  async pickFolder(title?: string): Promise<string | null> {
     if (!isTauriEnv()) return null;
     const res = await open({
       title,
@@ -222,7 +246,7 @@ export const hostApi = {
     return typeof res === "string" ? res : null;
   },
 
-  async pickFiles(title = "选择文件", multiple = false): Promise<string[]> {
+  async pickFiles(title?: string, multiple = false): Promise<string[]> {
     if (!isTauriEnv()) return [];
     const res = await open({
       title,
@@ -233,7 +257,7 @@ export const hostApi = {
     return typeof res === "string" ? [res] : [];
   },
 
-  async saveFile(title = "保存文件", defaultPath?: string): Promise<string | null> {
+  async saveFile(title?: string, defaultPath?: string): Promise<string | null> {
     if (!isTauriEnv()) return null;
     const res = await save({
       title,
@@ -268,10 +292,10 @@ export const hostApi = {
     };
   },
 
-  async pickVpkgFile(): Promise<string | null> {
+  async pickVpkgFile(title = "Select Vexel Plugin Package (.vpkg)"): Promise<string | null> {
     if (!isTauriEnv()) return null;
     const res = await open({
-      title: "选择要安装的 Vexel 插件包 (.vpkg)",
+      title,
       multiple: false,
       filters: [{ name: "Vexel Plugin Package", extensions: ["vpkg", "zip"] }],
     });
@@ -537,6 +561,45 @@ export const hostApi = {
       return;
     }
     throw new Error("启动安装程序需在 Tauri 桌面端中运行");
+  },
+
+  async getLocale(systemLocale?: string): Promise<LocaleInfo> {
+    const sysHint = systemLocale ?? detectBrowserLocale();
+    if (isTauriEnv()) {
+      return invoke<LocaleInfo>("host_get_locale", { systemLocale: sysHint });
+    }
+    let saved: LocalePreference = "system";
+    try {
+      saved = normalizePreference(localStorage.getItem("vexel.ui.locale"));
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      preference: saved,
+      effectiveLocale: resolveEffectiveLocale(saved, sysHint),
+      envOverride: null,
+    };
+  },
+
+  async setLocale(preference: LocalePreference, systemLocale?: string): Promise<LocaleInfo> {
+    const norm = normalizePreference(preference);
+    const sysHint = systemLocale ?? detectBrowserLocale();
+    try {
+      localStorage.setItem("vexel.ui.locale", norm);
+    } catch {
+      // ignore storage errors
+    }
+    if (isTauriEnv()) {
+      return invoke<LocaleInfo>("host_set_locale", {
+        preference: norm,
+        systemLocale: sysHint,
+      });
+    }
+    return {
+      preference: norm,
+      effectiveLocale: resolveEffectiveLocale(norm, sysHint),
+      envOverride: null,
+    };
   },
 
   async openExternalUrl(url: string): Promise<void> {

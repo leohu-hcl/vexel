@@ -13,7 +13,9 @@ import {
   X,
 } from "lucide-react";
 import { Button, Checkbox, StatusPill } from "@vexel/ui-kit";
+import type { TranslationParams } from "@vexel/sdk";
 import { hostApi } from "../runtime/hostApi";
+import { useHostI18n } from "../runtime/i18nStore";
 import { useUpdateStore } from "../runtime/updateStore";
 import { useToastStore } from "./toastStore";
 
@@ -24,19 +26,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatDate(iso?: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 function isDirectInstaller(fileName?: string | null): boolean {
   if (!fileName) return false;
   const lower = fileName.toLowerCase();
@@ -44,6 +33,7 @@ function isDirectInstaller(fileName?: string | null): boolean {
 }
 
 export function UpdateModal() {
+  const { t, formatDate, formatError } = useHostI18n();
   const {
     currentVersion,
     checking,
@@ -82,10 +72,29 @@ export function UpdateModal() {
   const canDownloadInApp = Boolean(updateInfo?.assetUrl && updateInfo?.assetName);
   const directInstaller = isDirectInstaller(downloadedFile?.fileName ?? updateInfo?.assetName);
 
+  const fmtDate = (iso?: string | null) =>
+    iso
+      ? formatDate(iso, {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "";
+
+  const progressText = progress?.messageKey
+    ? t(
+        progress.messageKey,
+        (progress.messageParams ?? undefined) as TranslationParams | undefined,
+        progress.message,
+      )
+    : progress?.message || t("updater.downloadingDefault");
+
   const handleOpenReleasePage = () => {
     const url = updateInfo?.releaseUrl || "https://github.com/leohu-hcl/vexel/releases";
     void hostApi.openExternalUrl(url).catch((err) => {
-      pushToast("error", `打开 Release 页面失败: ${String(err)}`);
+      pushToast("error", t("updater.openReleaseFailed", { error: formatError(err) }));
     });
   };
 
@@ -93,12 +102,12 @@ export function UpdateModal() {
     try {
       await installDownloaded();
       if (directInstaller) {
-        pushToast("success", "已启动更新安装程序，Vexel 将自动退出以便完成安装");
+        pushToast("success", t("updater.installerStartedToast"));
       } else {
-        pushToast("info", "已在文件管理器中定位更新包");
+        pushToast("info", t("updater.packageRevealedToast"));
       }
     } catch (err) {
-      pushToast("error", `启动安装程序失败: ${String(err)}`);
+      pushToast("error", t("updater.launchInstallerFailed", { error: formatError(err) }));
     }
   };
 
@@ -107,7 +116,7 @@ export function UpdateModal() {
     try {
       await hostApi.revealPath(downloadedFile.filePath);
     } catch (err) {
-      pushToast("error", `定位文件失败: ${String(err)}`);
+      pushToast("error", t("updater.revealFileFailed", { error: formatError(err) }));
     }
   };
 
@@ -115,7 +124,7 @@ export function UpdateModal() {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="软件更新检测"
+      aria-label={t("updater.ariaLabel")}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !downloading) {
@@ -132,11 +141,11 @@ export function UpdateModal() {
             </div>
             <div className="min-w-0">
               <div className="text-[13px] font-semibold text-vx-ink leading-tight">
-                {hasUpdate ? "发现 Vexel 新版本" : "软件更新检测"}
+                {hasUpdate ? t("updater.foundTitle") : t("updater.checkTitle")}
               </div>
               <div className="text-[11px] text-vx-ink-muted vx-mono">
-                当前版本 v{currentVersion || "2.0.0"}
-                {lastCheckedAt ? ` · 上次检查 ${formatDate(lastCheckedAt)}` : ""}
+                {t("updater.currentVersion", { version: currentVersion || "2.0.0" })}
+                {lastCheckedAt ? t("updater.lastChecked", { time: fmtDate(lastCheckedAt) }) : ""}
               </div>
             </div>
           </div>
@@ -146,7 +155,7 @@ export function UpdateModal() {
             disabled={downloading}
             onClick={() => setModalOpen(false)}
             className="w-7 h-7 rounded-[6px] text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
-            title="关闭"
+            title={t("common.close")}
           >
             <X className="w-4 h-4" />
           </button>
@@ -157,13 +166,13 @@ export function UpdateModal() {
           {checking ? (
             <div className="py-10 flex flex-col items-center justify-center gap-2.5 text-vx-ink-soft">
               <Loader2 className="w-5 h-5 animate-spin text-[#67c2ff]" />
-              <span className="text-[12.5px]">正在检查 GitHub Releases 最新版本…</span>
+              <span className="text-[12.5px]">{t("updater.checking")}</span>
             </div>
           ) : checkError ? (
             <div className="rounded-[9px] border border-red-500/30 bg-red-500/10 p-3.5 space-y-2">
               <div className="flex items-center gap-2 text-red-300 text-[12.5px] font-medium">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>检查更新失败</span>
+                <span>{t("updater.checkFailed")}</span>
               </div>
               <p className="text-[11.5px] text-red-200/85 break-all leading-relaxed">
                 {checkError}
@@ -175,11 +184,11 @@ export function UpdateModal() {
                   onClick={() => void checkForUpdates({ silent: false, openModal: true })}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  重试检查
+                  {t("updater.retryCheck")}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={handleOpenReleasePage}>
                   <ExternalLink className="w-3.5 h-3.5" />
-                  手动打开 Releases
+                  {t("updater.openReleasesManual")}
                 </Button>
               </div>
             </div>
@@ -193,22 +202,24 @@ export function UpdateModal() {
                       v{updateInfo.currentVersion} → v{updateInfo.latestVersion}
                     </span>
                     {updateInfo.prerelease ? (
-                      <StatusPill tone="pending">Pre-release</StatusPill>
+                      <StatusPill tone="pending">{t("updater.prereleaseBadge")}</StatusPill>
                     ) : (
-                      <StatusPill tone="approved">正式版</StatusPill>
+                      <StatusPill tone="approved">{t("updater.stableBadge")}</StatusPill>
                     )}
                     {updateInfo.expectedSha256 && (
                       <StatusPill tone="synced">
                         <ShieldCheck className="w-3 h-3 mr-1 inline" />
-                        SHA-256 校验
+                        {t("updater.sha256Badge")}
                       </StatusPill>
                     )}
                   </div>
                   <div className="text-[11px] text-vx-ink-muted truncate">
                     {updateInfo.assetName
                       ? `${updateInfo.assetName} (${formatBytes(updateInfo.assetSize)})`
-                      : `当前平台 (${updateInfo.platform}) 请前往 Release 页面手动下载`}
-                    {updateInfo.publishedAt ? ` · 发布于 ${formatDate(updateInfo.publishedAt)}` : ""}
+                      : t("updater.manualPlatformDownload", { platform: updateInfo.platform })}
+                    {updateInfo.publishedAt
+                      ? t("updater.publishedAt", { time: fmtDate(updateInfo.publishedAt) })
+                      : ""}
                   </div>
                 </div>
               </div>
@@ -216,10 +227,12 @@ export function UpdateModal() {
               {/* Release Notes */}
               <div className="space-y-1.5">
                 <div className="text-[11px] font-medium text-vx-ink-soft uppercase tracking-[0.04em]">
-                  更新说明（{updateInfo.releaseName || updateInfo.tagName}）
+                  {t("updater.releaseNotesHeader", {
+                    name: updateInfo.releaseName || updateInfo.tagName,
+                  })}
                 </div>
                 <div className="rounded-[8px] border border-vx-line bg-vx-surface p-3 max-h-[220px] overflow-y-auto text-[12px] text-vx-ink-soft leading-relaxed whitespace-pre-wrap break-words select-text">
-                  {updateInfo.releaseNotes.trim() || "本次发布未附带详细更新说明，可点击下方链接查看完整 Release 页面。"}
+                  {updateInfo.releaseNotes.trim() || t("updater.noReleaseNotes")}
                 </div>
               </div>
 
@@ -237,9 +250,9 @@ export function UpdateModal() {
                         <span className="text-vx-ink font-medium truncate">
                           {downloadedFile
                             ? downloadedFile.sha256Verified
-                              ? "安装包已就绪（SHA-256 校验通过）"
-                              : "安装包已下载完成"
-                            : progress?.message || "正在下载更新包…"}
+                              ? t("updater.readyVerifiedBanner")
+                              : t("updater.readyBanner")
+                            : progressText}
                         </span>
                         <span className="vx-mono text-vx-ink-muted shrink-0">
                           {downloadedFile
@@ -248,7 +261,7 @@ export function UpdateModal() {
                               ? `${progress.percent.toFixed(1)}% · ${formatBytes(progress.downloadedBytes)} / ${formatBytes(progress.totalBytes)}`
                               : progress && progress.downloadedBytes > 0
                                 ? formatBytes(progress.downloadedBytes)
-                                : "连接中…"}
+                                : t("common.connecting")}
                         </span>
                       </div>
 
@@ -290,12 +303,13 @@ export function UpdateModal() {
               <div className="w-10 h-10 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 flex items-center justify-center">
                 <CheckCircle2 className="w-5 h-5" />
               </div>
-              <div className="text-[13px] font-medium text-vx-ink">当前已是最新版本</div>
+              <div className="text-[13px] font-medium text-vx-ink">{t("updater.latestTitle")}</div>
               <div className="text-[11.5px] text-vx-ink-muted">
-                当前运行版本 <span className="vx-mono text-vx-ink-soft">v{currentVersion || "2.0.0"}</span>
+                {t("updater.runningVersion")}
+                <span className="vx-mono text-vx-ink-soft">v{currentVersion || "2.0.0"}</span>
                 {updateInfo?.latestVersion
-                  ? `，线上最新为 v${updateInfo.latestVersion}`
-                  : "，仓库暂无更高版本的 Release 发布"}
+                  ? t("updater.onlineLatest", { version: updateInfo.latestVersion })
+                  : t("updater.noHigherRelease")}
               </div>
               <div className="pt-1">
                 <Button
@@ -304,7 +318,7 @@ export function UpdateModal() {
                   onClick={() => void checkForUpdates({ silent: false, openModal: true })}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  重新检查
+                  {t("updater.recheck")}
                 </Button>
               </div>
             </div>
@@ -321,7 +335,7 @@ export function UpdateModal() {
                   void checkForUpdates({ silent: false, openModal: true });
                 }}
               />
-              <span>包含测试版 / 预发布版本（Pre-release）</span>
+              <span>{t("updater.includePrerelease")}</span>
             </label>
 
             <button
@@ -344,16 +358,16 @@ export function UpdateModal() {
                 variant="ghost"
                 onClick={() => {
                   skipVersion(updateInfo.latestVersion);
-                  pushToast("info", `已忽略版本 v${updateInfo.latestVersion} 的更新提示`);
+                  pushToast("info", t("updater.skippedToast", { version: updateInfo.latestVersion }));
                 }}
               >
-                忽略此版本
+                {t("updater.skipVersion")}
               </Button>
             )}
             {downloadedFile && !downloading && (
               <Button size="sm" variant="ghost" onClick={() => void handleRevealDownloaded()}>
                 <FolderOpen className="w-3.5 h-3.5" />
-                查看文件
+                {t("updater.revealFile")}
               </Button>
             )}
           </div>
@@ -365,14 +379,14 @@ export function UpdateModal() {
               disabled={downloading}
               onClick={() => setModalOpen(false)}
             >
-              {hasUpdate ? "稍后提醒" : "关闭"}
+              {hasUpdate ? t("updater.remindLater") : t("common.close")}
             </Button>
 
             {hasUpdate && updateInfo && (
               downloadedFile ? (
                 <Button size="sm" variant="primary" onClick={() => void handleInstall()}>
                   <Rocket className="w-3.5 h-3.5" />
-                  {directInstaller ? "立即安装并重启" : "打开更新包"}
+                  {directInstaller ? t("updater.installNow") : t("updater.openPackage")}
                 </Button>
               ) : canDownloadInApp ? (
                 <Button
@@ -384,19 +398,19 @@ export function UpdateModal() {
                   {downloading ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      正在下载…
+                      {t("updater.downloadingBtn")}
                     </>
                   ) : (
                     <>
                       <ArrowDownToLine className="w-3.5 h-3.5" />
-                      下载并更新
+                      {t("updater.downloadAndUpdate")}
                     </>
                   )}
                 </Button>
               ) : (
                 <Button size="sm" variant="primary" onClick={handleOpenReleasePage}>
                   <ExternalLink className="w-3.5 h-3.5" />
-                  前往下载页
+                  {t("updater.goToDownloadPage")}
                 </Button>
               )
             )}

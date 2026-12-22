@@ -7,7 +7,9 @@
   "types": "./src/index.tsx",
   "exports": {
     ".": "./src/index.tsx",
-    "./manifest.json": "./manifest.json"
+    "./manifest.json": "./manifest.json",
+    "./locales/zh-CN.json": "./locales/zh-CN.json",
+    "./locales/en.json": "./locales/en.json"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

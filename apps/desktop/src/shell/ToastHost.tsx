@@ -1,7 +1,9 @@
 import { X } from "lucide-react";
+import { useHostI18n } from "../runtime/i18nStore";
 import { useToastStore } from "./toastStore";
 
 export function ToastHost() {
+  const { t: tr } = useHostI18n();
   const { items, dismiss } = useToastStore();
   if (items.length === 0) return null;
 
@@ -31,7 +33,7 @@ export function ToastHost() {
           <button
             type="button"
             onClick={() => dismiss(t.id)}
-            aria-label="关闭通知"
+            aria-label={tr("shell.closeNotification")}
             className="w-5 h-5 rounded-[4px] inline-flex items-center justify-center text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] cursor-pointer transition-colors duration-120"
           >
             <X className="w-3.5 h-3.5" />

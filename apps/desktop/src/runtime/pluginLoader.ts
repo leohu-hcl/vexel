@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { resolveLocalizedText } from "@vexel/i18n";
 import type { Capability, Disposable, PluginContext, PluginManifest, VexelPlugin } from "@vexel/sdk";
 import type { BuiltinPluginEntry } from "../builtins/m1Plugins";
 import { useContributionRegistry } from "./contributionRegistry";
@@ -9,6 +10,14 @@ import {
   hostApi,
   type InstalledPluginRecord,
 } from "./hostApi";
+import {
+  clearExternalLocaleCacheForPlugin,
+  createPluginI18n,
+  ensurePluginLocaleLoaded,
+  formatHostError,
+  i18nEngine,
+  resolveManifestText,
+} from "./i18nStore";
 import { initSharedPluginRuntime } from "./sharedModules";
 import { useWorkspaceStore } from "./workspaceStore";
 import { useContextMenuStore } from "../shell/contextMenuStore";
@@ -70,18 +79,22 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
     subscriptions.push(d);
     return d;
   };
+  const pluginI18n = createPluginI18n(manifest.id, subscriptions);
   return {
     pluginId: manifest.id,
     manifest,
+    i18n: pluginI18n,
     subscriptions,
     host: {
       call: (namespace, action, payload) =>
         hostApi.dispatch(manifest.id, namespace, action, payload),
       toast: (kind, message) => toastSink(kind, message),
       assetUrl: (kind, ref) => buildAssetStreamUrl(kind, ref),
-      pickFolder: (title) => hostApi.pickFolder(title),
-      pickFiles: (title, multiple) => hostApi.pickFiles(title, multiple),
-      saveFile: (title, defaultPath) => hostApi.saveFile(title, defaultPath),
+      pickFolder: (title) => hostApi.pickFolder(title ?? i18nEngine.tHost("dialog.pickFolder")),
+      pickFiles: (title, multiple) =>
+        hostApi.pickFiles(title ?? i18nEngine.tHost("dialog.pickFiles"), multiple),
+      saveFile: (title, defaultPath) =>
+        hostApi.saveFile(title ?? i18nEngine.tHost("dialog.saveFile"), defaultPath),
       onEvent: (eventName, listener) => track(hostApi.onEvent(eventName, listener)),
       focusView: (viewId) => {
         void usePluginManager.getState().activateByEvent(`onView:${viewId}`);
@@ -101,13 +114,14 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
       },
       disablePlugin: async (targetPluginId) => {
         if (manifest.tier !== "built_in" && targetPluginId !== manifest.id) {
-          toastSink("error", "外部插件无权停用其他插件，请在插件管理器中手动操作");
+          toastSink("error", i18nEngine.tHost("plugins.cannotDisableOther"));
           useWorkspaceStore.getState().setManagerOpen(true);
           return;
         }
         await usePluginManager.getState().togglePlugin(targetPluginId, false);
       },
-      openStorageSettings: () => useWorkspaceStore.getState().setStorageModalOpen(true),
+      openStorageSettings: () => useWorkspaceStore.getState().openSettingsModal("storage"),
+      openSettings: (scope = "general") => useWorkspaceStore.getState().openSettingsModal(scope),
       getStorageDir: async () => {
         try {
           const info = await hostApi.getStorageInfo();
@@ -115,6 +129,26 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
         } catch {
           return null;
         }
+      },
+      locale: {
+        get: () => i18nEngine.getLocale(),
+        getPreference: () => i18nEngine.getPreference(),
+        listSupported: () => i18nEngine.getSupportedLocales(),
+        subscribe: (listener) => {
+          let prev = i18nEngine.getLocale();
+          return track(
+            i18nEngine.subscribe(() => {
+              const next = i18nEngine.getLocale();
+              if (next !== prev) {
+                prev = next;
+                listener(next);
+              }
+            }),
+          );
+        },
+        formatDate: i18nEngine.formatDate,
+        formatNumber: i18nEngine.formatNumber,
+        compareText: i18nEngine.compareText,
       },
       workspaces: {
         list: () => useWorkspaceStore.getState().workspaces,
@@ -159,8 +193,10 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
             ? {
                 pluginId: hit.pluginId,
                 id: hit.item.id,
-                title: hit.item.title,
-                shortLabel: hit.item.shortLabel,
+                title: resolveLocalizedText(hit.item.title),
+                shortLabel: hit.item.shortLabel
+                  ? resolveLocalizedText(hit.item.shortLabel)
+                  : undefined,
                 roles: hit.item.roles,
                 handlesIntents: hit.item.handlesIntents,
               }
@@ -172,8 +208,10 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
             .activityRail.map((r) => ({
               pluginId: r.pluginId,
               id: r.item.id,
-              title: r.item.title,
-              shortLabel: r.item.shortLabel,
+              title: resolveLocalizedText(r.item.title),
+              shortLabel: r.item.shortLabel
+                ? resolveLocalizedText(r.item.shortLabel)
+                : undefined,
               roles: r.item.roles,
               handlesIntents: r.item.handlesIntents,
             })),
@@ -332,7 +370,7 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
         }
       } catch (err) {
         set({ loading: false });
-        toastSink("error", `插件系统初始化失败: ${String(err)}`);
+        toastSink("error", i18nEngine.tHost("plugins.bootstrapFailed", { error: formatHostError(err) }));
       } finally {
         set({ bootstrapped: true });
         bootstrapPromise = null;
@@ -396,9 +434,10 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
         }
 
         if (!pluginMod || typeof pluginMod.activate !== "function") {
-          throw new Error(`插件 '${pluginId}' 缺少默认导出的 activate(ctx) 函数`);
+          throw new Error(i18nEngine.tHost("plugins.missingActivate", { id: pluginId }));
         }
 
+        await ensurePluginLocaleLoaded(rec.manifest, i18nEngine.getLocale());
         const ctx = createContext(rec.manifest, subscriptions);
         await pluginMod.activate(ctx);
         activeInstances.set(pluginId, { plugin: pluginMod, subscriptions, styleEl });
@@ -410,13 +449,15 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
       } catch (err) {
         subscriptions.forEach((d) => d.dispose());
         useContributionRegistry.getState().disposeByPlugin(pluginId);
+        i18nEngine.disposePlugin(pluginId);
         styleEl?.remove();
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatHostError(err);
+        const pluginName = resolveManifestText(rec.manifest, "name", rec.manifest.name);
         set((s) => ({
           statuses: { ...s.statuses, [pluginId]: "error" },
           errors: { ...s.errors, [pluginId]: msg },
         }));
-        toastSink("error", `插件 ${rec.manifest.name} 激活失败: ${msg}`);
+        toastSink("error", i18nEngine.tHost("plugins.activateFailed", { name: pluginName, error: msg }));
       } finally {
         activatingPromises.delete(pluginId);
       }
@@ -445,6 +486,8 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
       activeInstances.delete(pluginId);
     }
     useContributionRegistry.getState().disposeByPlugin(pluginId);
+    i18nEngine.disposePlugin(pluginId);
+    clearExternalLocaleCacheForPlugin(pluginId);
     set((s) => ({
       statuses: { ...s.statuses, [pluginId]: "inactive" },
     }));
@@ -455,12 +498,13 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
     set((s) => ({
       records: s.records.map((r) => (r.manifest.id === pluginId ? updated : r)),
     }));
+    const displayName = resolveManifestText(updated.manifest, "name", updated.manifest.name);
     if (enabled) {
       await get().activatePlugin(pluginId);
-      toastSink("success", `已启用插件：${updated.manifest.name}`);
+      toastSink("success", i18nEngine.tHost("plugins.enabledToast", { name: displayName }));
     } else {
       await get().deactivatePlugin(pluginId);
-      toastSink("info", `已停用插件并清理其贡献槽位：${updated.manifest.name}`);
+      toastSink("info", i18nEngine.tHost("plugins.disabledToast", { name: displayName }));
     }
   },
 
@@ -472,7 +516,8 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
       statuses: { ...s.statuses, [rec.manifest.id]: "inactive" },
     }));
     await get().activatePlugin(rec.manifest.id);
-    toastSink("success", `已热安装并启用外部插件：${rec.manifest.name}`);
+    const displayName = resolveManifestText(rec.manifest, "name", rec.manifest.name);
+    toastSink("success", i18nEngine.tHost("plugins.installedVpkgToast", { name: displayName }));
     return rec;
   },
 
@@ -485,7 +530,8 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
       statuses: { ...s.statuses, [rec.manifest.id]: "inactive" },
     }));
     await get().activatePlugin(rec.manifest.id);
-    toastSink("success", `已从市场索引安装并启用插件：${rec.manifest.name}`);
+    const displayName = resolveManifestText(rec.manifest, "name", rec.manifest.name);
+    toastSink("success", i18nEngine.tHost("plugins.installedMarketToast", { name: displayName }));
     return rec;
   },
 
@@ -497,7 +543,8 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
       statuses: { ...s.statuses, [rec.manifest.id]: "inactive" },
     }));
     await get().activatePlugin(rec.manifest.id);
-    toastSink("success", `已挂载本地开发目录并热激活：${rec.manifest.name}`);
+    const displayName = resolveManifestText(rec.manifest, "name", rec.manifest.name);
+    toastSink("success", i18nEngine.tHost("plugins.installedDevToast", { name: displayName }));
     return rec;
   },
 
@@ -505,7 +552,7 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
     await hostApi.stopSidecar(pluginId);
     await get().deactivatePlugin(pluginId);
     await get().activatePlugin(pluginId);
-    toastSink("success", `已热重载外部插件：${pluginId}`);
+    toastSink("success", i18nEngine.tHost("plugins.reloadedToast", { id: pluginId }));
   },
 
   uninstallPlugin: async (pluginId) => {
@@ -515,6 +562,6 @@ export const usePluginManager = create<PluginManagerState>((set, get) => ({
       records: s.records.filter((r) => r.manifest.id !== pluginId),
       statuses: Object.fromEntries(Object.entries(s.statuses).filter(([k]) => k !== pluginId)),
     }));
-    toastSink("info", `已卸载插件：${pluginId}`);
+    toastSink("info", i18nEngine.tHost("plugins.uninstalledToast", { id: pluginId }));
   },
 }));

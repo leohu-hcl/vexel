@@ -17,6 +17,7 @@ function formatBytes(b) {
 
 function makeConverterView(ctx) {
   return function HelloConverterView({ workspace }) {
+    const { t } = ctx.i18n.useTranslation();
     const [images, setImages] = useState([]);
     const [selected, setSelected] = useState(new Set());
     const [format, setFormat] = useState("webp");
@@ -36,7 +37,7 @@ function makeConverterView(ctx) {
         setImages(list);
         setSelected(new Set(list.slice(0, 20).map((e) => e.assetRef.relPath)));
       } catch (err) {
-        ctx.host.toast("error", `扫描工作区失败: ${String(err)}`);
+        ctx.host.toast("error", ctx.i18n.t("toast.scanFailed", { error: String(err) }));
       }
     }, [workspace?.id]);
 
@@ -58,10 +59,14 @@ function makeConverterView(ctx) {
         setResult(res);
         ctx.host.toast(
           res.failed > 0 ? "info" : "success",
-          `已转换 ${res.converted}/${res.total} 张图片 → ${res.outDir}`,
+          ctx.i18n.t("toast.convertDone", {
+            converted: res.converted,
+            total: res.total,
+            outDir: res.outDir,
+          }),
         );
       } catch (err) {
-        ctx.host.toast("error", `转换失败: ${String(err)}`);
+        ctx.host.toast("error", ctx.i18n.t("toast.convertFailed", { error: String(err) }));
       } finally {
         setBusy(false);
       }
@@ -71,7 +76,7 @@ function makeConverterView(ctx) {
       return h(
         "div",
         { className: "flex-1 flex items-center justify-center text-[12.5px] text-vx-ink-muted bg-vx-ground/90" },
-        "请先打开一个本地工作区，再使用外部 Tier 1 插件进行批量 WebP/PNG/JPEG 转换。",
+        t("view.noWorkspace"),
       );
     }
 
@@ -89,17 +94,17 @@ function makeConverterView(ctx) {
         h(
           "div",
           { className: "flex items-center gap-2" },
-          h("span", { className: "text-[12.5px] font-semibold text-vx-ink" }, `${workspace.name} · 批量格式转换`),
+          h("span", { className: "text-[12.5px] font-semibold text-vx-ink" }, `${workspace.name} · ${t("view.headerSuffix")}`),
           h(StatusPill, { tone: "approved" }, "Tier 1 External .vpkg"),
         ),
         h(
           "div",
           { className: "flex items-center gap-2" },
-          h(Button, { size: "sm", variant: "secondary", onClick: () => void scanWorkspace() }, "重新扫描"),
+          h(Button, { size: "sm", variant: "secondary", onClick: () => void scanWorkspace() }, t("view.rescan")),
           h(
             Button,
             { size: "sm", variant: "primary", disabled: busy || selected.size === 0, onClick: () => void runConvert() },
-            busy ? "转换中…" : `批量转换已选 (${selected.size})`,
+            busy ? t("view.converting") : t("view.convertSelected", { count: selected.size }),
           ),
         ),
       ),
@@ -112,7 +117,7 @@ function makeConverterView(ctx) {
           h(
             "label",
             { className: "flex flex-col gap-1" },
-            h("span", { className: "text-[11px] text-vx-ink-muted" }, "目标格式"),
+            h("span", { className: "text-[11px] text-vx-ink-muted" }, t("view.targetFormat")),
             h(
               "select",
               {
@@ -128,7 +133,7 @@ function makeConverterView(ctx) {
           h(
             "div",
             { className: "w-[160px]" },
-            h("div", { className: "text-[11px] text-vx-ink-muted mb-1" }, "最大边长限制 (0=原尺寸)"),
+            h("div", { className: "text-[11px] text-vx-ink-muted mb-1" }, t("view.maxEdgeLabel")),
             h(NumericField, {
               prefix: "MAX",
               value: maxEdge,
@@ -141,7 +146,7 @@ function makeConverterView(ctx) {
           h(
             "label",
             { className: "flex flex-col gap-1 flex-1 min-w-[180px]" },
-            h("span", { className: "text-[11px] text-vx-ink-muted" }, "输出子目录（工作区内）"),
+            h("span", { className: "text-[11px] text-vx-ink-muted" }, t("view.outSubdirLabel")),
             h(Input, {
               value: outSubdir,
               onChange: (e) => setOutSubdir(e.target.value),
@@ -160,7 +165,9 @@ function makeConverterView(ctx) {
                     : new Set(images.map((e) => e.assetRef.relPath)),
                 ),
             },
-            selected.size === images.length ? "取消全选" : `全选 (${images.length})`,
+            selected.size === images.length
+              ? t("view.deselectAll")
+              : t("view.selectAll", { count: images.length }),
           ),
         ),
         result &&
@@ -170,7 +177,13 @@ function makeConverterView(ctx) {
             h(
               "span",
               { className: "text-vx-ink" },
-              `完成 ${result.converted}/${result.total} · 原体积 ${formatBytes(result.totalInputBytes)} → 新体积 ${formatBytes(result.totalOutputBytes)}${savedPct !== null ? `（节省 ${savedPct}%）` : ""}`,
+              t("view.resultSummary", {
+                converted: result.converted,
+                total: result.total,
+                inSize: formatBytes(result.totalInputBytes),
+                outSize: formatBytes(result.totalOutputBytes),
+                savedPart: savedPct !== null ? t("view.savedPart", { pct: savedPct }) : "",
+              }),
             ),
             h("span", { className: "text-vx-ink-muted text-[11px]" }, result.outDir),
           ),
@@ -178,7 +191,7 @@ function makeConverterView(ctx) {
           "div",
           { className: "rounded-[8px] border border-vx-line bg-vx-rail divide-y divide-vx-line overflow-hidden" },
           images.length === 0
-            ? h("div", { className: "p-6 text-center text-[12px] text-vx-ink-muted" }, "工作区暂无可转换的位图资产")
+            ? h("div", { className: "p-6 text-center text-[12px] text-vx-ink-muted" }, t("view.emptyImages"))
             : images.slice(0, 200).map((entry) => {
                 const rel = entry.assetRef.relPath;
                 const checked = selected.has(rel);
@@ -219,6 +232,7 @@ function makeConverterView(ctx) {
 
 function makeQuickInspector(ctx) {
   return function QuickConvertInspector({ workspace, asset }) {
+    const { t } = ctx.i18n.useTranslation();
     const [busy, setBusy] = useState(false);
     if (!workspace || !asset || !IMAGE_EXTS.has(extOf(asset.assetRef.relPath))) return null;
 
@@ -231,9 +245,12 @@ function makeQuickInspector(ctx) {
           format: "webp",
           outSubdir: "_converted",
         });
-        ctx.host.toast("success", `已导出 WebP → ${res.items?.[0]?.outPath ?? res.outDir}`);
+        ctx.host.toast(
+          "success",
+          ctx.i18n.t("toast.quickExportDone", { path: res.items?.[0]?.outPath ?? res.outDir }),
+        );
       } catch (err) {
-        ctx.host.toast("error", `快捷转 WebP 失败: ${String(err)}`);
+        ctx.host.toast("error", ctx.i18n.t("toast.quickExportFailed", { error: String(err) }));
       } finally {
         setBusy(false);
       }
@@ -241,11 +258,11 @@ function makeQuickInspector(ctx) {
 
     return h(
       InspectorSection,
-      { title: "外部插件 · 快捷转 WebP", right: h(StatusPill, { tone: "approved" }, ".vpkg") },
+      { title: t("inspector.sectionTitle"), right: h(StatusPill, { tone: "approved" }, ".vpkg") },
       h(
         Button,
         { size: "sm", variant: "secondary", disabled: busy, onClick: () => void convertOne() },
-        busy ? "转换中…" : "一键转为 WebP (_converted)",
+        busy ? t("view.converting") : t("inspector.quickConvertBtn"),
       ),
     );
   };
@@ -255,7 +272,8 @@ export default {
   activate(ctx) {
     ctx.registerActivityRail({
       id: "ext-hello-converter",
-      title: "格式转换 (.vpkg)",
+      title: ctx.i18n.bind("view.title"),
+      shortLabel: ctx.i18n.bind("view.shortLabel"),
       icon: h("span", { className: "vx-mono text-[10px] font-bold" }, "WP"),
       order: 60,
       renderView: makeConverterView(ctx),
@@ -263,7 +281,7 @@ export default {
 
     ctx.registerInspectorPanel({
       id: "ext-hello-converter.quick",
-      title: "快捷转 WebP",
+      title: ctx.i18n.bind("inspector.title"),
       order: 40,
       when: (asset, workspace) => Boolean(asset && workspace && IMAGE_EXTS.has(extOf(asset.assetRef.relPath))),
       Component: makeQuickInspector(ctx),
@@ -271,8 +289,8 @@ export default {
 
     ctx.registerCommand({
       id: "ext.hello-converter.open",
-      title: "打开外部插件：批量图像格式转换 (.vpkg)",
-      category: "External Plugin",
+      title: ctx.i18n.bind("command.open"),
+      category: ctx.i18n.bind("command.category"),
       run: () => ctx.host.focusView("ext-hello-converter"),
     });
   },

@@ -52,12 +52,6 @@ function readNasSettings(ws: WorkspaceConfig): NasWorkspaceSettings {
   };
 }
 
-const MODE_LABELS: Record<NasTriggerMode, string> = {
-  manual: "仅手动扫描",
-  watch_notify: "定时巡检通知",
-  auto_ingest: "定时自动入库",
-};
-
 function extractFolderBaseName(rawPath: string): string {
   const cleaned = rawPath.trim().replace(/[\\/]+$/, "");
   if (!cleaned) return "";
@@ -66,6 +60,7 @@ function extractFolderBaseName(rawPath: string): string {
 }
 
 export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
+  const { t, locale } = ctx.i18n.useTranslation();
   const [workspaces, setWorkspaces] = useState<WorkspaceConfig[]>(() => ctx.host.workspaces.list());
   const [healthMap, setHealthMap] = useState<Record<string, NasHealthResult>>({});
   const [pollMap, setPollMap] = useState<Record<string, NasPollResult>>({});
@@ -135,6 +130,15 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
   };
 
   const derivedDefaultName = extractFolderBaseName(newPath);
+
+  const modeLabels = useMemo<Record<NasTriggerMode, string>>(
+    () => ({
+      manual: t("nas.mode.manual"),
+      watch_notify: t("nas.mode.watchNotify"),
+      auto_ingest: t("nas.mode.autoIngest"),
+    }),
+    [t, locale],
+  );
 
   const nasList = useMemo(
     () => workspaces.filter((w) => w.sourceKind === "nas"),
@@ -214,16 +218,13 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
       if (res.initialSnapshotError) {
         ctx.host.toast(
           "error",
-          `NAS 工作区已绑定，但初始快照失败：${res.initialSnapshotError}`,
+          t("nas.toast.boundSnapshotFailed", { error: res.initialSnapshotError }),
         );
       } else {
-        ctx.host.toast(
-          "success",
-          `已绑定 NAS 共享源「${res.workspace.name}」并自动挂载 CAS 快照引擎`,
-        );
+        ctx.host.toast("success", t("nas.toast.boundSuccess", { name: res.workspace.name }));
       }
     } catch (err) {
-      ctx.host.toast("error", `绑定 NAS 目录失败: ${String(err)}`);
+      ctx.host.toast("error", t("nas.toast.bindFailed", { error: String(err) }));
     } finally {
       setBusyId(null);
     }
@@ -238,22 +239,41 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
       });
       setPollMap((prev) => ({ ...prev, [ws.id]: res }));
       if (!res.online) {
-        ctx.host.toast("error", `${ws.name} 离线：${res.error ?? "目录不可访问"}`);
+        ctx.host.toast(
+          "error",
+          t("nas.toast.pollOffline", {
+            name: ws.name,
+            error: res.error ?? t("nas.status.dirInaccessible"),
+          }),
+        );
       } else if (res.autoIngestedRevision) {
         ctx.host.toast(
           "success",
-          `${ws.name} 已入库新快照 ${res.autoIngestedRevision.id}（+${res.added} ~${res.modified} ⇄${res.renamed} -${res.deleted}）`,
+          t("nas.toast.pollIngested", {
+            name: ws.name,
+            id: res.autoIngestedRevision.id,
+            added: res.added,
+            modified: res.modified,
+            renamed: res.renamed,
+            deleted: res.deleted,
+          }),
         );
       } else if (res.hasChanges) {
         ctx.host.toast(
           "info",
-          `${ws.name} 发现更新：+${res.added} / ~${res.modified} / ⇄${res.renamed} / -${res.deleted}`,
+          t("nas.toast.pollChanges", {
+            name: ws.name,
+            added: res.added,
+            modified: res.modified,
+            renamed: res.renamed,
+            deleted: res.deleted,
+          }),
         );
       } else {
-        ctx.host.toast("success", `${ws.name} 巡检完成：暂无新增变更`);
+        ctx.host.toast("success", t("nas.toast.pollNoChanges", { name: ws.name }));
       }
     } catch (err) {
-      ctx.host.toast("error", `巡检失败: ${String(err)}`);
+      ctx.host.toast("error", t("nas.toast.pollOneFailed", { error: String(err) }));
     } finally {
       setBusyId(null);
     }
@@ -270,9 +290,9 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
         if (r.hasChanges) changed++;
       }
       setPollMap((prev) => ({ ...prev, ...next }));
-      ctx.host.toast("info", `已巡检 ${list.length} 个 NAS 源，其中 ${changed} 个存在更新`);
+      ctx.host.toast("info", t("nas.toast.pollAllDone", { count: list.length, changed }));
     } catch (err) {
-      ctx.host.toast("error", `批量巡检失败: ${String(err)}`);
+      ctx.host.toast("error", t("nas.toast.pollAllFailed", { error: String(err) }));
     } finally {
       setPollingAll(false);
     }
@@ -293,9 +313,9 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
       await ctx.host.workspaces.refresh();
       setEditingId(null);
       setEditDraft(null);
-      ctx.host.toast("success", "已保存 NAS 同步与防半图策略");
+      ctx.host.toast("success", t("nas.toast.policySaved"));
     } catch (err) {
-      ctx.host.toast("error", `保存策略失败: ${String(err)}`);
+      ctx.host.toast("error", t("nas.toast.policySaveFailed", { error: String(err) }));
     } finally {
       setBusyId(null);
     }
@@ -304,7 +324,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
   const handleConfirmRename = async (wsId: string) => {
     const trimmed = renameDraft.trim();
     if (!trimmed) {
-      ctx.host.toast("error", "工作区名称不能为空");
+      ctx.host.toast("error", t("nas.toast.nameRequired"));
       return;
     }
     setBusyId(wsId);
@@ -312,9 +332,9 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
       await ctx.host.workspaces.rename(wsId, trimmed);
       setRenamingId(null);
       setRenameDraft("");
-      ctx.host.toast("success", `工作区已重命名为「${trimmed}」`);
+      ctx.host.toast("success", t("nas.toast.renamed", { name: trimmed }));
     } catch (err) {
-      ctx.host.toast("error", `重命名失败: ${String(err)}`);
+      ctx.host.toast("error", t("nas.toast.renameFailed", { error: String(err) }));
     } finally {
       setBusyId(null);
     }
@@ -328,10 +348,10 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
           <>
             <Server className="w-4 h-4 text-vx-studio shrink-0" />
             <span className="vx-display text-[13px] font-semibold tracking-[-0.015em] text-vx-ink whitespace-nowrap">
-              NAS 共享目录同步源
+              {t("nas.header.title")}
             </span>
             <span className="vx-mono text-[10.5px] text-vx-ink-muted truncate hidden md:inline">
-              UNC 长路径 · 防半图稳定窗口 · 自动挂载 CAS 快照
+              {t("nas.header.subtitle")}
             </span>
           </>
         }
@@ -340,11 +360,15 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
             <Button
               size="sm"
               variant="ghost"
-              title={storageDir ? `当前本地快照存储仓：${storageDir}` : "更改本地快照存储目录或清理空间"}
+              title={
+                storageDir
+                  ? t("nas.header.vaultTooltipWithDir", { dir: storageDir })
+                  : t("nas.header.vaultTooltipDefault")
+              }
               icon={<HardDrive className="w-3.5 h-3.5 text-vx-ink-soft" />}
               onClick={() => ctx.host.openStorageSettings()}
             >
-              本地快照仓
+              {t("nas.header.vaultBtn")}
             </Button>
             <Button
               size="sm"
@@ -353,7 +377,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
               icon={<RefreshCw className={`w-3.5 h-3.5 ${pollingAll ? "animate-spin" : ""}`} />}
               onClick={handlePollAll}
             >
-              全部巡检
+              {t("nas.header.pollAllBtn")}
             </Button>
             <Button
               size="sm"
@@ -361,7 +385,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
               icon={<Plus className="w-3.5 h-3.5" />}
               onClick={() => setShowAdd((v) => !v)}
             >
-              绑定 NAS 目录
+              {t("nas.header.bindBtn")}
             </Button>
           </>
         }
@@ -375,21 +399,21 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
             <div className="rounded-[8px] border border-vx-line-strong bg-vx-rail p-5 flex flex-col gap-4">
               <div className="flex items-center justify-between">
                 <div className="text-[13px] font-semibold text-vx-ink">
-                  绑定新的 NAS / SMB 共享目录
+                  {t("nas.addForm.title")}
                 </div>
-                <StatusPill tone="synced">自动挂载 CAS 快照</StatusPill>
+                <StatusPill tone="synced">{t("nas.addForm.autoCasPill")}</StatusPill>
               </div>
 
               <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1">
                   <span className="text-[11px] text-vx-ink-soft">
-                    NAS 共享源路径（支持 Windows UNC `\\Server\Share\中文目录`）
+                    {t("nas.addForm.pathLabel")}
                   </span>
                   <div className="flex gap-1.5">
                     <Input
                       value={newPath}
                       onChange={(e) => updateNewPath(e.target.value)}
-                      placeholder="\\192.168.1.10\ArtVault\UI_Delivery"
+                      placeholder={t("nas.addForm.pathPlaceholder")}
                       className="flex-1 vx-mono text-[11.5px]"
                     />
                     <Button
@@ -397,11 +421,11 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                       variant="secondary"
                       icon={<FolderOpen className="w-3.5 h-3.5" />}
                       onClick={async () => {
-                        const p = await ctx.host.pickFolder("选择 NAS / 局域网共享目录");
+                        const p = await ctx.host.pickFolder(t("nas.addForm.pickFolderTitle"));
                         if (p) updateNewPath(p);
                       }}
                     >
-                      选择
+                      {t("nas.addForm.browseBtn")}
                     </Button>
                     <Button
                       size="sm"
@@ -416,7 +440,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                       }
                       onClick={handleProbeNewPath}
                     >
-                      探活
+                      {t("nas.addForm.probeBtn")}
                     </Button>
                   </div>
                 </div>
@@ -424,7 +448,9 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 {/* Workspace creation mode: default vs custom name */}
                 <div className="rounded-[6px] border border-vx-line bg-vx-surface p-3 flex flex-col gap-2.5">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-[11.5px] font-medium text-vx-ink">工作区命名方式</span>
+                    <span className="text-[11.5px] font-medium text-vx-ink">
+                      {t("nas.addForm.namingModeLabel")}
+                    </span>
                     <SegmentedControl
                       value={wsNameMode}
                       onChange={(next) => {
@@ -434,8 +460,8 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         }
                       }}
                       options={[
-                        { value: "default", label: "使用默认工作区" },
-                        { value: "custom", label: "自定义创建工作区" },
+                        { value: "default", label: t("nas.addForm.nameModeDefault") },
+                        { value: "custom", label: t("nas.addForm.nameModeCustom") },
                       ]}
                     />
                   </div>
@@ -443,20 +469,20 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                   {wsNameMode === "default" ? (
                     <div className="text-[11.5px] text-vx-ink-soft flex items-center justify-between gap-2">
                       <span>
-                        将按所选目录末级名自动命名：
+                        {t("nas.addForm.autoNamePrefix")}
                         <strong className="text-vx-ink ml-1">
-                          {derivedDefaultName || "（请先选择或输入上方 NAS 路径）"}
+                          {derivedDefaultName || t("nas.addForm.autoNamePlaceholder")}
                         </strong>
                       </span>
                       <span className="text-[10.5px] text-vx-ink-muted shrink-0">
-                        创建后仍可随时重命名
+                        {t("nas.addForm.renameLaterHint")}
                       </span>
                     </div>
                   ) : (
                     <div className="flex flex-col gap-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] text-vx-ink-soft">
-                          自定义工作区显示名称（默认取目录名，可自由手动修改）
+                          {t("nas.addForm.customNameLabel")}
                         </span>
                         {derivedDefaultName && newName !== derivedDefaultName && (
                           <button
@@ -467,7 +493,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                             }}
                             className="text-[10.5px] text-vx-studio hover:underline cursor-pointer"
                           >
-                            恢复目录名「{derivedDefaultName}」
+                            {t("nas.addForm.restoreFolderName", { name: derivedDefaultName })}
                           </button>
                         )}
                       </div>
@@ -477,7 +503,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           setNewName(e.target.value);
                           setNameEditedManually(e.target.value.trim().length > 0);
                         }}
-                        placeholder={derivedDefaultName || "如：项目A-UI交付（仅作显示名称，不是本地存储路径）"}
+                        placeholder={derivedDefaultName || t("nas.addForm.customNamePlaceholder")}
                       />
                     </div>
                   )}
@@ -485,9 +511,9 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                   {/* Explicit local CAS vault directory indicator */}
                   <div className="pt-2 border-t border-vx-line/70 flex items-center justify-between gap-2 flex-wrap text-[11px]">
                     <span className="text-vx-ink-muted truncate">
-                      本地快照存储仓：
+                      {t("nas.addForm.localVaultLabel")}
                       <code className="vx-mono text-vx-ink-soft ml-1">
-                        {storageDir ?? "默认本地目录"}
+                        {storageDir ?? t("nas.addForm.defaultLocalDir")}
                       </code>
                     </span>
                     <button
@@ -495,7 +521,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                       onClick={() => ctx.host.openStorageSettings()}
                       className="text-vx-studio hover:underline cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      更改快照仓目录…
+                      {t("nas.addForm.changeVaultDirBtn")}
                     </button>
                   </div>
                 </div>
@@ -511,8 +537,11 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 >
                   <span>
                     {probeResult.online
-                      ? `连通正常 · 采样 ${probeResult.sampleEntries} 项 · 延迟 ${probeResult.latencyMs}ms`
-                      : probeResult.error ?? "路径不可访问"}
+                      ? t("nas.probe.online", {
+                          count: probeResult.sampleEntries,
+                          ms: probeResult.latencyMs,
+                        })
+                      : probeResult.error ?? t("nas.probe.pathInaccessible")}
                   </span>
                   <span className="vx-mono text-[10.5px] opacity-80">
                     {probeResult.normalizedPath}
@@ -522,34 +551,36 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
 
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 items-end">
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10.5px] text-vx-ink-muted">巡检模式</span>
+                  <span className="text-[10.5px] text-vx-ink-muted">
+                    {t("nas.policy.triggerModeLabel")}
+                  </span>
                   <Select
                     size="sm"
                     value={newMode}
                     onChange={(e) => setNewMode(e.target.value as NasTriggerMode)}
                     className="h-[26px] bg-vx-ground text-[11.5px]"
                   >
-                    <option value="watch_notify">定时巡检通知</option>
-                    <option value="auto_ingest">定时自动入库</option>
-                    <option value="manual">仅手动扫描</option>
+                    <option value="watch_notify">{modeLabels.watch_notify}</option>
+                    <option value="auto_ingest">{modeLabels.auto_ingest}</option>
+                    <option value="manual">{modeLabels.manual}</option>
                   </Select>
                 </div>
                 <NumericField
-                  prefix="周期(分)"
+                  prefix={t("nas.policy.intervalPrefix")}
                   value={newInterval}
                   min={1}
                   max={240}
                   onChange={(v) => setNewInterval(Math.max(1, Number(v) || 10))}
                 />
                 <NumericField
-                  prefix="防半图(秒)"
+                  prefix={t("nas.policy.stabilityPrefix")}
                   value={newStability}
                   min={0}
                   max={60}
                   onChange={(v) => setNewStability(Math.max(0, Number(v) || 0))}
                 />
                 <NumericField
-                  prefix="大文件(MB)"
+                  prefix={t("nas.policy.largeFilePrefix")}
                   value={newThreshold}
                   min={0}
                   max={2048}
@@ -561,13 +592,13 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 <Checkbox
                   checked={newInitialSnap}
                   onChange={setNewInitialSnap}
-                  label="绑定后立即创建初始快照基线 (r001)"
+                  label={t("nas.addForm.initialSnapshotLabel")}
                 />
 
                 <div className="flex gap-2">
                   {nasList.length > 0 && (
                     <Button size="sm" variant="ghost" onClick={() => setShowAdd(false)}>
-                      取消
+                      {t("nas.common.cancel")}
                     </Button>
                   )}
                   <Button
@@ -583,7 +614,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     }
                     onClick={handleAddNas}
                   >
-                    确认绑定并启用快照
+                    {t("nas.addForm.submitBtn")}
                   </Button>
                 </div>
               </div>
@@ -625,7 +656,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           />
                           <button
                             type="button"
-                            title="保存新名称"
+                            title={t("nas.card.saveNameTitle")}
                             disabled={isBusy}
                             onClick={() => void handleConfirmRename(ws.id)}
                             className="w-6 h-6 rounded-[6px] bg-vx-studio/20 text-vx-studio hover:bg-vx-studio/30 inline-flex items-center justify-center cursor-pointer transition-colors duration-120"
@@ -634,7 +665,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           </button>
                           <button
                             type="button"
-                            title="取消重命名"
+                            title={t("nas.card.cancelRenameTitle")}
                             onClick={() => {
                               setRenamingId(null);
                               setRenameDraft("");
@@ -649,7 +680,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           <span className="text-[13.5px] font-semibold text-vx-ink">{ws.name}</span>
                           <button
                             type="button"
-                            title="重命名工作区"
+                            title={t("nas.card.renameTitle")}
                             onClick={() => {
                               setRenamingId(ws.id);
                               setRenameDraft(ws.name);
@@ -666,22 +697,26 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         }
                       >
                         {!health ? (
-                          "待探测"
+                          t("nas.health.pending")
                         ) : health.online ? (
                           <span className="inline-flex items-center gap-1">
                             <Wifi className="w-3 h-3" />
-                            在线 {health.latencyMs}ms
+                            {t("nas.health.onlineWithLatency", { ms: health.latencyMs })}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1">
                             <WifiOff className="w-3 h-3" />
-                            离线
+                            {t("nas.health.offline")}
                           </span>
                         )}
                       </StatusPill>
                       <span className="px-1.5 py-0.5 rounded-[4px] border border-vx-line bg-vx-ground text-[10.5px] text-vx-ink-soft">
-                        {MODE_LABELS[s.triggerMode]} · 每 {s.pollIntervalMinutes}m · 稳定窗口{" "}
-                        {s.stabilityWindowSecs}s · 大文件 ≥{s.largeFileThresholdMb}MB 仅元数据
+                        {t("nas.card.policySummary", {
+                          mode: modeLabels[s.triggerMode],
+                          interval: s.pollIntervalMinutes,
+                          stability: s.stabilityWindowSecs,
+                          threshold: s.largeFileThresholdMb,
+                        })}
                       </span>
                     </div>
                     <div className="vx-mono text-[11px] text-vx-ink-muted mt-1 break-all">
@@ -700,7 +735,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           void ctx.host.intents.invoke("workspace.openGallery");
                         }}
                       >
-                        浏览资产
+                        {t("nas.card.browseAssetsBtn")}
                       </Button>
                     )}
                     <Button
@@ -710,7 +745,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                       icon={<Camera className="w-3 h-3 text-vx-studio" />}
                       onClick={() => void handlePollOne(ws, true)}
                     >
-                      入库快照
+                      {t("nas.card.ingestSnapshotBtn")}
                     </Button>
                     <Button
                       size="sm"
@@ -719,7 +754,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                       icon={<RefreshCw className={`w-3 h-3 ${isBusy ? "animate-spin" : ""}`} />}
                       onClick={() => void handlePollOne(ws, false)}
                     >
-                      巡检
+                      {t("nas.card.pollBtn")}
                     </Button>
                     {hasVersioning && (
                       <Button
@@ -731,7 +766,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           void ctx.host.intents.invoke("versioning.openTimeline");
                         }}
                       >
-                        时间轴
+                        {t("nas.card.timelineBtn")}
                       </Button>
                     )}
                     {hasReview && (
@@ -744,14 +779,14 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           void ctx.host.intents.invoke("review.openGate");
                         }}
                       >
-                        审核门禁
+                        {t("nas.card.reviewGateBtn")}
                       </Button>
                     )}
                     <span className="w-px h-4 bg-vx-line mx-0.5" />
                     <Button
                       size="sm"
                       variant="ghost"
-                      title="编辑巡检、防半图与大文件策略"
+                      title={t("nas.card.editPolicyTitle")}
                       icon={<SlidersHorizontal className="w-3 h-3" />}
                       onClick={() => {
                         if (isEditing) {
@@ -766,7 +801,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                     <Button
                       size="sm"
                       variant="ghost"
-                      title="解绑并移除此 NAS 工作区"
+                      title={t("nas.card.unbindTitle")}
                       icon={<Trash2 className="w-3 h-3 text-vx-danger" />}
                       onClick={() => setConfirmRemoveWs(ws)}
                     />
@@ -777,15 +812,30 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                   <div className="rounded-[6px] border border-vx-line bg-vx-ground px-3 py-1.5 flex items-center justify-between text-[11px] vx-mono">
                     <span className={poll.hasChanges ? "text-[#8fd3ff]" : "text-vx-ink-muted"}>
                       {!poll.online
-                        ? `巡检离线：${poll.error ?? "不可访问"}`
+                        ? t("nas.pollBar.offline", {
+                            error: poll.error ?? t("nas.status.inaccessible"),
+                          })
                         : poll.autoIngestedRevision
-                          ? `已入库 ${poll.autoIngestedRevision.id} (+${poll.added} ~${poll.modified} ⇄${poll.renamed} -${poll.deleted})`
+                          ? t("nas.pollBar.ingested", {
+                              id: poll.autoIngestedRevision.id,
+                              added: poll.added,
+                              modified: poll.modified,
+                              renamed: poll.renamed,
+                              deleted: poll.deleted,
+                            })
                           : poll.hasChanges
-                            ? `检测到待入库更新：+${poll.added} ~${poll.modified} ⇄${poll.renamed} -${poll.deleted}`
-                            : "最新巡检：与快照一致，无新增变更"}
+                            ? t("nas.pollBar.pendingChanges", {
+                                added: poll.added,
+                                modified: poll.modified,
+                                renamed: poll.renamed,
+                                deleted: poll.deleted,
+                              })
+                            : t("nas.pollBar.upToDate")}
                     </span>
                     {poll.skippedUnstable > 0 && (
-                      <span className="text-vx-warn">防半图跳过 {poll.skippedUnstable} 项</span>
+                      <span className="text-vx-warn">
+                        {t("nas.pollBar.skippedUnstable", { count: poll.skippedUnstable })}
+                      </span>
                     )}
                   </div>
                 )}
@@ -804,12 +854,12 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         }
                         className="h-[26px] bg-vx-ground text-[11px]"
                       >
-                        <option value="watch_notify">定时巡检通知</option>
-                        <option value="auto_ingest">定时自动入库</option>
-                        <option value="manual">仅手动扫描</option>
+                        <option value="watch_notify">{modeLabels.watch_notify}</option>
+                        <option value="auto_ingest">{modeLabels.auto_ingest}</option>
+                        <option value="manual">{modeLabels.manual}</option>
                       </Select>
                       <NumericField
-                        prefix="周期(分)"
+                        prefix={t("nas.policy.intervalPrefix")}
                         value={editDraft.pollIntervalMinutes}
                         min={1}
                         max={240}
@@ -821,7 +871,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         }
                       />
                       <NumericField
-                        prefix="防半图(秒)"
+                        prefix={t("nas.policy.stabilityPrefix")}
                         value={editDraft.stabilityWindowSecs}
                         min={0}
                         max={60}
@@ -833,7 +883,7 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                         }
                       />
                       <NumericField
-                        prefix="大文件(MB)"
+                        prefix={t("nas.policy.largeFilePrefix")}
                         value={editDraft.largeFileThresholdMb}
                         min={0}
                         max={2048}
@@ -854,14 +904,14 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
                           setEditDraft(null);
                         }}
                       >
-                        取消
+                        {t("nas.common.cancel")}
                       </Button>
                       <Button
                         size="sm"
                         variant="primary"
                         onClick={() => void handleSaveEdit(ws.id)}
                       >
-                        保存策略
+                        {t("nas.policy.saveBtn")}
                       </Button>
                     </div>
                   </div>
@@ -874,17 +924,17 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
 
       <ConfirmDialog
         open={Boolean(confirmRemoveWs)}
-        title="确认解绑并移除 NAS 工作区"
+        title={t("nas.confirmRemove.title")}
         description={
           confirmRemoveWs ? (
             <span>
-              即将解绑 NAS 工作区 <strong className="text-vx-ink">{confirmRemoveWs.name}</strong>
-              。NAS 共享目录上的原始文件不会被删除，但 Vexel 本地的同步配置与该工作区对应的 CAS
-              快照版本记录将被一并清除。
+              {t("nas.confirmRemove.descBefore")}
+              <strong className="text-vx-ink">{confirmRemoveWs.name}</strong>
+              {t("nas.confirmRemove.descAfter")}
             </span>
           ) : null
         }
-        confirmText="确认移除"
+        confirmText={t("nas.confirmRemove.confirmBtn")}
         danger
         busy={removingWs}
         onCancel={() => setConfirmRemoveWs(null)}
@@ -893,10 +943,10 @@ export function NasWorkspaceView({ ctx }: { ctx: PluginContext }) {
           setRemovingWs(true);
           try {
             await ctx.host.workspaces.remove(confirmRemoveWs.id);
-            ctx.host.toast("info", `已解绑 NAS 工作区：${confirmRemoveWs.name}`);
+            ctx.host.toast("info", t("nas.toast.unbound", { name: confirmRemoveWs.name }));
             setConfirmRemoveWs(null);
           } catch (err) {
-            ctx.host.toast("error", `移除失败: ${String(err)}`);
+            ctx.host.toast("error", t("nas.toast.removeFailed", { error: String(err) }));
           } finally {
             setRemovingWs(false);
           }

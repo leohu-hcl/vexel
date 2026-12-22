@@ -1,0 +1,50 @@
+{
+  "$manifest": {
+    "name": "Batch Image Converter & Compressor (Tier 1 .vpkg Example)",
+    "description": "Zero-recompile external plugin invoking host image.convert primitives to batch convert workspace images to WebP / PNG / JPEG with compression stats.",
+    "contributes": {
+      "activityRail": {
+        "ext-hello-converter": { "title": "Converter (.vpkg)" }
+      },
+      "inspectorPanels": {
+        "ext-hello-converter.quick": { "title": "Quick WebP" }
+      },
+      "commands": {
+        "ext.hello-converter.open": { "title": "Open External Plugin: Batch Image Converter (.vpkg)" }
+      }
+    }
+  },
+  "view": {
+    "title": "Converter (.vpkg)",
+    "shortLabel": "Conv",
+    "headerSuffix": "Batch Image Converter",
+    "noWorkspace": "Open a local workspace first to batch convert images to WebP/PNG/JPEG using this Tier 1 plugin.",
+    "rescan": "Rescan",
+    "converting": "Converting…",
+    "convertSelected": "Convert Selected ({count})",
+    "targetFormat": "Target Format",
+    "maxEdgeLabel": "Max Edge (0 = Original)",
+    "outSubdirLabel": "Output Subfolder (in Workspace)",
+    "deselectAll": "Clear Selection",
+    "selectAll": "Select All ({count})",
+    "emptyImages": "No convertible raster image assets found in this workspace",
+    "resultSummary": "Converted {converted}/{total} · {inSize} → {outSize}{savedPart}",
+    "savedPart": " (saved {pct}%)"
+  },
+  "inspector": {
+    "title": "Quick WebP",
+    "sectionTitle": "External Plugin · Quick WebP",
+    "quickConvertBtn": "Convert to WebP (_converted)"
+  },
+  "command": {
+    "category": "External Plugin",
+    "open": "Open External Plugin: Batch Image Converter (.vpkg)"
+  },
+  "toast": {
+    "scanFailed": "Failed to scan workspace: {error}",
+    "convertDone": "Converted {converted}/{total} images → {outDir}",
+    "convertFailed": "Conversion failed: {error}",
+    "quickExportDone": "Exported WebP → {path}",
+    "quickExportFailed": "Quick WebP export failed: {error}"
+  }
+}
