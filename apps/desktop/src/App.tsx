@@ -10,9 +10,9 @@ import {
 } from "lucide-react";
 import { Button, IconRailButton, Kbd, UiKitLocaleProvider } from "@vexel/ui-kit";
 import type { CommandRegistration } from "@vexel/sdk";
-import { BUILTIN_PLUGINS } from "./builtins/m1Plugins";
+import { BUILTIN_LOCALE_BUNDLES, BUILTIN_PLUGINS } from "./builtins/m1Plugins";
 import { isTauriEnv } from "./runtime/hostApi";
-import { useHostI18n, useLocaleStore } from "./runtime/i18nStore";
+import { registerBuiltinLocaleBundles, useHostI18n, useLocaleStore } from "./runtime/i18nStore";
 import { PluginErrorBoundary } from "./runtime/PluginErrorBoundary";
 import { useContributionRegistry } from "./runtime/contributionRegistry";
 import { usePluginManager } from "./runtime/pluginLoader";
@@ -25,10 +25,9 @@ import { PluginManagerModal } from "./shell/PluginManagerModal";
 import { StorageSettingsModal } from "./shell/StorageSettingsModal";
 import { ToastHost } from "./shell/ToastHost";
 import { useToastStore } from "./shell/toastStore";
-import { UpdateModal } from "./shell/UpdateModal";
 import { WorkspaceSwitcher } from "./shell/WorkspaceSwitcher";
 
-const INSPECTOR_STORAGE_KEY = "vexel.ui.inspectorOpen";
+registerBuiltinLocaleBundles(BUILTIN_LOCALE_BUNDLES);
 
 const InspectorSidebar = memo(function InspectorSidebar({
   onDisablePlugin,
@@ -116,16 +115,8 @@ export default function App() {
   const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
   const managerOpen = useWorkspaceStore((s) => s.managerOpen);
   const setManagerOpen = useWorkspaceStore((s) => s.setManagerOpen);
-  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(INSPECTOR_STORAGE_KEY);
-      if (saved === "0") return false;
-      if (saved === "1") return true;
-    } catch {
-      // ignore storage errors
-    }
-    return typeof window === "undefined" ? true : window.innerWidth >= 1340;
-  });
+  const inspectorOpen = useWorkspaceStore((s) => s.inspectorOpen);
+  const toggleInspector = useWorkspaceStore((s) => s.toggleInspector);
   const storageModalOpen = useWorkspaceStore((s) => s.storageModalOpen);
   const setStorageModalOpen = useWorkspaceStore((s) => s.setStorageModalOpen);
   const openSettingsModal = useWorkspaceStore((s) => s.openSettingsModal);
@@ -134,26 +125,21 @@ export default function App() {
   const appVersion = useUpdateStore((s) => s.currentVersion);
   const updateInfo = useUpdateStore((s) => s.updateInfo);
   const skippedUpdateVersion = useUpdateStore((s) => s.skippedVersion);
-  const updateChecking = useUpdateStore((s) => s.checking);
-  const updateModalOpen = useUpdateStore((s) => s.modalOpen);
   const initAppVersion = useUpdateStore((s) => s.initVersion);
   const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
-  const setUpdateModalOpen = useUpdateStore((s) => s.setModalOpen);
   const hasVisibleUpdate = Boolean(
     updateInfo?.hasUpdate && updateInfo.latestVersion !== skippedUpdateVersion,
   );
 
-  const toggleInspector = useCallback(() => {
-    setInspectorOpen((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(INSPECTOR_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        // ignore
+  const openUpdateSettingsAndCheck = useCallback(
+    (autoTrigger = true) => {
+      openSettingsModal("about");
+      if (autoTrigger) {
+        void checkForUpdates({ silent: false, openModal: false });
       }
-      return next;
-    });
-  }, []);
+    },
+    [openSettingsModal, checkForUpdates],
+  );
 
   const handleDisablePlugin = useCallback(
     (pid: string) => {
@@ -182,7 +168,9 @@ export default function App() {
     })();
     if (!isTauriEnv()) return;
     const timer = window.setTimeout(() => {
-      void checkForUpdates({ silent: true, openModal: false });
+      if (useUpdateStore.getState().autoCheckUpdates) {
+        void checkForUpdates({ silent: true, openModal: false });
+      }
     }, 3500);
     return () => window.clearTimeout(timer);
   }, [initLocale, bootstrap, pushToast, refreshWorkspaces, initAppVersion, checkForUpdates]);
@@ -311,7 +299,7 @@ export default function App() {
         return;
       }
       if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
-      if (paletteOpen || managerOpen || storageModalOpen || updateModalOpen) return;
+      if (paletteOpen || managerOpen || storageModalOpen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       for (const reg of pluginCommands) {
@@ -324,7 +312,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pluginCommands, paletteOpen, managerOpen, storageModalOpen, updateModalOpen, toggleInspector, setPaletteOpen]);
+  }, [pluginCommands, paletteOpen, managerOpen, storageModalOpen, toggleInspector, setPaletteOpen]);
 
   const hostCommands = useMemo<CommandRegistration[]>(
     () => [
@@ -373,9 +361,7 @@ export default function App() {
           ? t("commands.checkUpdateWithVersion", { version: appVersion })
           : t("commands.checkUpdateReleases"),
         category: t("commands.catHost"),
-        run: () => {
-          void checkForUpdates({ silent: false, openModal: true });
-        },
+        run: () => openUpdateSettingsAndCheck(true),
       },
       ...activityRail.map((r) => ({
         id: `host.focus.${r.item.id}`,
@@ -421,7 +407,7 @@ export default function App() {
       setManagerOpen,
       setActiveViewId,
       appVersion,
-      checkForUpdates,
+      openUpdateSettingsAndCheck,
     ],
   );
 
@@ -462,9 +448,7 @@ export default function App() {
               label: appVersion
                 ? t("shell.checkUpdateWithVersion", { version: appVersion })
                 : t("shell.checkUpdate"),
-              onClick: () => {
-                void checkForUpdates({ silent: false, openModal: true });
-              },
+              onClick: () => openUpdateSettingsAndCheck(true),
             },
           ]);
         }}
@@ -489,32 +473,16 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0 pl-2">
-            {hasVisibleUpdate && updateInfo ? (
+            {hasVisibleUpdate && updateInfo && (
               <button
                 type="button"
-                onClick={() => setUpdateModalOpen(true)}
+                onClick={() => openSettingsModal("about")}
                 title={t("shell.newVersionTooltip", { version: updateInfo.latestVersion })}
                 className="h-[26px] px-2.5 rounded-[6px] border border-vx-studio/45 bg-vx-studio/16 text-[11px] font-medium text-[#7dd3fc] hover:bg-vx-studio/24 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors duration-120"
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                 <ArrowDownToLine className="w-3 h-3" />
                 <span>{t("shell.newVersionBadge", { version: updateInfo.latestVersion })}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void checkForUpdates({ silent: false, openModal: true })}
-                title={
-                  updateChecking
-                    ? t("shell.checkingUpdate")
-                    : appVersion
-                      ? t("shell.checkUpdateWithVersion", { version: appVersion })
-                      : t("shell.checkUpdate")
-                }
-                aria-label={t("shell.checkUpdate")}
-                className="w-[26px] h-[26px] rounded-[6px] border border-transparent text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer transition-colors duration-120"
-              >
-                <ArrowDownToLine className={`w-3.5 h-3.5 ${updateChecking ? "animate-pulse text-[#67c2ff]" : ""}`} />
               </button>
             )}
 
@@ -588,6 +556,7 @@ export default function App() {
               <IconRailButton
                 title={t("shell.settingsTitle")}
                 label={t("shell.settingsShort")}
+                badgeDot={hasVisibleUpdate ? "ok" : undefined}
                 onClick={() => openSettingsModal("general")}
               >
                 <Settings className="w-4 h-4" />
@@ -655,7 +624,6 @@ export default function App() {
             setManagerOpen(true);
           }}
         />
-        <UpdateModal />
         <ContextMenuHost />
         <ToastHost />
       </div>

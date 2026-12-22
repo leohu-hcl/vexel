@@ -19,7 +19,7 @@ import workspaceNasEn from "@vexel/plugin-workspace-nas/locales/en.json";
 import versioningZh from "@vexel/plugin-versioning/locales/zh-CN.json";
 import versioningEn from "@vexel/plugin-versioning/locales/en.json";
 
-import { registerBuiltinLocaleBundles, type BuiltinLocaleBundles } from "../runtime/i18nStore";
+import type { BuiltinLocaleBundles } from "../runtime/i18nStore";
 
 export type BuiltinPluginEntry =
   | VexelPlugin
@@ -43,8 +43,6 @@ export const BUILTIN_LOCALE_BUNDLES: BuiltinLocaleBundles = {
     en: versioningEn as MessageCatalog,
   },
 };
-
-registerBuiltinLocaleBundles(BUILTIN_LOCALE_BUNDLES);
 
 function withManifestL10n(raw: PluginManifest): PluginManifest {
   const bundles = BUILTIN_LOCALE_BUNDLES[raw.id];

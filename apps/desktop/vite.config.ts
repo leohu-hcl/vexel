@@ -9,6 +9,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   optimizeDeps: {
     exclude: [
+      "@vexel/i18n",
       "@vexel/sdk",
       "@vexel/contracts",
       "@vexel/ui-kit",

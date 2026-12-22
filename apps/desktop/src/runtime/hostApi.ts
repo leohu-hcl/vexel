@@ -194,22 +194,29 @@ import { BUILTIN_MANIFESTS } from "../builtins/m1Plugins";
 // Browser-only fallback state so `npm run v2:dev` works interactively outside Tauri too.
 const mockKv = new Map<string, Map<string, unknown>>();
 let mockWorkspaces: WorkspaceConfig[] = [];
-let mockPlugins: InstalledPluginRecord[] = BUILTIN_MANIFESTS.map((manifest) => ({
-  manifest: structuredClone(manifest),
-  enabled: true,
-  approvedCapabilities: [...manifest.capabilities],
-  installedMs: Date.now(),
-}));
+let mockPluginsCache: InstalledPluginRecord[] | null = null;
+
+function getMockPlugins(): InstalledPluginRecord[] {
+  if (!mockPluginsCache) {
+    mockPluginsCache = BUILTIN_MANIFESTS.map((manifest) => ({
+      manifest: structuredClone(manifest),
+      enabled: true,
+      approvedCapabilities: [...manifest.capabilities],
+      installedMs: Date.now(),
+    }));
+  }
+  return mockPluginsCache;
+}
 
 function mockRequireEnabled(pluginId: string): void {
-  const rec = mockPlugins.find((p) => p.manifest.id === pluginId);
+  const rec = getMockPlugins().find((p) => p.manifest.id === pluginId);
   if (!rec || !rec.enabled) {
     throw new Error(`plugin not registered or disabled: '${pluginId}'`);
   }
 }
 
 function mockCheckCap(pluginId: string, cap: Capability): void {
-  const rec = mockPlugins.find((p) => p.manifest.id === pluginId);
+  const rec = getMockPlugins().find((p) => p.manifest.id === pluginId);
   if (!rec || !rec.enabled) {
     throw new Error(`plugin not registered or disabled: '${pluginId}'`);
   }
@@ -223,14 +230,14 @@ export const hostApi = {
     if (isTauriEnv()) {
       return invoke<InstalledPluginRecord[]>("host_list_plugins");
     }
-    return structuredClone(mockPlugins);
+    return structuredClone(getMockPlugins());
   },
 
   async setPluginEnabled(pluginId: string, enabled: boolean): Promise<InstalledPluginRecord> {
     if (isTauriEnv()) {
       return invoke<InstalledPluginRecord>("host_set_plugin_enabled", { pluginId, enabled });
     }
-    const target = mockPlugins.find((p) => p.manifest.id === pluginId);
+    const target = getMockPlugins().find((p) => p.manifest.id === pluginId);
     if (!target) throw new Error(`plugin not found: ${pluginId}`);
     target.enabled = enabled;
     return structuredClone(target);
@@ -327,7 +334,7 @@ export const hostApi = {
       await invoke("host_uninstall_plugin", { pluginId });
       return;
     }
-    mockPlugins = mockPlugins.filter((p) => p.manifest.id !== pluginId);
+    mockPluginsCache = getMockPlugins().filter((p) => p.manifest.id !== pluginId);
   },
 
   async inspectDevPlugin(dirPath: string): Promise<PluginManifest> {
@@ -513,7 +520,7 @@ export const hostApi = {
     if (isTauriEnv()) {
       return invoke<string>("host_get_app_version");
     }
-    return "2.0.0";
+    return "2.1.0";
   },
 
   async checkAppUpdate(includePrerelease = false): Promise<AppUpdateInfo> {
@@ -521,8 +528,8 @@ export const hostApi = {
       return invoke<AppUpdateInfo>("host_check_app_update", { includePrerelease });
     }
     return {
-      currentVersion: "2.0.0",
-      latestVersion: "2.0.0",
+      currentVersion: "2.1.0",
+      latestVersion: "2.1.0",
       tagName: "",
       hasUpdate: false,
       prerelease: false,

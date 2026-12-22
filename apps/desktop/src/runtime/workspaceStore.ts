@@ -11,6 +11,28 @@ import { hostApi } from "./hostApi";
 
 const ACTIVE_WORKSPACE_STORAGE_KEY = "vexel.ui.activeWorkspaceId";
 const ACTIVE_VIEW_STORAGE_KEY = "vexel.ui.activeViewId";
+const INSPECTOR_STORAGE_KEY = "vexel.ui.inspectorOpen";
+
+export type SettingsTab = SettingsSectionScope | "about";
+
+function readSavedInspectorOpen(): boolean {
+  try {
+    const saved = localStorage.getItem(INSPECTOR_STORAGE_KEY);
+    if (saved === "0") return false;
+    if (saved === "1") return true;
+  } catch {
+    // ignore storage errors
+  }
+  return typeof window === "undefined" ? true : window.innerWidth >= 1340;
+}
+
+function writeSavedInspectorOpen(open: boolean): void {
+  try {
+    localStorage.setItem(INSPECTOR_STORAGE_KEY, open ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readSavedWorkspaceId(): string | null {
   try {
@@ -66,7 +88,8 @@ interface WorkspaceRuntimeState {
   inspectList: AssetEntry[];
   previewOverride: StagePreviewOverride | null;
   storageModalOpen: boolean;
-  settingsScope: SettingsSectionScope;
+  settingsScope: SettingsTab;
+  inspectorOpen: boolean;
   paletteOpen: boolean;
   managerOpen: boolean;
 
@@ -75,8 +98,10 @@ interface WorkspaceRuntimeState {
   removeWorkspace: (id: string) => Promise<void>;
   renameWorkspace: (id: string, name: string) => Promise<WorkspaceConfig>;
   setStorageModalOpen: (open: boolean) => void;
-  openSettingsModal: (scope?: SettingsSectionScope) => void;
-  setSettingsScope: (scope: SettingsSectionScope) => void;
+  openSettingsModal: (scope?: SettingsTab) => void;
+  setSettingsScope: (scope: SettingsTab) => void;
+  setInspectorOpen: (open: boolean) => void;
+  toggleInspector: () => void;
   setPaletteOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setManagerOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   focusView: (viewId: string) => void;
@@ -120,7 +145,8 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
   inspectList: [],
   previewOverride: null,
   storageModalOpen: false,
-  settingsScope: "storage",
+  settingsScope: "general",
+  inspectorOpen: readSavedInspectorOpen(),
   paletteOpen: false,
   managerOpen: false,
 
@@ -202,6 +228,18 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
     }),
 
   setSettingsScope: (scope) => set({ settingsScope: scope }),
+
+  setInspectorOpen: (open) => {
+    writeSavedInspectorOpen(open);
+    set({ inspectorOpen: open });
+  },
+
+  toggleInspector: () =>
+    set((s) => {
+      const next = !s.inspectorOpen;
+      writeSavedInspectorOpen(next);
+      return { inspectorOpen: next };
+    }),
 
   setPaletteOpen: (open) =>
     set((s) => ({ paletteOpen: typeof open === "function" ? open(s.paletteOpen) : open })),
