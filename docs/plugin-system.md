@@ -297,7 +297,7 @@ export interface AssetActionRegistration {
 | `registerStatusBadge` | 画廊缩略图卡片角标 / 列表行状态列 | 按插件启停动态渲染审核状态圆点、AI 风险标记或版本变更角标 |
 | 声明式 `contributes.contextMenus` | 配合 `manifest.json` 静态声明 | 懒加载插件在激活前即可在右键菜单占位展示 |
 
-### 2.4 官方插件扩展点注册全景表
+### 2.4 内置与精选扩展插件注册全景表
 
 **核心内置插件（主仓 Tier 0，4 个）：**
 
@@ -308,7 +308,7 @@ export interface AssetActionRegistration {
 | `vexel.versioning` | CAS 快照与版本时间轴 | `versioning` (`25`) | `file-history` (`60`) | — | — | SettingsSection: `cas-governance` (`storage`/`20`); ToolbarAction: `gallery-snapshot` (`20`); AssetAction: `hydrate` (`20`) |
 | `vexel.workspace.nas` | NAS 共享目录同步源 | `nas-sync` (`82`) | — | — | — | WorkspaceAction: `bind-source` (`20`) |
 
-**官方外部扩展插件（托管于 `leohu-hcl/vexel-plugins`，共 8 个 `.vpkg` 按需安装与热更新）：**
+**精选外部扩展插件（托管于 `leohu-hcl/vexel-plugins`，共 8 个 `.vpkg` 按需安装与热更新）：**
 
 | 插件 ID | 形态 | 名称 | 主要扩展点 |
 | --- | --- | --- | --- |
@@ -446,7 +446,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 
 | 等级 | `tier` 值 | 适用场景 | 前端加载方式 | 后端运行方式 |
 | --- | --- | --- | --- | --- |
-| **Tier 0 内置插件** | `"built_in"` | 官方核心工作台底座模块（4 个） | 统一以 `plugins/*/manifest.json` 为单一事实源；随启动激活或通过 `() => import(...)` + `activationEvents` 按需懒激活 | 进程内 `BackendPlugin` 自注册到 `vexel-runtime`，仍经由 `CapabilityGatekeeper` 鉴权 |
+| **Tier 0 内置插件** | `"built_in"` | 核心工作台底座模块（4 个） | 统一以 `plugins/*/manifest.json` 为单一事实源；随启动激活或通过 `() => import(...)` + `activationEvents` 按需懒激活 | 进程内 `BackendPlugin` 自注册到 `vexel-runtime`，仍经由 `CapabilityGatekeeper` 鉴权 |
 | **Tier 1 外部纯 ESM** | `"external_esm"` | 90% 第三方工具插件（批量处理、格式检查、自定义预览器、报告导出等） | 经 `vexel://plugin/{id}/{entry}` 原生 ESM 动态加载，消费 `window.__VEXEL_SHARED__` | 复用宿主 Rust 原语（`kv` / `fs` / `image` 等）或浏览器 WASM/Worker |
 | **Tier 2 外部 Sidecar** | `"external_bridge"` | 需要对接外部系统或私有 SDK（Git、Perforce、SVN、DCC、内部中台等） | 同 Tier 1 | 独立进程外 JSON-RPC 2.0 stdio Sidecar，通过 `ctx.host.call("rpc", method, params)` 调用 |
 
@@ -633,7 +633,7 @@ npm run v2:pack:plugins
 ```
 
 分发与安装方式：
-- **官方静态市场索引**（桌面端已预填）：`https://leohu-hcl.github.io/vexel-plugins/marketplace-index.json`（源码托管于 `leohu-hcl/vexel-plugins`，支持纯零构建 ESM、`esbuild` + Tailwind v4 共享运行时构建，以及多平台原生 Rust Sidecar 二进制经 GitHub Releases + `platformDownloads` 按系统/架构自动分包）。打开「插件管理器 → 插件市场索引」会自动拉取，并支持一键安装与保留 `.data/` 数据的原地热升级。
+- **默认插件索引（精选扩展源，桌面端已预填）**：`https://leohu-hcl.github.io/vexel-plugins/marketplace-index.json`（源码托管于 `leohu-hcl/vexel-plugins`，支持纯零构建 ESM、`esbuild` + Tailwind v4 共享运行时构建，以及多平台原生 Rust Sidecar 二进制经 GitHub Releases + `platformDownloads` 按系统/架构自动分包）。打开「插件管理器 → 插件市场索引」会自动拉取，并支持一键安装与保留 `.data/` 数据的原地热升级。
 - **拖拽安装**：将任意 `.vpkg` 文件直接拖入 Vexel 窗口即可唤起权限审阅并热安装。
 - **团队内网 / 自定义源**：可将任意 `marketplace-index.json` 与 `.vpkg` 托管于内网 HTTP 服务或本地目录，在市场索引输入框替换即可。
 

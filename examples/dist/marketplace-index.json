@@ -1,6 +1,6 @@
 {
-  "name": "Vexel 官方外部插件示例索引（L3 生态验证）",
-  "updatedAt": "2026-12-22T02:19:49.944Z",
+  "name": "Vexel 外部插件示例索引（L3 生态验证）",
+  "updatedAt": "2026-12-22T03:08:37.966Z",
   "plugins": [
     {
       "id": "com.vexel.example.git-bridge",
@@ -19,7 +19,7 @@
       "sha256": "08d64af3782d166e0637992b050a1d615052182eeceab107b882e67274131183",
       "tags": [
         "Tier 2 Sidecar",
-        "Official Example"
+        "Example"
       ],
       "i18n": {
         "zh-CN": {
@@ -50,7 +50,7 @@
       "sha256": "bede7861125d74259d350b941ab42b0859d4676b8a2b5a231edf2d510d702974",
       "tags": [
         "Tier 1 ESM",
-        "Official Example"
+        "Example"
       ],
       "i18n": {
         "zh-CN": {

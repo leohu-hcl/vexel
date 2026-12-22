@@ -156,7 +156,7 @@ for (const dirName of pluginDirs) {
     capabilities: manifest.capabilities || [],
     downloadUrl: `./${vpkgName}`,
     sha256,
-    tags: [manifest.tier === "external_bridge" ? "Tier 2 Sidecar" : "Tier 1 ESM", "Official Example"],
+    tags: [manifest.tier === "external_bridge" ? "Tier 2 Sidecar" : "Tier 1 ESM", "Example"],
     ...(Object.keys(i18n).length > 0 ? { i18n } : {}),
   });
 
@@ -168,7 +168,7 @@ fs.writeFileSync(
   indexPath,
   JSON.stringify(
     {
-      name: "Vexel 官方外部插件示例索引（L3 生态验证）",
+      name: "Vexel 外部插件示例索引（L3 生态验证）",
       updatedAt: new Date().toISOString(),
       plugins: marketplacePlugins,
     },

@@ -3,7 +3,7 @@
     Vexel V2 Windows NSIS 发布安装包一键构建脚本
 
 .DESCRIPTION
-    自动完成：环境检查 → 可选全量测试与类型检查 → 打包官方示例 .vpkg 插件包与市场索引 →
+    自动完成：环境检查 → 可选全量测试与类型检查 → 打包外部示例 .vpkg 插件包与市场索引 →
     构建前端 @vexel/desktop → 编译 Release 版 vexel-cli.exe 与 Tauri 2 NSIS 安装包 →
     归档至 release\vexel-v<Version>\，附带 vexel-cli.exe、示例 .vpkg、SHA256SUMS.txt 与《使用说明.txt》。
 
@@ -108,8 +108,8 @@ foreach ($procName in @("vexel", "vexel-cli")) {
     }
 }
 
-# Step 2: Pack official example .vpkg plugins & marketplace index
-Write-Step "2/6" "打包官方外部示例 .vpkg 插件包与静态市场索引..."
+# Step 2: Pack example .vpkg plugins & marketplace index
+Write-Step "2/6" "打包外部示例 .vpkg 插件包与静态市场索引..."
 node scripts/pack-example-vpkgs.mjs
 if ($LASTEXITCODE -ne 0) { throw "打包示例 .vpkg 失败" }
 
@@ -197,7 +197,7 @@ Vexel v$AppVersion Windows 分发包说明
 2. vexel-cli.exe
    - Vexel V2 命令行工具，与桌面端共享 SQLite WAL 数据库，支持 --workspace 与 --json。
 3. sample-plugins/
-   - 包含 2 个官方 L3 外部示例插件（.vpkg）与静态市场索引 marketplace-index.json：
+   - 包含 2 个 L3 外部示例插件（.vpkg）与静态市场索引 marketplace-index.json：
      * ext-plugin-hello-converter.vpkg（Tier 1 纯 ESM 批量 WebP/PNG/JPEG 转换）
      * ext-plugin-git-bridge.vpkg（Tier 2 JSON-RPC 2.0 Sidecar Git 仓库版本桥接）
    - 直接将任意 .vpkg 拖入 Vexel 主窗口，或在「插件管理器」中选择安装即可零编译热生效。

@@ -6,7 +6,7 @@ pub const CURRENT_PLUGIN_API_VERSION: &str = "1.0";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginTier {
-    /// Tier 0: Official built-in plugin (in-process Rust trait + shared frontend SDK).
+    /// Tier 0: Built-in core plugin (in-process Rust trait + shared frontend SDK).
     BuiltIn,
     /// Tier 1: External pure ESM plugin (.vpkg) using host Rust primitives & browser WASM/Worker.
     ExternalEsm,
