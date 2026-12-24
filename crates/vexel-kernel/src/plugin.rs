@@ -110,6 +110,10 @@ pub struct ContributionPoints {
     pub asset_actions: Vec<serde_json::Value>,
     #[serde(default)]
     pub context_menus: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub dock_panels: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub menus: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -24,6 +24,7 @@ export {
 } from "./components/StudioChrome";
 export { PermissionDialog, type PermissionItem } from "./components/PermissionDialog";
 export { ConfirmDialog, type ConfirmDialogProps } from "./components/ConfirmDialog";
+export { ResizablePane, type ResizablePaneProps } from "./components/ResizablePane";
 export {
   DEFAULT_UI_KIT_MESSAGES,
   UiKitLocaleProvider,

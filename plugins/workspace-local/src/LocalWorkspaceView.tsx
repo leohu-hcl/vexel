@@ -28,7 +28,7 @@ import {
   Type,
   X,
 } from "lucide-react";
-import { Button, Checkbox, Input, Kbd, Select, Slider, StatusPill } from "@vexel/ui-kit";
+import { Button, Checkbox, Input, Kbd, ResizablePane, Select, Slider, StatusPill } from "@vexel/ui-kit";
 import type {
   AssetEntry,
   AssetKind,
@@ -911,8 +911,17 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
           };
         });
 
-      ctx.host.showContextMenu(e.clientX, e.clientY, [
-        { type: "header", label: fileNameOf(rel) },
+      ctx.host.showScopedContextMenu(
+        "asset.item",
+        {
+          workspace: activeWorkspace,
+          asset: entry,
+          updateAsset: replaceScanEntry,
+        },
+        e.clientX,
+        e.clientY,
+        [
+          { type: "header", label: fileNameOf(rel) },
         ...(hasDiffView
           ? [
               {
@@ -1007,7 +1016,8 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
               },
             ]
           : []),
-      ]);
+        ],
+      );
     },
     [
       ctx,
@@ -1040,10 +1050,66 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
     });
   };
 
-  // Dedicated Folder Tree sidebar (collapsible, 216px — workspace switching lives in the global top bar)
+  const handleFolderContextMenu = (e: React.MouseEvent, node: FolderNode | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const folderPath = node?.path ?? "";
+    const folderName = node?.name ?? t("gallery.tree.allRoot");
+    const entries: ContextMenuEntry[] = [
+      { type: "header", label: folderName },
+      {
+        label: t("gallery.treeMenu.selectFolder"),
+        icon: <FolderOpen className="w-3.5 h-3.5 text-vx-studio" />,
+        checked: selectedDir === folderPath,
+        onClick: () => setSelectedDir(folderPath),
+      },
+      {
+        label: t("gallery.treeMenu.includeSubdirs"),
+        checked: includeSubdirs,
+        onClick: () => setIncludeSubdirs((v) => !v),
+      },
+      { type: "separator" },
+      {
+        label: t("gallery.treeMenu.expandAll"),
+        icon: <Maximize2 className="w-3.5 h-3.5 text-vx-ink-soft" />,
+        onClick: expandAllDirs,
+      },
+      {
+        label: t("gallery.treeMenu.collapseAll"),
+        icon: <Minimize2 className="w-3.5 h-3.5 text-vx-ink-soft" />,
+        onClick: collapseAllDirs,
+      },
+      ...(folderPath
+        ? [
+            { type: "separator" as const },
+            {
+              label: t("gallery.treeMenu.copyFolderPath"),
+              icon: <Copy className="w-3.5 h-3.5 text-vx-ink-muted" />,
+              onClick: () => copyToClipboard(folderPath, t("gallery.treeMenu.folderPathLabel")),
+            },
+          ]
+        : []),
+    ];
+    ctx.host.showScopedContextMenu(
+      "folder.node",
+      { workspace: activeWorkspace, folderPath, folderName },
+      e.clientX,
+      e.clientY,
+      entries,
+    );
+  };
+
+  // Dedicated Folder Tree sidebar (resizable & collapsible)
   const renderSidebar = () =>
     !sidebarOpen || !scan ? null : (
-      <aside className="w-[216px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col overflow-hidden">
+      <ResizablePane
+        side="right"
+        defaultWidth={216}
+        minWidth={168}
+        maxWidth={440}
+        storageKey="vexel.pane.galleryFolderTree"
+        className="bg-vx-rail border-r border-vx-line-strong"
+      >
         <div className="h-10 px-2.5 border-b border-vx-line-strong flex items-center justify-between gap-1 shrink-0">
           <span className="vx-eyebrow truncate">
             {t("gallery.tree.heading", { count: formatNumber(scan.directories.length) })}
@@ -1092,6 +1158,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
             <button
               type="button"
               onClick={() => setSelectedDir("")}
+              onContextMenu={(e) => handleFolderContextMenu(e, null)}
               className={`h-6 px-2 rounded-[6px] flex items-center justify-between text-[11.5px] cursor-pointer shrink-0 transition-colors duration-120 ${
                 selectedDir === ""
                   ? "bg-white/[0.075] text-vx-ink font-medium"
@@ -1116,6 +1183,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
                 <div
                   key={node.path}
                   onClick={() => setSelectedDir(node.path)}
+                  onContextMenu={(e) => handleFolderContextMenu(e, node)}
                   onDoubleClick={() => {
                     if (hasChildren) toggleExpandDir(node.path);
                   }}
@@ -1166,7 +1234,7 @@ export function LocalWorkspaceView({ ctx }: { ctx: PluginContext }) {
             })}
           </div>
         </div>
-      </aside>
+      </ResizablePane>
     );
 
   // Zero-Config Launchpad when no local or NAS browsable workspace is active

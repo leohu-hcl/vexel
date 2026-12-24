@@ -14,8 +14,8 @@ import {
   Search,
   Sparkles,
 } from "lucide-react";
-import { Button, EmptyState, Input, Select, StatusPill, ViewHeader } from "@vexel/ui-kit";
-import type { DiffEntry, PluginContext, WorkspaceConfig } from "@vexel/sdk";
+import { Button, EmptyState, Input, ResizablePane, Select, StatusPill, ViewHeader } from "@vexel/ui-kit";
+import type { ContextMenuEntry, DiffEntry, PluginContext, WorkspaceConfig } from "@vexel/sdk";
 import type { RevisionSummary } from "@vexel/contracts/versioning";
 import type {
   SnapshotCreateResult,
@@ -318,9 +318,16 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
 
   return (
     <div className="flex-1 h-full flex min-h-0 bg-vx-ground overflow-hidden">
-      {/* Left Sidebar: Snapshot Actions + Revision Timeline (collapsible 248px; workspace switching lives in global top bar) */}
+      {/* Left Sidebar: Snapshot Actions + Revision Timeline (resizable & collapsible) */}
       {sidebarOpen && (
-      <aside className="w-[248px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col overflow-hidden">
+      <ResizablePane
+        side="right"
+        defaultWidth={248}
+        minWidth={190}
+        maxWidth={460}
+        storageKey="vexel.pane.versioningTimeline"
+        className="bg-vx-rail border-r border-vx-line-strong"
+      >
         <div className="h-10 px-3 border-b border-vx-line-strong flex items-center justify-between gap-2 shrink-0">
           <span className="vx-eyebrow truncate">
             {t("timeline.sidebarTitle")}
@@ -413,10 +420,43 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
             <div className="flex-1 overflow-y-auto px-2 pb-3 flex flex-col gap-1">
               {revisions.map((rev) => {
                 const isSelectedTo = diffResult?.toRev.id === rev.id;
+                const isSelectedFrom = diffResult?.fromRev?.id === rev.id;
                 return (
                   <div
                     key={rev.id}
                     onClick={() => setToSel(rev.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const entries: ContextMenuEntry[] = [
+                        { type: "header", label: rev.label },
+                        {
+                          label: t("timeline.revMenu.setAsTo", { label: rev.label }),
+                          checked: isSelectedTo,
+                          onClick: () => setToSel(rev.id),
+                        },
+                        {
+                          label: t("timeline.revMenu.setAsFrom", { label: rev.label }),
+                          checked: isSelectedFrom,
+                          onClick: () => setFromSel(rev.id),
+                        },
+                        { type: "separator" },
+                        {
+                          label: t("timeline.revMenu.setAsBaseline"),
+                          icon: <Pin className="w-3.5 h-3.5 text-vx-accent" />,
+                          checked: rev.isBaseline,
+                          disabled: rev.isBaseline,
+                          onClick: () => void handleSetBaseline(rev.id),
+                        },
+                      ];
+                      ctx.host.showScopedContextMenu(
+                        "revision.item",
+                        { workspace: activeWs, revision: rev },
+                        e.clientX,
+                        e.clientY,
+                        entries,
+                      );
+                    }}
                     className={`rounded-[6px] border p-2.5 flex flex-col gap-1.5 cursor-pointer transition-colors ${
                       isSelectedTo
                         ? "border-vx-studio/60 bg-vx-studio/10"
@@ -485,7 +525,7 @@ export function VersioningView({ ctx }: { ctx: PluginContext }) {
             </div>
           </>
         )}
-      </aside>
+      </ResizablePane>
       )}
 
       {/* Main Content: From -> To Cumulative Diff Queue */}

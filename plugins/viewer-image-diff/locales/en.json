@@ -103,7 +103,20 @@
     "downloadOriginal": "Download Original File",
     "noFileOnSide": "(No file on this side)",
     "onionOpacity": "New Opacity",
-    "onionFlashHint": "Hold Space to flash old"
+    "onionFlashHint": "Hold Space to flash old",
+    "contextMenu": {
+      "headerSingle": "Inspection Canvas",
+      "headerCompare": "Visual Diff Canvas",
+      "resetView": "Reset 1:1 View",
+      "zoomIn": "Zoom In",
+      "zoomOut": "Zoom Out",
+      "pixelated": "Crisp Pixel Rendering",
+      "background": "Canvas Background",
+      "diffMode": "Diff Mode",
+      "exitCompare": "Exit Compare Mode",
+      "restoreComposite": "Restore Original Composite",
+      "saveCopy": "Save Copy As…"
+    }
   },
   "telemetry": {
     "empty": "Select an asset to view live telemetry",

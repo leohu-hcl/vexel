@@ -35,8 +35,10 @@ const versioningPlugin: VexelPlugin = {
     ctx.registerInspectorPanel({
       id: "file-history",
       title: ctx.i18n.bind("inspector.fileHistoryTitle"),
+      icon: <History className="w-3.5 h-3.5 text-vx-studio" />,
       order: 60,
       when: (asset, workspace) => Boolean(asset && workspace?.versionProvider === "snapshot"),
+      emptyHint: ctx.i18n.bind("inspector.emptyHint"),
       Component: (props: InspectorPanelProps) => <FileHistoryInspector {...props} ctx={ctx} />,
     });
 

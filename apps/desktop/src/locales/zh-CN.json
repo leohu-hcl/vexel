@@ -58,10 +58,16 @@
     "closeNotification": "关闭通知"
   },
   "commands": {
-    "catView": "视图",
+    "catView": "面板",
+    "catLayout": "布局",
     "catHost": "宿主",
-    "toggleInspectorCollapse": "收起右侧检视器面板（扩大画布空间）",
-    "toggleInspectorExpand": "展开右侧检视器面板",
+    "toggleInspectorCollapse": "隐藏全部检视器面板（扩大画布空间）",
+    "toggleInspectorExpand": "显示全部检视器面板",
+    "toggleMaximizePanel": "最大化 / 还原当前聚焦面板",
+    "applyLayoutPreset": "切换布局预设：{name}",
+    "resetLayout": "重置为默认工作台布局",
+    "lockLayout": "锁定当前工作台布局（防止误拖）",
+    "unlockLayout": "解锁工作台布局（允许自由拖拽）",
     "openGeneralSettings": "偏好设置（语言与通用配置）",
     "openStorageSettings": "存储与缓存设置（更改本地数据目录 / 迁移 / 清理缓存）",
     "openPluginManager": "打开 L3 插件管理器（安装 / 启停插件）",
@@ -69,7 +75,107 @@
     "switchLanguageEn": "切换界面语言：English",
     "checkUpdateWithVersion": "检查应用更新（当前 v{version}）",
     "checkUpdateReleases": "检查应用更新（GitHub Releases）",
-    "focusView": "切换视图：{title}"
+    "focusView": "打开 / 聚焦面板：{title}"
+  },
+  "menu": {
+    "bar": {
+      "ariaLabel": "应用主菜单栏",
+      "file": "文件",
+      "view": "视图",
+      "window": "窗口",
+      "layout": "布局",
+      "plugins": "插件",
+      "help": "帮助"
+    },
+    "file": {
+      "switchWorkspace": "切换工作区",
+      "preferences": "偏好设置…",
+      "storageSettings": "存储与缓存设置…",
+      "quit": "退出 Vexel"
+    },
+    "view": {
+      "hideInspectors": "隐藏全部检视器面板",
+      "showInspectors": "显示全部检视器面板",
+      "closeActivePanel": "关闭当前聚焦面板",
+      "language": "界面语言 (Language)",
+      "languageSystem": "跟随系统",
+      "toggleFullscreen": "切换全屏"
+    },
+    "layout": {
+      "builtinHeader": "内置布局预设",
+      "customHeader": "自定义布局预设",
+      "presetsSubmenu": "切换布局预设",
+      "savePreset": "保存当前布局为预设…",
+      "resetDefault": "重置为默认布局",
+      "lockLayout": "锁定布局（防误拖）",
+      "deletePreset": "删除此自定义预设",
+      "quickTooltip": "快速切换或保存工作台布局预设"
+    },
+    "plugins": {
+      "installVpkg": "安装本地 .vpkg 插件包…"
+    },
+    "help": {
+      "shortcuts": "快捷键一览",
+      "revealDataDir": "打开本地数据目录",
+      "about": "关于 Vexel"
+    }
+  },
+  "layout": {
+    "preset": {
+      "default": "默认工作台（多标签 + 右侧检视器）",
+      "defaultShort": "默认工作台",
+      "dual": "双栏并排（画廊 + 检视舞台）",
+      "dualShort": "双栏并排",
+      "focus": "专注画布（全屏单区）",
+      "focusShort": "专注画布",
+      "customShort": "自定义布局"
+    },
+    "saveModal": {
+      "title": "保存布局预设",
+      "desc": "将当前所有分屏、标签页组合、面板尺寸与悬浮窗保存为命名预设，后续可在顶部「布局」菜单中一键切换。",
+      "placeholder": "例如：审图双屏、PSD 分层精修…"
+    },
+    "toast": {
+      "savedPreset": "已保存布局预设：{name}",
+      "deletedPreset": "已删除布局预设：{name}",
+      "resetDone": "已重置为默认工作台布局",
+      "applyFailed": "恢复自定义布局失败，可能包含已移除的面板结构"
+    }
+  },
+  "dock": {
+    "categoryWorkspace": "工作台面板",
+    "categoryInspector": "检视器面板",
+    "categoryTool": "工具与数据源",
+    "activatingPanel": "正在激活插件面板「{title}」…",
+    "panelUnavailable": "该面板所属插件当前未启用或已卸载",
+    "inspectorSelectAssetHint": "请在画廊或对比舞台中选中一项资产以查看此面板。",
+    "inspectorNotApplicableHint": "当前工作区或选中资产暂不适用此面板。",
+    "header": {
+      "addTab": "向此分组添加面板标签页",
+      "groupOptions": "分组操作菜单"
+    },
+    "ctx": {
+      "maximizePanel": "最大化此面板",
+      "restorePanel": "还原面板大小",
+      "floatPanel": "转为窗口内悬浮面板",
+      "dockPanel": "重新停靠回主工作台",
+      "splitSubmenu": "拆分为独立分屏",
+      "splitRight": "向右拆分",
+      "splitDown": "向下拆分",
+      "splitLeft": "向左拆分",
+      "splitUp": "向上拆分",
+      "addTabSubmenu": "添加标签页",
+      "closeTab": "关闭标签页",
+      "closeOtherTabs": "关闭其他标签页",
+      "closeGroup": "关闭此分组"
+    },
+    "watermark": {
+      "contextHeader": "工作台画布",
+      "emptyTitle": "当前未打开任何面板",
+      "emptyDesc": "你可以点击下方按钮恢复默认拼接，或从顶部「窗口」菜单打开任意工作台与检视器面板。",
+      "noPluginsDesc": "请先在插件管理器中启用至少一个工作台视图插件。",
+      "addPanel": "添加面板"
+    }
   },
   "palette": {
     "placeholder": "输入命令、切换视图或搜索插件命令…",
@@ -120,15 +226,19 @@
     "languageChangedToast": "界面语言已切换为 {label}",
     "languageChangeFailed": "切换语言失败: {error}",
     "interfaceCardTitle": "工作台界面与行为",
-    "inspectorToggleTitle": "默认显示右侧检视器面板",
-    "inspectorToggleDesc": "展开右侧属性与插件检视面板，可随时按快捷键快速收起以扩大画布。",
+    "layoutLockTitle": "锁定工作台面板布局",
+    "layoutLockDesc": "锁定后禁止拖拽分屏、调整标签页位置或关闭面板，防止误触打乱自定义排布。",
+    "layoutResetTitle": "恢复默认面板排布",
+    "layoutResetDesc": "将当前所有分屏与检视器标签页重置为初始默认工作台布局。",
+    "layoutResetBtn": "重置布局",
     "autoCheckUpdateTitle": "启动时自动检查更新",
     "autoCheckUpdateDesc": "每次打开 Vexel 后在后台静默检查 GitHub Releases 是否有可用新版本。",
     "prereleaseToggleTitle": "接收测试版 / 预发布更新（Pre-release）",
     "prereleaseToggleDesc": "开启后在检查更新时会一并拉取预发布测试版本。",
     "shortcutsCardTitle": "常用快捷键",
     "shortcutPalette": "打开命令面板",
-    "shortcutInspector": "展开 / 收起右侧检视器",
+    "shortcutMaximizePanel": "最大化 / 还原当前聚焦面板",
+    "shortcutInspector": "显示 / 隐藏全部检视器面板",
     "shortcutOpenFolder": "打开本地美术目录",
     "shortcutStepAsset": "检视舞台切换上 / 下一项",
     "shortcutDismiss": "关闭弹窗或退出当前预览",

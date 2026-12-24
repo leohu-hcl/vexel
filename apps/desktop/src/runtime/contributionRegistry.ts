@@ -4,9 +4,12 @@ import type {
   AssetActionRegistration,
   CanvasToolRegistration,
   CommandRegistration,
+  ContextMenuItemRegistration,
   Disposable,
+  DockPanelRegistration,
   InspectorPanelRegistration,
   IntentHandler,
+  MenuItemRegistration,
   SettingsSectionRegistration,
   ViewerRegistration,
   WorkspaceActionRegistration,
@@ -27,6 +30,7 @@ export interface IntentRegistration {
 
 interface ContributionState {
   activityRail: RegisteredItem<ActivityRailRegistration>[];
+  dockPanels: RegisteredItem<DockPanelRegistration>[];
   viewers: RegisteredItem<ViewerRegistration>[];
   canvasTools: RegisteredItem<CanvasToolRegistration>[];
   inspectorPanels: RegisteredItem<InspectorPanelRegistration>[];
@@ -37,10 +41,13 @@ interface ContributionState {
   workspaceBadges: RegisteredItem<WorkspaceBadgeRegistration>[];
   toolbarActions: RegisteredItem<WorkspaceToolbarActionRegistration>[];
   assetActions: RegisteredItem<AssetActionRegistration>[];
+  menuItems: RegisteredItem<MenuItemRegistration>[];
+  contextMenuItems: RegisteredItem<ContextMenuItemRegistration>[];
   intents: RegisteredItem<IntentRegistration>[];
   activeCanvasToolId: string | null;
 
   addActivityRail: (pluginId: string, item: ActivityRailRegistration) => Disposable;
+  addDockPanel: (pluginId: string, item: DockPanelRegistration) => Disposable;
   addViewer: (pluginId: string, item: ViewerRegistration) => Disposable;
   addCanvasTool: (pluginId: string, item: CanvasToolRegistration) => Disposable;
   addInspectorPanel: (pluginId: string, item: InspectorPanelRegistration) => Disposable;
@@ -51,6 +58,8 @@ interface ContributionState {
   addWorkspaceBadge: (pluginId: string, item: WorkspaceBadgeRegistration) => Disposable;
   addToolbarAction: (pluginId: string, item: WorkspaceToolbarActionRegistration) => Disposable;
   addAssetAction: (pluginId: string, item: AssetActionRegistration) => Disposable;
+  addMenuItem: (pluginId: string, item: MenuItemRegistration) => Disposable;
+  addContextMenuItem: (pluginId: string, item: ContextMenuItemRegistration) => Disposable;
   addIntent: (pluginId: string, intent: string, handler: IntentHandler) => Disposable;
   setActiveCanvasToolId: (toolId: string | null) => void;
   disposeByPlugin: (pluginId: string) => void;
@@ -58,6 +67,7 @@ interface ContributionState {
 
 export const useContributionRegistry = create<ContributionState>((set) => ({
   activityRail: [],
+  dockPanels: [],
   viewers: [],
   canvasTools: [],
   inspectorPanels: [],
@@ -68,6 +78,8 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
   workspaceBadges: [],
   toolbarActions: [],
   assetActions: [],
+  menuItems: [],
+  contextMenuItems: [],
   intents: [],
   activeCanvasToolId: null,
 
@@ -82,6 +94,23 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
       dispose: () =>
         set((s) => ({
           activityRail: s.activityRail.filter(
+            (r) => !(r.pluginId === pluginId && r.item.id === item.id),
+          ),
+        })),
+    };
+  },
+
+  addDockPanel: (pluginId, item) => {
+    set((s) => ({
+      dockPanels: [
+        ...s.dockPanels.filter((r) => !(r.pluginId === pluginId && r.item.id === item.id)),
+        { pluginId, item },
+      ].sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100)),
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          dockPanels: s.dockPanels.filter(
             (r) => !(r.pluginId === pluginId && r.item.id === item.id),
           ),
         })),
@@ -261,6 +290,40 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
     };
   },
 
+  addMenuItem: (pluginId, item) => {
+    set((s) => ({
+      menuItems: [
+        ...s.menuItems.filter((r) => !(r.pluginId === pluginId && r.item.id === item.id)),
+        { pluginId, item },
+      ].sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100)),
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          menuItems: s.menuItems.filter(
+            (r) => !(r.pluginId === pluginId && r.item.id === item.id),
+          ),
+        })),
+    };
+  },
+
+  addContextMenuItem: (pluginId, item) => {
+    set((s) => ({
+      contextMenuItems: [
+        ...s.contextMenuItems.filter((r) => !(r.pluginId === pluginId && r.item.id === item.id)),
+        { pluginId, item },
+      ].sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100)),
+    }));
+    return {
+      dispose: () =>
+        set((s) => ({
+          contextMenuItems: s.contextMenuItems.filter(
+            (r) => !(r.pluginId === pluginId && r.item.id === item.id),
+          ),
+        })),
+    };
+  },
+
   addIntent: (pluginId, intent, handler) => {
     set((s) => ({
       intents: [
@@ -289,6 +352,7 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
           : null;
       return {
         activityRail: s.activityRail.filter((r) => r.pluginId !== pluginId),
+        dockPanels: s.dockPanels.filter((r) => r.pluginId !== pluginId),
         viewers: s.viewers.filter((r) => r.pluginId !== pluginId),
         canvasTools: nextTools,
         inspectorPanels: s.inspectorPanels.filter((r) => r.pluginId !== pluginId),
@@ -299,6 +363,8 @@ export const useContributionRegistry = create<ContributionState>((set) => ({
         workspaceBadges: s.workspaceBadges.filter((r) => r.pluginId !== pluginId),
         toolbarActions: s.toolbarActions.filter((r) => r.pluginId !== pluginId),
         assetActions: s.assetActions.filter((r) => r.pluginId !== pluginId),
+        menuItems: s.menuItems.filter((r) => r.pluginId !== pluginId),
+        contextMenuItems: s.contextMenuItems.filter((r) => r.pluginId !== pluginId),
         intents: s.intents.filter((r) => r.pluginId !== pluginId),
         activeCanvasToolId: stillActive,
       };

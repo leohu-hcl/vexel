@@ -20,6 +20,8 @@
     "@vexel/plugin-workspace-nas": "*",
     "@vexel/sdk": "*",
     "@vexel/ui-kit": "*",
+    "dockview": "^8.11.1",
+    "dockview-react": "^8.11.1",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

@@ -71,7 +71,7 @@ export function FileHistoryInspector({
           <span>{t("inspector.empty")}</span>
         </div>
       ) : (
-        <div className="flex flex-col gap-1.5 max-h-64 overflow-y-auto">
+        <div className="flex flex-col gap-1.5">
           {points.map((pt, idx) => {
             const older = points[idx + 1] ?? null;
             return (

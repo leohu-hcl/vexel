@@ -1,4 +1,4 @@
-import { GitCompareArrows } from "lucide-react";
+import { Crosshair, GitCompareArrows } from "lucide-react";
 import type { VexelPlugin } from "@vexel/sdk";
 import { AssetTelemetryInspector, VisualDiffStageView } from "./VisualDiffStageView";
 
@@ -12,12 +12,15 @@ export const viewerImageDiffPlugin: VexelPlugin = {
       handlesIntents: ["asset.openStage"],
       icon: <GitCompareArrows className="w-4 h-4" />,
       order: 20,
-      renderView: () => <VisualDiffStageView ctx={ctx} />,
+      renderView: ({ panelId, isFocused }) => (
+        <VisualDiffStageView ctx={ctx} panelId={panelId} isFocused={isFocused} />
+      ),
     });
 
     ctx.registerInspectorPanel({
       id: "image-diff.telemetry",
       title: ctx.i18n.bind("inspector.telemetryTitle"),
+      icon: <Crosshair className="w-3.5 h-3.5 text-vx-studio" />,
       order: 10,
       Component: () => <AssetTelemetryInspector ctx={ctx} />,
     });

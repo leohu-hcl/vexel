@@ -189,6 +189,24 @@ pub fn fetch_marketplace_index(source: &str) -> Result<MarketplaceIndex, String>
                 if p.is_relative() {
                     item.download_url = dir.join(p).to_string_lossy().to_string();
                 }
+            } else if u.starts_with("http://") || u.starts_with("https://") {
+                // When loading a local marketplace index (e.g. `dist/marketplace-index.json`),
+                // prefer a sibling `.vpkg` under `packages/<name>` or `<name>` if already built locally.
+                let without_query = u.split(['?', '#']).next().unwrap_or(u);
+                if let Some(file_name) = without_query.rsplit('/').next() {
+                    if file_name.ends_with(".vpkg")
+                        && !file_name.contains("..")
+                        && !file_name.contains('\\')
+                    {
+                        let in_packages = dir.join("packages").join(file_name);
+                        let in_root = dir.join(file_name);
+                        if in_packages.is_file() {
+                            item.download_url = in_packages.to_string_lossy().to_string();
+                        } else if in_root.is_file() {
+                            item.download_url = in_root.to_string_lossy().to_string();
+                        }
+                    }
+                }
             }
         }
     }

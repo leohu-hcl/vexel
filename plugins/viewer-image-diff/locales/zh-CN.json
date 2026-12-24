@@ -103,7 +103,20 @@
     "downloadOriginal": "下载原文件到本地",
     "noFileOnSide": "（此侧无文件）",
     "onionOpacity": "新版透明度",
-    "onionFlashHint": "长按 Space 闪看旧图"
+    "onionFlashHint": "长按 Space 闪看旧图",
+    "contextMenu": {
+      "headerSingle": "检视画布",
+      "headerCompare": "视觉对比画布",
+      "resetView": "复位 1:1 视角",
+      "zoomIn": "放大画布",
+      "zoomOut": "缩小画布",
+      "pixelated": "像素锐利渲染",
+      "background": "画布背景",
+      "diffMode": "切换对比模式",
+      "exitCompare": "退出对比模式",
+      "restoreComposite": "还原 Photoshop 原始合并图",
+      "saveCopy": "另存原文件副本…"
+    }
   },
   "telemetry": {
     "empty": "选中任意资产查看实时参数",

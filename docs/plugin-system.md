@@ -18,7 +18,7 @@ Vexel 采用 **「微内核宿主 + L3 可插拔生态」** 架构。为了保�
 
 | 维度 | 宿主外壳（`apps/desktop` + `vexel-kernel` + `vexel-runtime`） | 业务插件（`plugins/*` / `examples/plugins/*`） |
 | --- | --- | --- |
-| **窗口与导航框架** | 顶部上下文栏、左侧 56px 导航栏容器、主舞台容器、右侧 244px 检视器容器 | 通过扩展点声明视图、语义角色 (`roles`)、工作区图标/徽章与 Intent |
+| **窗口与导航框架** | 顶部 38px 工作室菜单栏（文件/视图/窗口/布局/插件/帮助 + 工作区切换器 + 布局预设）、全自由 Dockview 停靠工作台（支持分屏/合并 Tab/浮窗/最大化/预设持久化）、分层右键菜单引擎 | 通过扩展点声明可停靠视图/面板、独立检视器 Tab、语义角色 (`roles`)、菜单项与作用域右键菜单 |
 | **设置与存储管理** | 数据目录路径与迁移、缩略图缓存清理、通用 `StorageContributor` 指标/残留动作槽位 | 通过后端 `StorageContributor` 与前端 `registerSettingsSection` 贡献领域存储统计与维护动作 |
 | **工作区与资产流** | 工作区注册表、`vexel://` 异步流式资源协议、路径防逃逸检查、L1 `vexel-media-core` | 实现具体数据源（本地目录 / NAS / Git）扫描、版本快照与业务工作流（通过 `ServiceRegistry` 组合） |
 | **安全与容错** | Rust `CapabilityGatekeeper` 鉴权、`BackendPlugin` 自注册路由、`EventBus` 生命周期治理、`PluginErrorBoundary` 隔离 | 在单一事实源 `manifest.json` 中声明 `capabilities` 与 `activationEvents` |
@@ -71,32 +71,31 @@ flowchart TB
 ### 2.1 工作台区域与槽位地图
 
 ```text
-+----------------------------------------------------------------------------------+
-| [VX]  [工作区切换器] / 当前视图标题                        [搜索命令 Ctrl+K] [检视器] | <- Top Bar (38px, 宿主固定)
-+------+---------------------------------------------------------+-----------------+
-| 主   |                                                         | 检视器 [N]      |
-| 导   |                                                         +-----------------+
-| 航   |                 主舞台 Main Stage                       | InspectorPanel  |
-| order|          (ActivityRail.renderView 渲染区)                |  (order 升序)   |
-| < 80 |                                                         |  when 过滤      |
-|      |   +-------------------------------------------------+   |                 |
-|      |   |      Viewer (按扩展名 + priority 匹配)            |   |  · Asset 元数据 |
-|      |   |      + CanvasTool.Overlay (image / stage 层)     |   |  · PSD 图层     |
-|      |   +-------------------------------------------------+   |  · 审核门禁     |
-|      |         [ 悬浮 Canvas HUD: CanvasTool 工具栏 ]           |  · 九宫格/标注  |
-|------|                                                         |  · 单文件历史   |
-| 工具 |                                                         |                 |
-| >=80 |                                                         |                 |
-| [存储]| -> 打开 StorageSettingsModal                           |                 |
-| [插件]|      ├─ 宿主基础区（数据目录 + 缩略图/大文件缓存）         |                 |
-|      |      └─ SettingsSection 槽位 (scope: "storage")         |                 |
-+------+---------------------------------------------------------+-----------------+
-  56px                        flex-1                                   244px
++-------------------------------------------------------------------------------------+
+| [VX] 文件 视图 窗口 布局 插件 帮助 | [工作区切换器]          [布局预设 ▾] [搜索 Ctrl+K] |
++-------------------------------------------------------------------------------------+ <- Top Menu Bar (38px)
+| [画廊] [对比舞台] [版本时间轴] [+] [□] [⋮]  || [资产遥测] [文件历史] [+] [□] [⋮]      |
++-------------------------------------------++----------------------------------------+
+|                                           ||                                        |
+|      自由停靠工作台 (Dockview Workbench)   ||      所有检视器与业务面板均为独立 Tab   |
+|      · 任意层级水平 / 垂直分屏与拖拽调宽    ||      · 支持独立拆出、叠放、合并或悬浮   |
+|      · 窗口内悬浮面板 (Floating Panel)     ||      · 右键 Tab 菜单 (拆分/悬浮/AddTab)|
+|      · Shift+Space / 双击 Tab 最大化还原   ||      · when 不满足时保留 Tab 并提示空态 |
+|                                           ||                                        |
++-------------------------------------------++----------------------------------------+
 ```
 
-### 2.2 已提供的 12 类 UI / 路由扩展点
+### 2.2 已提供的 15 类 UI / 路由扩展点
 
 所有注册方法均挂载在 `PluginContext` 上，且返回值均为 `Disposable`，并由宿主自动追踪到 `ctx.subscriptions`，在插件停用或卸载时统一释放。
+
+> **统一自由停靠面板与菜单扩展（向后兼容 `apiVersion: "1.0"`）**：
+> - 既有 `registerActivityRail` 自动映射为 `workspace`/`tool` 类别的可停靠面板；既有 `registerInspectorPanel` 每一项自动映射为独立可停靠的检视器 Tab（默认成组停靠在右侧，可自由拆出/悬浮）。
+> - **⑬ 通用可停靠面板 `ctx.registerDockPanel(panel)`**（配合 `manifest.contributes.dockPanels` 与 `onPanel:<id>` 懒激活）：直接注册带 `category` (`"workspace" | "inspector" | "tool"`)、`dock` 尺寸/位置提示、`when` 与 `emptyHint` 的原生停靠面板。
+> - **⑭ 顶部菜单项 `ctx.registerMenuItem(item)`**（配合 `manifest.contributes.menus`）：向顶部 6 个标准菜单槽位（`file` / `view` / `window` / `layout` / `plugins` / `help`）按 `group` 与 `order` 注入菜单项，支持 `checked` / `disabled` / `when`。
+> - **⑮ 作用域右键菜单项 `ctx.registerContextMenuItem(item)`**（配合 `manifest.contributes.contextMenus`）：按 `scope`（如 `panel.tab` / `dock.empty` / `asset.item` / `stage.canvas` / `folder.node` / `revision.item`）声明式注入右键菜单项；宿主通过 `ctx.host.showScopedContextMenu(scope, target, x, y, localEntries?)` 统一分组排序与防溢出渲染（`ContextMenuEntry` 增量支持 `submenu` 与 `checked`）。
+> - **布局服务 `ctx.host.layout`**：提供 `getActivePanelId()`、`isPanelFocused(id)`、`isPanelOpen(id)`、`openPanel(id, opts)`、`closePanel(id)`、`focusPanel(id)`、`subscribe()`，便于插件在多面板同屏下精准隔离快捷键与跨面板联动。
+> - **可调宽侧栏组件 `<ResizablePane>`**：由 `@vexel/ui-kit` 提供（并经 `window.__VEXEL_SHARED__.uiKit` 暴露给外部插件），便于插件内部侧栏支持拖拽调宽与双击重置。
 
 #### ① 左侧主导航与工作台视图：`ctx.registerActivityRail(item)`
 

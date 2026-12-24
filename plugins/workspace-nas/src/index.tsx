@@ -29,23 +29,35 @@ const workspaceNasPlugin: VexelPlugin = {
       run: () => ctx.host.focusView("nas-sync"),
     });
 
+    const runPollAll = async () => {
+      ctx.host.focusView("nas-sync");
+      try {
+        const list = await ctx.host.call<{ hasChanges: boolean }[]>("nas", "pollAll", {});
+        const changed = list.filter((i) => i.hasChanges).length;
+        ctx.host.toast(
+          "info",
+          ctx.i18n.t("toast.pollDone", { total: list.length, changed }),
+        );
+      } catch (err) {
+        ctx.host.toast("error", ctx.i18n.t("toast.pollFailed", { error: String(err) }));
+      }
+    };
+
     ctx.registerCommand({
       id: "nas.pollAll",
       title: ctx.i18n.bind("command.pollAll"),
       category: ctx.i18n.bind("command.catNas"),
-      run: async () => {
-        ctx.host.focusView("nas-sync");
-        try {
-          const list = await ctx.host.call<{ hasChanges: boolean }[]>("nas", "pollAll", {});
-          const changed = list.filter((i) => i.hasChanges).length;
-          ctx.host.toast(
-            "info",
-            ctx.i18n.t("toast.pollDone", { total: list.length, changed }),
-          );
-        } catch (err) {
-          ctx.host.toast("error", ctx.i18n.t("toast.pollFailed", { error: String(err) }));
-        }
-      },
+      run: runPollAll,
+    });
+
+    ctx.registerMenuItem({
+      id: "nas.menu.pollAll",
+      menu: "plugins",
+      group: "nas",
+      order: 20,
+      label: ctx.i18n.bind("command.pollAll"),
+      icon: <Server className="w-3.5 h-3.5 text-vx-ok" />,
+      run: runPollAll,
     });
   },
 };

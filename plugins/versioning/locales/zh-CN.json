@@ -20,7 +20,8 @@
     "changeModified": "修改",
     "oldTag": "旧",
     "newTag": "新",
-    "comparePair": "对比 {from} → {to}"
+    "comparePair": "对比 {from} → {to}",
+    "emptyHint": "请在已启用本地 CAS 快照的工作区中选中一项资产，即可查看其版本演变历史。"
   },
   "command": {
     "catVersioning": "版本管理",
@@ -137,6 +138,11 @@
     "fallbackOldLabel": "旧版",
     "fallbackNewLabel": "新版",
     "prevPath": "原路径: {path}",
-    "hydrateBtn": "补拉实体"
+    "hydrateBtn": "补拉实体",
+    "revMenu": {
+      "setAsTo": "设为对比终点 (To: {label})",
+      "setAsFrom": "设为对比起点 (From: {label})",
+      "setAsBaseline": "设为当前交付基线"
+    }
   }
 }

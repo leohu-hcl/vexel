@@ -124,6 +124,27 @@ export interface PluginManifest {
     workspaceActions?: { id: string; title: string; order?: number }[];
     toolbarActions?: { id: string; scope: WorkspaceToolbarScope; order?: number }[];
     assetActions?: { id: string; title: string; order?: number }[];
+    dockPanels?: {
+      id: string;
+      title: string;
+      category?: DockPanelCategory;
+      order?: number;
+    }[];
+    menus?: {
+      id: string;
+      menu: TopMenuSlot;
+      label: string;
+      group?: string;
+      shortcut?: string;
+      order?: number;
+    }[];
+    contextMenus?: {
+      id: string;
+      scope: ContextMenuScope;
+      label: string;
+      group?: string;
+      order?: number;
+    }[];
   };
 }
 
@@ -140,6 +161,10 @@ export interface ViewerProps {
 export interface InspectorPanelProps {
   workspace: WorkspaceConfig | null;
   asset: AssetEntry | null;
+  /** Unique dock panel id when hosted as an independent dockable tab. */
+  panelId?: string;
+  /** True when this dock panel currently holds workbench focus. */
+  isFocused?: boolean;
 }
 
 export interface CanvasToolOverlayProps {
@@ -178,12 +203,98 @@ export type ViewRole =
   | "source-manager"
   | (string & {});
 
+export type DockPanelCategory = "workspace" | "inspector" | "tool";
+
+export type DockLocation = "center" | "right" | "left" | "bottom" | "floating";
+
+export interface DockPanelHints {
+  /** Preferred dock area when opening this panel for the first time. */
+  defaultLocation?: DockLocation;
+  /** Whether the panel opens automatically in the default workbench preset. */
+  defaultOpen?: boolean;
+  /** Minimum pixel width enforced when resizing this panel. */
+  minWidth?: number;
+  /** Minimum pixel height enforced when resizing this panel. */
+  minHeight?: number;
+  /** Preferred initial width in px when docked as a left/right split. */
+  preferredWidth?: number;
+  /** Preferred initial height in px when docked as a top/bottom split. */
+  preferredHeight?: number;
+}
+
+export interface DockPanelProps {
+  workspace: WorkspaceConfig | null;
+  asset: AssetEntry | null;
+  panelId: string;
+  isFocused: boolean;
+}
+
+export interface DockPanelRegistration {
+  id: string;
+  title: LocalizedText;
+  icon?: ReactNode;
+  category?: DockPanelCategory;
+  roles?: ViewRole[];
+  handlesIntents?: string[];
+  order?: number;
+  dock?: DockPanelHints;
+  /** Optional context predicate; when false, the docked tab stays intact with a context empty hint. */
+  when?: (asset: AssetEntry | null, workspace: WorkspaceConfig | null) => boolean;
+  /** Optional custom hint displayed when `when` evaluates to false. */
+  emptyHint?: LocalizedText;
+  render: ComponentType<DockPanelProps>;
+}
+
+export type TopMenuSlot = "file" | "view" | "window" | "layout" | "plugins" | "help";
+
+export interface MenuItemRegistration {
+  id: string;
+  /** Target top-level menu bar slot (host owns top-level menu structure). */
+  menu: TopMenuSlot;
+  label: LocalizedText;
+  icon?: ReactNode;
+  shortcut?: string;
+  /** Logical section group inside the menu; host inserts separators between groups. */
+  group?: string;
+  order?: number;
+  danger?: boolean;
+  checked?: () => boolean;
+  disabled?: () => boolean;
+  when?: () => boolean;
+  run: () => void | Promise<void>;
+}
+
+export type ContextMenuScope =
+  | "panel.tab"
+  | "dock.empty"
+  | "asset.item"
+  | "stage.canvas"
+  | "folder.node"
+  | "revision.item"
+  | (string & {});
+
+export interface ContextMenuItemRegistration<TTarget = unknown> {
+  id: string;
+  scope: ContextMenuScope;
+  label: LocalizedText | ((target: TTarget) => string);
+  icon?: ReactNode;
+  shortcut?: string;
+  /** Logical section group (e.g. "primary", "compare", "tools", "clipboard", "danger"). */
+  group?: string;
+  order?: number;
+  danger?: boolean;
+  checked?: (target: TTarget) => boolean;
+  disabled?: (target: TTarget) => boolean;
+  when?: (target: TTarget) => boolean;
+  run: (target: TTarget) => void | Promise<void>;
+}
+
 export interface ActivityRailRegistration {
   id: string;
   title: LocalizedText;
-  /** Compact 2-4 char label shown under the icon in the left navigation rail. */
+  /** Compact 2-4 char label (retained for backward compatibility). */
   shortLabel?: LocalizedText;
-  /** Keep view reachable via commands/focusView without pinning a button in the permanent left rail. */
+  /** Keep view reachable via commands/focusView/Window menu without opening in default layout. */
   hiddenInRail?: boolean;
   /** Semantic roles satisfied by this view (e.g. "stage", "gallery", "timeline"). */
   roles?: ViewRole[];
@@ -191,8 +302,14 @@ export interface ActivityRailRegistration {
   handlesIntents?: string[];
   icon: ReactNode;
   order?: number;
+  /** Optional dock layout hints for the unified panel workbench. */
+  dock?: DockPanelHints;
   badge?: () => number | string | null;
-  renderView: ComponentType<{ workspace: WorkspaceConfig | null }>;
+  renderView: ComponentType<{
+    workspace: WorkspaceConfig | null;
+    panelId?: string;
+    isFocused?: boolean;
+  }>;
 }
 
 export interface ViewerRegistration {
@@ -206,8 +323,11 @@ export interface ViewerRegistration {
 export interface InspectorPanelRegistration {
   id: string;
   title: LocalizedText;
+  icon?: ReactNode;
   order?: number;
+  dock?: DockPanelHints;
   when?: (asset: AssetEntry | null, workspace: WorkspaceConfig | null) => boolean;
+  emptyHint?: LocalizedText;
   Component: ComponentType<InspectorPanelProps>;
 }
 
@@ -356,7 +476,11 @@ export type ContextMenuEntry =
       icon?: ReactNode;
       danger?: boolean;
       disabled?: boolean;
-      onClick: () => void;
+      checked?: boolean;
+      submenu?: ContextMenuEntry[];
+      group?: string;
+      order?: number;
+      onClick?: () => void;
     };
 
 export interface ComparePair {
@@ -435,11 +559,43 @@ export interface RegisteredAssetAction {
   action: AssetActionRegistration;
 }
 
+export interface RegisteredDockPanel {
+  pluginId: string;
+  panel: DockPanelRegistration;
+}
+
+export interface RegisteredMenuItem {
+  pluginId: string;
+  item: MenuItemRegistration;
+}
+
+export interface RegisteredContextMenuItem {
+  pluginId: string;
+  item: ContextMenuItemRegistration;
+}
+
+export interface DockOpenOptions {
+  location?: DockLocation;
+  activate?: boolean;
+}
+
+export interface HostLayoutServices {
+  getActivePanelId(): string | null;
+  isPanelFocused(panelId: string): boolean;
+  isPanelOpen(panelId: string): boolean;
+  listOpenPanelIds(): string[];
+  openPanel(panelId: string, opts?: DockOpenOptions): void;
+  closePanel(panelId: string): void;
+  focusPanel(panelId: string): void;
+  subscribe(listener: () => void): Disposable;
+}
+
 export interface ContributionServices {
   hasView(viewId: string): boolean;
   hasRole(role: ViewRole): boolean;
   findViewByRole(role: ViewRole): RegisteredViewInfo | null;
   listViews(): RegisteredViewInfo[];
+  listDockPanels(): RegisteredDockPanel[];
   listViewers(): RegisteredViewer[];
   matchViewers(asset: AssetEntry): RegisteredViewer[];
   listCanvasTools(): RegisteredCanvasTool[];
@@ -448,6 +604,8 @@ export interface ContributionServices {
   listWorkspaceBadges(): RegisteredWorkspaceBadge[];
   listToolbarActions(scope: WorkspaceToolbarScope): RegisteredToolbarAction[];
   listAssetActions(): RegisteredAssetAction[];
+  listMenuItems(menu?: TopMenuSlot): RegisteredMenuItem[];
+  listContextMenuItems(scope?: ContextMenuScope): RegisteredContextMenuItem[];
   getActiveCanvasToolId(): string | null;
   setActiveCanvasToolId(toolId: string | null): void;
   subscribe(listener: () => void): Disposable;
@@ -529,6 +687,14 @@ export interface HostServices {
   goBack(): void;
   getPreviousViewId(): string | null;
   showContextMenu(x: number, y: number, entries: ContextMenuEntry[]): void;
+  /** Displays a context menu for a named scope, merging local entries with plugin-contributed items. */
+  showScopedContextMenu(
+    scope: ContextMenuScope,
+    target: unknown,
+    x: number,
+    y: number,
+    localEntries?: ContextMenuEntry[],
+  ): void;
   /** Returns true if a host modal, dialog, or context menu overlay is currently open. */
   isOverlayOpen(): boolean;
   /** Requests the host to disable a plugin (permitted for built-in slot hosts or self-disable). */
@@ -540,6 +706,7 @@ export interface HostServices {
   readonly workspaces: WorkspaceServices;
   readonly selection: SelectionServices;
   readonly contributions: ContributionServices;
+  readonly layout: HostLayoutServices;
   readonly events: HostEventBus;
   readonly intents: HostIntentRouter;
 }
@@ -552,6 +719,7 @@ export interface PluginContext {
   readonly subscriptions: Disposable[];
 
   registerActivityRail(item: ActivityRailRegistration): Disposable;
+  registerDockPanel(panel: DockPanelRegistration): Disposable;
   registerViewer(viewer: ViewerRegistration): Disposable;
   registerCanvasTool(tool: CanvasToolRegistration): Disposable;
   registerInspectorPanel(panel: InspectorPanelRegistration): Disposable;
@@ -562,6 +730,10 @@ export interface PluginContext {
   registerWorkspaceBadge(badge: WorkspaceBadgeRegistration): Disposable;
   registerToolbarAction(action: WorkspaceToolbarActionRegistration): Disposable;
   registerAssetAction(action: AssetActionRegistration): Disposable;
+  registerMenuItem(item: MenuItemRegistration): Disposable;
+  registerContextMenuItem<TTarget = unknown>(
+    item: ContextMenuItemRegistration<TTarget>,
+  ): Disposable;
   registerIntent(intent: string, handler: IntentHandler): Disposable;
 }
 

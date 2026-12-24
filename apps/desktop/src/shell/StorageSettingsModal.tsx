@@ -38,6 +38,7 @@ import { PluginErrorBoundary } from "../runtime/PluginErrorBoundary";
 import { usePluginManager } from "../runtime/pluginLoader";
 import { useUpdateStore } from "../runtime/updateStore";
 import { useWorkspaceStore, type SettingsTab } from "../runtime/workspaceStore";
+import { useDockLayoutStore } from "./dock/dockLayoutStore";
 import { useToastStore } from "./toastStore";
 
 function formatBytes(bytes: number): string {
@@ -82,8 +83,9 @@ export function StorageSettingsModal({
   const pluginStatuses = usePluginManager((s) => s.statuses);
   const scope = useWorkspaceStore((s) => s.settingsScope);
   const setScope = useWorkspaceStore((s) => s.setSettingsScope);
-  const inspectorOpen = useWorkspaceStore((s) => s.inspectorOpen);
-  const setInspectorOpen = useWorkspaceStore((s) => s.setInspectorOpen);
+  const dockLocked = useDockLayoutStore((s) => s.locked);
+  const setDockLocked = useDockLayoutStore((s) => s.setLocked);
+  const resetDockLayout = useDockLayoutStore((s) => s.resetToDefault);
   const pushToast = useToastStore((s) => s.push);
   const allSettingsSections = useContributionRegistry((s) => s.settingsSections);
 
@@ -397,13 +399,14 @@ export function StorageSettingsModal({
 
   const shortcutItems = [
     { keys: ["Ctrl", "K"], label: t("settings.shortcutPalette") },
+    { keys: ["Shift", "Space"], label: t("settings.shortcutMaximizePanel") },
     { keys: ["Ctrl", "\\"], label: t("settings.shortcutInspector") },
     { keys: ["Ctrl", "O"], label: t("settings.shortcutOpenFolder") },
     { keys: ["←", "→"], label: t("settings.shortcutStepAsset") },
     { keys: ["Esc"], label: t("settings.shortcutDismiss") },
   ];
 
-  const displayVersion = currentVersion || "2.1.0";
+  const displayVersion = currentVersion || "2.2.0";
 
   return (
     <>
@@ -582,18 +585,36 @@ export function StorageSettingsModal({
 
                     <div className="px-4 py-3 flex items-center justify-between gap-4">
                       <div className="min-w-0">
-                        <div className="text-[12px] font-medium text-vx-ink flex items-center gap-2">
-                          <span>{t("settings.inspectorToggleTitle")}</span>
-                          <Kbd>Ctrl \</Kbd>
+                        <div className="text-[12px] font-medium text-vx-ink">
+                          {t("settings.layoutLockTitle")}
                         </div>
                         <p className="text-[11px] text-vx-ink-muted mt-0.5">
-                          {t("settings.inspectorToggleDesc")}
+                          {t("settings.layoutLockDesc")}
                         </p>
                       </div>
-                      <Checkbox
-                        checked={inspectorOpen}
-                        onChange={setInspectorOpen}
-                      />
+                      <Checkbox checked={dockLocked} onChange={setDockLocked} />
+                    </div>
+
+                    <div className="px-4 py-3 flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-vx-ink">
+                          {t("settings.layoutResetTitle")}
+                        </div>
+                        <p className="text-[11px] text-vx-ink-muted mt-0.5">
+                          {t("settings.layoutResetDesc")}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<RotateCcw className="w-3.5 h-3.5" />}
+                        onClick={() => {
+                          resetDockLayout();
+                          pushToast("info", t("layout.toast.resetDone"));
+                        }}
+                      >
+                        {t("settings.layoutResetBtn")}
+                      </Button>
                     </div>
 
                     <div className="px-4 py-3 flex items-center justify-between gap-4">

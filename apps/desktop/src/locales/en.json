@@ -58,10 +58,16 @@
     "closeNotification": "Dismiss notification"
   },
   "commands": {
-    "catView": "View",
+    "catView": "Panels",
+    "catLayout": "Layout",
     "catHost": "Host",
-    "toggleInspectorCollapse": "Hide Right Inspector Panel (Expand Canvas)",
-    "toggleInspectorExpand": "Show Right Inspector Panel",
+    "toggleInspectorCollapse": "Hide All Inspector Panels (Expand Canvas)",
+    "toggleInspectorExpand": "Show All Inspector Panels",
+    "toggleMaximizePanel": "Maximize / Restore Active Panel",
+    "applyLayoutPreset": "Apply Layout Preset: {name}",
+    "resetLayout": "Reset Workbench to Default Layout",
+    "lockLayout": "Lock Workbench Layout (Prevent Dragging)",
+    "unlockLayout": "Unlock Workbench Layout (Allow Dragging)",
     "openGeneralSettings": "Preferences (Language & General Settings)",
     "openStorageSettings": "Storage & Cache Settings (Data Directory / Migration / Cache)",
     "openPluginManager": "Open L3 Plugin Manager (Install / Toggle Plugins)",
@@ -69,7 +75,107 @@
     "switchLanguageEn": "Switch Display Language: English",
     "checkUpdateWithVersion": "Check for Updates (current v{version})",
     "checkUpdateReleases": "Check for Updates (GitHub Releases)",
-    "focusView": "Switch View: {title}"
+    "focusView": "Open / Focus Panel: {title}"
+  },
+  "menu": {
+    "bar": {
+      "ariaLabel": "Application Menu Bar",
+      "file": "File",
+      "view": "View",
+      "window": "Window",
+      "layout": "Layout",
+      "plugins": "Plugins",
+      "help": "Help"
+    },
+    "file": {
+      "switchWorkspace": "Switch Workspace",
+      "preferences": "Preferences…",
+      "storageSettings": "Storage & Cache Settings…",
+      "quit": "Quit Vexel"
+    },
+    "view": {
+      "hideInspectors": "Hide All Inspector Panels",
+      "showInspectors": "Show All Inspector Panels",
+      "closeActivePanel": "Close Active Panel",
+      "language": "Language",
+      "languageSystem": "Follow System",
+      "toggleFullscreen": "Toggle Fullscreen"
+    },
+    "layout": {
+      "builtinHeader": "Built-in Presets",
+      "customHeader": "Saved Presets",
+      "presetsSubmenu": "Switch Layout Preset",
+      "savePreset": "Save Current Layout…",
+      "resetDefault": "Reset to Default Layout",
+      "lockLayout": "Lock Layout",
+      "deletePreset": "Delete saved preset",
+      "quickTooltip": "Switch or save workbench layout presets"
+    },
+    "plugins": {
+      "installVpkg": "Install Local .vpkg Package…"
+    },
+    "help": {
+      "shortcuts": "Keyboard Shortcuts",
+      "revealDataDir": "Reveal Local Data Folder",
+      "about": "About Vexel"
+    }
+  },
+  "layout": {
+    "preset": {
+      "default": "Default Studio (Tabs + Right Inspectors)",
+      "defaultShort": "Default Studio",
+      "dual": "Dual Split (Gallery + Visual Stage)",
+      "dualShort": "Dual Split",
+      "focus": "Focus Canvas (Full Viewport)",
+      "focusShort": "Focus Canvas",
+      "customShort": "Custom Layout"
+    },
+    "saveModal": {
+      "title": "Save Layout Preset",
+      "desc": "Save your current splits, tab groups, panel sizes, and floating windows as a reusable preset in the Layout menu.",
+      "placeholder": "e.g. Dual Review, PSD Layer Inspect…"
+    },
+    "toast": {
+      "savedPreset": "Saved layout preset: {name}",
+      "deletedPreset": "Deleted layout preset: {name}",
+      "resetDone": "Workbench layout reset to default",
+      "applyFailed": "Failed to restore custom layout preset"
+    }
+  },
+  "dock": {
+    "categoryWorkspace": "Workspace Panels",
+    "categoryInspector": "Inspector Panels",
+    "categoryTool": "Tools & Sources",
+    "activatingPanel": "Activating plugin panel \"{title}\"…",
+    "panelUnavailable": "The plugin providing this panel is disabled or uninstalled",
+    "inspectorSelectAssetHint": "Select an asset in the gallery or stage to inspect it here.",
+    "inspectorNotApplicableHint": "This panel does not apply to the active workspace or selected asset.",
+    "header": {
+      "addTab": "Add panel tab to this group",
+      "groupOptions": "Group options"
+    },
+    "ctx": {
+      "maximizePanel": "Maximize Panel",
+      "restorePanel": "Restore Panel",
+      "floatPanel": "Float Panel",
+      "dockPanel": "Dock to Main Grid",
+      "splitSubmenu": "Split Panel",
+      "splitRight": "Split Right",
+      "splitDown": "Split Down",
+      "splitLeft": "Split Left",
+      "splitUp": "Split Up",
+      "addTabSubmenu": "Add Tab",
+      "closeTab": "Close Tab",
+      "closeOtherTabs": "Close Other Tabs",
+      "closeGroup": "Close Group"
+    },
+    "watermark": {
+      "contextHeader": "Workbench Canvas",
+      "emptyTitle": "No Panels Open",
+      "emptyDesc": "Restore the default workbench layout below, or open any workspace and inspector panel from the Window menu.",
+      "noPluginsDesc": "Enable at least one workbench view plugin in Plugin Manager to begin.",
+      "addPanel": "Add Panel"
+    }
   },
   "palette": {
     "placeholder": "Type a command, switch view, or search plugin actions…",
@@ -122,15 +228,19 @@
     "languageChangedToast": "Display language switched to {label}",
     "languageChangeFailed": "Failed to change language: {error}",
     "interfaceCardTitle": "Workbench Interface & Behavior",
-    "inspectorToggleTitle": "Show right inspector panel",
-    "inspectorToggleDesc": "Display asset properties and plugin inspector panels on the right side.",
+    "layoutLockTitle": "Lock workbench panel layout",
+    "layoutLockDesc": "Prevent accidental tab dragging, splitting, or closing while working.",
+    "layoutResetTitle": "Reset workbench panel layout",
+    "layoutResetDesc": "Restore all splits and inspector tabs back to the initial default layout.",
+    "layoutResetBtn": "Reset Layout",
     "autoCheckUpdateTitle": "Check for updates on startup",
     "autoCheckUpdateDesc": "Silently check GitHub Releases in the background when Vexel launches.",
     "prereleaseToggleTitle": "Receive test / pre-release updates",
     "prereleaseToggleDesc": "Include pre-release builds when checking for newer versions.",
     "shortcutsCardTitle": "Keyboard Shortcuts",
     "shortcutPalette": "Open Command Palette",
-    "shortcutInspector": "Toggle Right Inspector",
+    "shortcutMaximizePanel": "Maximize / Restore Active Panel",
+    "shortcutInspector": "Show / Hide All Inspector Panels",
     "shortcutOpenFolder": "Open Local Art Folder",
     "shortcutStepAsset": "Previous / Next Asset in Stage",
     "shortcutDismiss": "Close Modal or Exit Preview",

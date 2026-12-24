@@ -55,7 +55,7 @@
       "cardCompareFoldersTitle": "对比 2 个本地文件夹",
       "cardCompareFoldersDesc": "自动配对新旧交付目录变更，逐图键盘巡检核对。",
       "footerFormats": "FORMATS · PNG · PSD/PSB · SPINE 3.8–4.3 · TTF/OTF · TGA · EXR · MP4",
-      "footerShortcuts": "CTRL+K 命令面板 · CTRL+\\ 切换检视器"
+      "footerShortcuts": "CTRL+K 命令面板 · SHIFT+SPACE 最大化面板 · CTRL+\\ 切换检视器"
     },
     "tree": {
       "heading": "目录 ({count})",
@@ -67,6 +67,14 @@
       "allRoot": "全部根目录",
       "collapseFolder": "收起目录",
       "expandFolder": "展开目录"
+    },
+    "treeMenu": {
+      "selectFolder": "筛选此目录资产",
+      "includeSubdirs": "包含子目录资产",
+      "expandAll": "展开全部子目录",
+      "collapseAll": "收起全部子目录",
+      "copyFolderPath": "复制目录相对路径",
+      "folderPathLabel": "目录路径"
     },
     "toolbar": {
       "expandSidebar": "展开目录树侧栏",

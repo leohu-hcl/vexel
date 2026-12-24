@@ -8,6 +8,8 @@ import type {
 } from "@vexel/sdk";
 import { useContributionRegistry } from "./contributionRegistry";
 import { hostApi } from "./hostApi";
+import { registerDockActiveViewSync, useDockLayoutStore } from "../shell/dock/dockLayoutStore";
+import { viewPanelId } from "../shell/dock/dockRegistry";
 
 const ACTIVE_WORKSPACE_STORAGE_KEY = "vexel.ui.activeWorkspaceId";
 const ACTIVE_VIEW_STORAGE_KEY = "vexel.ui.activeViewId";
@@ -105,6 +107,7 @@ interface WorkspaceRuntimeState {
   setPaletteOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setManagerOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   focusView: (viewId: string) => void;
+  syncActiveViewFromDock: (viewId: string) => void;
   goBack: () => void;
   setSelectedAsset: (asset: AssetEntry | null) => void;
   setComparePair: (pair: ComparePair | null) => void;
@@ -234,12 +237,14 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
     set({ inspectorOpen: open });
   },
 
-  toggleInspector: () =>
+  toggleInspector: () => {
+    useDockLayoutStore.getState().toggleInspectorPanels();
     set((s) => {
       const next = !s.inspectorOpen;
       writeSavedInspectorOpen(next);
       return { inspectorOpen: next };
-    }),
+    });
+  },
 
   setPaletteOpen: (open) =>
     set((s) => ({ paletteOpen: typeof open === "function" ? open(s.paletteOpen) : open })),
@@ -254,22 +259,39 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
       previousViewId:
         s.activeViewId && s.activeViewId !== viewId ? s.activeViewId : s.previousViewId,
     }));
+    if (viewId) {
+      useDockLayoutStore.getState().openOrFocusPanel(viewPanelId(viewId), { activate: true });
+    }
   },
 
-  goBack: () =>
-    set((s) => {
-      const rail = useContributionRegistry.getState().activityRail;
-      const prevValid =
-        s.previousViewId &&
-        s.previousViewId !== s.activeViewId &&
-        rail.some((r) => r.item.id === s.previousViewId);
-      const target = prevValid ? s.previousViewId! : resolveFallbackViewId(s.activeViewId);
-      writeSavedViewId(target);
-      return {
-        activeViewId: target,
-        previousViewId: null,
-      };
-    }),
+  syncActiveViewFromDock: (viewId) => {
+    const cur = get().activeViewId;
+    if (!viewId || cur === viewId) return;
+    writeSavedViewId(viewId);
+    set((s) => ({
+      activeViewId: viewId,
+      previousViewId:
+        s.activeViewId && s.activeViewId !== viewId ? s.activeViewId : s.previousViewId,
+    }));
+  },
+
+  goBack: () => {
+    const s = get();
+    const rail = useContributionRegistry.getState().activityRail;
+    const prevValid =
+      s.previousViewId &&
+      s.previousViewId !== s.activeViewId &&
+      rail.some((r) => r.item.id === s.previousViewId);
+    const target = prevValid ? s.previousViewId! : resolveFallbackViewId(s.activeViewId);
+    writeSavedViewId(target);
+    set({
+      activeViewId: target,
+      previousViewId: null,
+    });
+    if (target) {
+      useDockLayoutStore.getState().openOrFocusPanel(viewPanelId(target), { activate: true });
+    }
+  },
 
   setSelectedAsset: (asset) =>
     set((s) => {
@@ -289,7 +311,8 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
     }),
   setComparePair: (pair) => set({ comparePair: pair, previewOverride: null }),
 
-  openInspect: (asset, list) =>
+  openInspect: (asset, list) => {
+    const stageId = resolveStageViewId();
     set((s) => {
       const nextList =
         list !== undefined
@@ -297,7 +320,6 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
           : s.inspectList.some((it) => sameAsset(it, asset))
             ? s.inspectList.map((it) => (sameAsset(it, asset) ? asset : it))
             : [];
-      const stageId = resolveStageViewId();
       return {
         selectedAsset: asset,
         comparePair: null,
@@ -311,24 +333,30 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
             }
           : {}),
       };
-    }),
+    });
+    if (stageId) {
+      useDockLayoutStore.getState().openOrFocusPanel(viewPanelId(stageId), { activate: true });
+    }
+  },
 
-  openCompare: (pair) =>
-    set((s) => {
-      const stageId = resolveStageViewId();
-      return {
-        comparePair: pair,
-        previewOverride: null,
-        selectedAsset: pair.right ?? pair.left,
-        ...(stageId
-          ? {
-              previousViewId:
-                s.activeViewId && s.activeViewId !== stageId ? s.activeViewId : s.previousViewId,
-              activeViewId: stageId,
-            }
-          : {}),
-      };
-    }),
+  openCompare: (pair) => {
+    const stageId = resolveStageViewId();
+    set((s) => ({
+      comparePair: pair,
+      previewOverride: null,
+      selectedAsset: pair.right ?? pair.left,
+      ...(stageId
+        ? {
+            previousViewId:
+              s.activeViewId && s.activeViewId !== stageId ? s.activeViewId : s.previousViewId,
+            activeViewId: stageId,
+          }
+        : {}),
+    }));
+    if (stageId) {
+      useDockLayoutStore.getState().openOrFocusPanel(viewPanelId(stageId), { activate: true });
+    }
+  },
 
   stepInspect: (delta) => {
     const { inspectList, selectedAsset } = get();
@@ -343,3 +371,7 @@ export const useWorkspaceStore = create<WorkspaceRuntimeState>((set, get) => ({
 
   setPreviewOverride: (override) => set({ previewOverride: override }),
 }));
+
+registerDockActiveViewSync((viewId) => {
+  useWorkspaceStore.getState().syncActiveViewFromDock(viewId);
+});

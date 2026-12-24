@@ -516,11 +516,17 @@ export const hostApi = {
     }
   },
 
+  async quitApp(): Promise<void> {
+    if (isTauriEnv()) {
+      await invoke("host_quit_app");
+    }
+  },
+
   async getAppVersion(): Promise<string> {
     if (isTauriEnv()) {
       return invoke<string>("host_get_app_version");
     }
-    return "2.1.0";
+    return "2.2.0";
   },
 
   async checkAppUpdate(includePrerelease = false): Promise<AppUpdateInfo> {
@@ -528,8 +534,8 @@ export const hostApi = {
       return invoke<AppUpdateInfo>("host_check_app_update", { includePrerelease });
     }
     return {
-      currentVersion: "2.1.0",
-      latestVersion: "2.1.0",
+      currentVersion: "2.2.0",
+      latestVersion: "2.2.0",
       tagName: "",
       hasUpdate: false,
       prerelease: false,

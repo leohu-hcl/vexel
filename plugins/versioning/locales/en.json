@@ -22,7 +22,8 @@
     "changeModified": "Modified",
     "oldTag": "Old",
     "newTag": "New",
-    "comparePair": "Compare {from} → {to}"
+    "comparePair": "Compare {from} → {to}",
+    "emptyHint": "Select an asset inside a CAS snapshot-enabled workspace to view its revision history."
   },
   "command": {
     "catVersioning": "Versioning",
@@ -149,6 +150,11 @@
     "fallbackOldLabel": "Old",
     "fallbackNewLabel": "New",
     "prevPath": "Previous path: {path}",
-    "hydrateBtn": "Hydrate"
+    "hydrateBtn": "Hydrate",
+    "revMenu": {
+      "setAsTo": "Compare as Target (To: {label})",
+      "setAsFrom": "Compare as Base (From: {label})",
+      "setAsBaseline": "Pin as Delivery Baseline"
+    }
   }
 }

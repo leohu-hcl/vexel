@@ -29,6 +29,7 @@ import {
   HudDivider,
   InspectorSection,
   Kbd,
+  ResizablePane,
   SegmentedControl,
   Slider,
   StatusPill,
@@ -36,6 +37,7 @@ import {
 import type {
   AssetEntry,
   ComparePair,
+  ContextMenuEntry,
   PluginContext,
   RegisteredCanvasTool,
   RegisteredViewer,
@@ -176,7 +178,15 @@ class SlotErrorBoundary extends Component<
   }
 }
 
-export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
+export function VisualDiffStageView({
+  ctx,
+  panelId,
+  isFocused,
+}: {
+  ctx: PluginContext;
+  panelId?: string;
+  isFocused?: boolean;
+}) {
   const { t, locale, formatNumber } = ctx.i18n.useTranslation();
   const resolveText = (value: string | (() => string)) =>
     typeof value === "function" ? value() : value;
@@ -380,9 +390,12 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   }, [prevViewId, contribTick, ctx, t, locale]);
 
   // Keyboard shortcuts: Esc back/close, Left/Right prev/next asset, 1-4 diff modes, 0 reset view, Space flash old
+  // Isolated to this panel when focused so side-by-side dock layouts never hijack sibling views.
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       if (!stageRootRef.current || stageRootRef.current.offsetParent === null) return;
+      if (isFocused === false) return;
+      if (ctx.host.layout && !ctx.host.layout.isPanelFocused(panelId ?? "image-diff")) return;
       if (ctx.host.isOverlayOpen()) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -467,6 +480,8 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
     inspectList.length,
     adhocDiff,
     adhocIdx,
+    isFocused,
+    panelId,
     ctx,
   ]);
 
@@ -711,11 +726,125 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
   const dispW = naturalSize.width || asset?.width || 0;
   const dispH = naturalSize.height || asset?.height || 0;
 
+  const handleStageContextMenu = (e: React.MouseEvent) => {
+    if (!isDiffMode && (!isVisualAsset || Boolean(selectedViewer))) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const entries: ContextMenuEntry[] = [
+      {
+        type: "header",
+        label: isDiffMode
+          ? compare?.title || t("stage.contextMenu.headerCompare")
+          : singleFileName || t("stage.contextMenu.headerSingle"),
+      },
+      {
+        label: t("stage.contextMenu.resetView"),
+        icon: <RotateCcw className="w-3.5 h-3.5 text-vx-studio" />,
+        shortcut: "0",
+        onClick: () => {
+          setZoom(1);
+          setPan({ x: 0, y: 0 });
+        },
+      },
+      {
+        label: t("stage.contextMenu.zoomIn"),
+        icon: <Plus className="w-3.5 h-3.5 text-vx-ink-soft" />,
+        onClick: () => setZoom((z) => Math.min(16, Number((z * 1.25).toFixed(3)))),
+      },
+      {
+        label: t("stage.contextMenu.zoomOut"),
+        icon: <Minus className="w-3.5 h-3.5 text-vx-ink-soft" />,
+        onClick: () => setZoom((z) => Math.max(0.15, Number((z / 1.25).toFixed(3)))),
+      },
+      { type: "separator" },
+      {
+        label: t("stage.contextMenu.pixelated"),
+        icon: <Grid3X3 className="w-3.5 h-3.5 text-vx-ink-soft" />,
+        checked: pixelated,
+        onClick: () => setPixelated((v) => !v),
+      },
+      {
+        label: t("stage.contextMenu.background"),
+        icon: <Palette className="w-3.5 h-3.5 text-vx-ink-soft" />,
+        submenu: (["checker", "studio", "dark", "light"] as CanvasBg[]).map((item) => ({
+          label: t(BG_LABEL_KEYS[item]),
+          checked: bg === item,
+          onClick: () => setBg(item),
+        })),
+      },
+      ...(isDiffMode
+        ? [
+            { type: "separator" as const },
+            {
+              label: t("stage.contextMenu.diffMode"),
+              icon: <GitCompareArrows className="w-3.5 h-3.5 text-vx-studio" />,
+              submenu: (
+                [
+                  ["side", t("stage.mode.side"), "1"],
+                  ["wipe", t("stage.mode.wipe"), "2"],
+                  ["onion", t("stage.mode.onion"), "3"],
+                  ["pixel", t("stage.mode.pixel"), "4"],
+                ] as [DiffMode, string, string][]
+              ).map(([m, label, shortcut]) => ({
+                label,
+                shortcut,
+                checked: mode === m,
+                onClick: () => setMode(m),
+              })),
+            },
+            {
+              label: t("stage.contextMenu.exitCompare"),
+              icon: <Layers className="w-3.5 h-3.5 text-vx-ink-soft" />,
+              onClick: () => ctx.host.selection.setCompare(null),
+            },
+          ]
+        : [
+            ...(activeOverride
+              ? [
+                  { type: "separator" as const },
+                  {
+                    label: t("stage.contextMenu.restoreComposite"),
+                    icon: <RotateCcw className="w-3.5 h-3.5 text-[#ff8ab5]" />,
+                    onClick: () => ctx.host.selection.setPreviewOverride(null),
+                  },
+                ]
+              : []),
+            ...(asset
+              ? [
+                  { type: "separator" as const },
+                  {
+                    label: t("stage.contextMenu.saveCopy"),
+                    icon: <Download className="w-3.5 h-3.5 text-vx-ink-soft" />,
+                    disabled: exporting,
+                    onClick: () => void handleDownloadAsset(asset),
+                  },
+                ]
+              : []),
+          ]),
+    ];
+
+    ctx.host.showScopedContextMenu(
+      "stage.canvas",
+      { asset, compare, isDiffMode, mode, zoom, bg, pixelated },
+      e.clientX,
+      e.clientY,
+      entries,
+    );
+  };
+
   return (
     <div ref={stageRootRef} className="flex-1 h-full flex min-h-0 overflow-hidden">
-      {/* Ad-hoc Multi-File Folder Diff Queue (collapsible) */}
+      {/* Ad-hoc Multi-File Folder Diff Queue (resizable & collapsible) */}
       {adhocDiff && adhocDiff.items.length > 1 && queueOpen && (
-        <aside className="w-[216px] shrink-0 bg-vx-rail border-r border-vx-line-strong flex flex-col">
+        <ResizablePane
+          side="right"
+          defaultWidth={216}
+          minWidth={168}
+          maxWidth={420}
+          storageKey="vexel.pane.stageDiffQueue"
+          className="bg-vx-rail border-r border-vx-line-strong"
+        >
           <div className="h-9 px-3 border-b border-vx-line-strong flex items-center justify-between gap-2">
             <span className="vx-eyebrow text-vx-ink-soft">
               {t("stage.diffQueueTitle", { count: adhocDiff.items.length })}
@@ -767,11 +896,14 @@ export function VisualDiffStageView({ ctx }: { ctx: PluginContext }) {
               );
             })}
           </div>
-        </aside>
+        </ResizablePane>
       )}
 
       {/* Main Studio Inspection / Diff Viewport */}
-      <div className={`flex-1 min-w-0 relative flex flex-col overflow-hidden ${BG_CLASSES[bg]}`}>
+      <div
+        onContextMenu={handleStageContextMenu}
+        className={`flex-1 min-w-0 relative flex flex-col overflow-hidden ${BG_CLASSES[bg]}`}
+      >
         {/* Top-left Floating Back & Prev/Next Asset Navigation Pill */}
         {(asset || isDiffMode) && (
           <div className="absolute top-3 left-3 z-30 flex items-center gap-0.5 h-[34px] rounded-[10px] border border-white/[0.11] bg-vx-hud px-1 shadow-[0_10px_26px_rgba(0,0,0,0.45)]">

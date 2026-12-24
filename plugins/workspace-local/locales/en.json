@@ -59,7 +59,7 @@
       "cardCompareFoldersTitle": "Compare 2 Local Folders",
       "cardCompareFoldersDesc": "Auto-pair changes between base and head deliveries for keyboard-driven review.",
       "footerFormats": "FORMATS · PNG · PSD/PSB · SPINE 3.8–4.3 · TTF/OTF · TGA · EXR · MP4",
-      "footerShortcuts": "CTRL+K COMMANDS · CTRL+\\ TOGGLE INSPECTOR"
+      "footerShortcuts": "CTRL+K COMMANDS · SHIFT+SPACE MAXIMIZE PANEL · CTRL+\\ TOGGLE INSPECTORS"
     },
     "tree": {
       "heading": "Folders ({count})",
@@ -71,6 +71,14 @@
       "allRoot": "All folders",
       "collapseFolder": "Collapse folder",
       "expandFolder": "Expand folder"
+    },
+    "treeMenu": {
+      "selectFolder": "Filter by This Folder",
+      "includeSubdirs": "Include Subfolders",
+      "expandAll": "Expand All Subfolders",
+      "collapseAll": "Collapse All Subfolders",
+      "copyFolderPath": "Copy Relative Folder Path",
+      "folderPathLabel": "folder path"
     },
     "toolbar": {
       "expandSidebar": "Expand folder sidebar",

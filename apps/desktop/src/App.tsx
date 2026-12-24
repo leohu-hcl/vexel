@@ -1,87 +1,30 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import {
-  ArrowDownToLine,
-  Blocks,
-  PanelRight,
-  Search,
-  Settings,
-  SlidersHorizontal,
-} from "lucide-react";
-import { Button, IconRailButton, Kbd, UiKitLocaleProvider } from "@vexel/ui-kit";
+import { UiKitLocaleProvider } from "@vexel/ui-kit";
 import type { CommandRegistration } from "@vexel/sdk";
 import { BUILTIN_LOCALE_BUNDLES, BUILTIN_PLUGINS } from "./builtins/m1Plugins";
+import { useContributionRegistry } from "./runtime/contributionRegistry";
 import { isTauriEnv } from "./runtime/hostApi";
 import { registerBuiltinLocaleBundles, useHostI18n, useLocaleStore } from "./runtime/i18nStore";
-import { PluginErrorBoundary } from "./runtime/PluginErrorBoundary";
-import { useContributionRegistry } from "./runtime/contributionRegistry";
 import { usePluginManager } from "./runtime/pluginLoader";
 import { useUpdateStore } from "./runtime/updateStore";
 import { useWorkspaceStore } from "./runtime/workspaceStore";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ContextMenuHost } from "./shell/ContextMenuHost";
 import { useContextMenuStore } from "./shell/contextMenuStore";
+import { useDockLayoutStore } from "./shell/dock/dockLayoutStore";
+import { collectDockModules } from "./shell/dock/dockRegistry";
+import { DockWorkbench } from "./shell/dock/DockWorkbench";
 import { PluginManagerModal } from "./shell/PluginManagerModal";
 import { StorageSettingsModal } from "./shell/StorageSettingsModal";
 import { ToastHost } from "./shell/ToastHost";
 import { useToastStore } from "./shell/toastStore";
-import { WorkspaceSwitcher } from "./shell/WorkspaceSwitcher";
+import { TopMenuBar } from "./shell/TopMenuBar";
 
 registerBuiltinLocaleBundles(BUILTIN_LOCALE_BUNDLES);
 
-const InspectorSidebar = memo(function InspectorSidebar({
-  onDisablePlugin,
-}: {
-  onDisablePlugin: (pluginId: string) => void;
-}) {
-  const { t } = useHostI18n();
-  const inspectorPanels = useContributionRegistry((s) => s.inspectorPanels);
-  const activeWorkspace = useWorkspaceStore(
-    (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null,
-  );
-  const selectedAsset = useWorkspaceStore((s) => s.selectedAsset);
-
-  const visibleInspectorPanels = useMemo(
-    () =>
-      inspectorPanels.filter((entry) =>
-        entry.item.when ? entry.item.when(selectedAsset, activeWorkspace) : true,
-      ),
-    [inspectorPanels, selectedAsset, activeWorkspace],
-  );
-
-  return (
-    <aside className="w-[244px] shrink-0 bg-vx-rail border-l border-vx-line-strong flex flex-col overflow-y-auto">
-      <div className="h-9 px-3 border-b border-vx-line-strong flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="vx-eyebrow text-vx-ink-soft">{t("shell.inspector")}</span>
-          <span className="vx-mono text-[10px] px-1.5 py-0.5 rounded-[4px] border border-vx-line bg-vx-surface text-vx-ink-muted leading-none">
-            {visibleInspectorPanels.length}
-          </span>
-        </div>
-      </div>
-      {visibleInspectorPanels.length === 0 ? (
-        <div className="p-4 flex flex-col items-center justify-center text-center gap-2 text-[11.5px] text-vx-ink-muted">
-          <SlidersHorizontal className="w-4 h-4 opacity-50" />
-          <span>{t("shell.noInspectorPanels")}</span>
-        </div>
-      ) : (
-        visibleInspectorPanels.map((entry) => (
-          <PluginErrorBoundary
-            key={`${entry.pluginId}:${entry.item.id}`}
-            pluginId={entry.pluginId}
-            slotName={`inspector:${entry.item.id}`}
-            onDisablePlugin={onDisablePlugin}
-          >
-            <entry.item.Component workspace={activeWorkspace} asset={selectedAsset} />
-          </PluginErrorBoundary>
-        ))
-      )}
-    </aside>
-  );
-});
-
 export default function App() {
-  const { locale, t, resolveText, resolveManifest, uiKitMessages } = useHostI18n();
+  const { locale, t, uiKitMessages } = useHostI18n();
   const initLocale = useLocaleStore((s) => s.initLocale);
   const setLocalePreference = useLocaleStore((s) => s.setLocalePreference);
 
@@ -90,46 +33,33 @@ export default function App() {
   const togglePlugin = usePluginManager((s) => s.togglePlugin);
   const pluginRecords = usePluginManager((s) => s.records);
   const pluginStatuses = usePluginManager((s) => s.statuses);
-  const pluginBootstrapped = usePluginManager((s) => s.bootstrapped);
-  const pluginCount = pluginRecords.length;
-  const activeCount = useMemo(
-    () => Object.values(pluginStatuses).filter((st) => st === "active").length,
-    [pluginStatuses],
-  );
   const activityRail = useContributionRegistry((s) => s.activityRail);
+  const inspectorPanels = useContributionRegistry((s) => s.inspectorPanels);
+  const dockPanels = useContributionRegistry((s) => s.dockPanels);
   const pluginCommands = useContributionRegistry((s) => s.commands);
   const pushToast = useToastStore((s) => s.push);
-  const showContextMenu = useContextMenuStore((s) => s.show);
 
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
-  const setActiveViewId = useWorkspaceStore((s) => s.focusView);
   const refreshWorkspaces = useWorkspaceStore((s) => s.refreshWorkspaces);
   const selectedAsset = useWorkspaceStore((s) => s.selectedAsset);
   const activeWorkspace = useWorkspaceStore(
     (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null,
   );
-  const [mountedViewIds, setMountedViewIds] = useState<string[]>(() =>
-    activeViewId ? [activeViewId] : [],
-  );
   const paletteOpen = useWorkspaceStore((s) => s.paletteOpen);
   const setPaletteOpen = useWorkspaceStore((s) => s.setPaletteOpen);
   const managerOpen = useWorkspaceStore((s) => s.managerOpen);
   const setManagerOpen = useWorkspaceStore((s) => s.setManagerOpen);
-  const inspectorOpen = useWorkspaceStore((s) => s.inspectorOpen);
-  const toggleInspector = useWorkspaceStore((s) => s.toggleInspector);
   const storageModalOpen = useWorkspaceStore((s) => s.storageModalOpen);
   const setStorageModalOpen = useWorkspaceStore((s) => s.setStorageModalOpen);
   const openSettingsModal = useWorkspaceStore((s) => s.openSettingsModal);
   const [droppedVpkgPath, setDroppedVpkgPath] = useState<string | null>(null);
 
+  const openPanelIds = useDockLayoutStore((s) => s.openPanelIds);
+  const dockLocked = useDockLayoutStore((s) => s.locked);
+
   const appVersion = useUpdateStore((s) => s.currentVersion);
-  const updateInfo = useUpdateStore((s) => s.updateInfo);
-  const skippedUpdateVersion = useUpdateStore((s) => s.skippedVersion);
   const initAppVersion = useUpdateStore((s) => s.initVersion);
   const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
-  const hasVisibleUpdate = Boolean(
-    updateInfo?.hasUpdate && updateInfo.latestVersion !== skippedUpdateVersion,
-  );
 
   const openUpdateSettingsAndCheck = useCallback(
     (autoTrigger = true) => {
@@ -148,11 +78,21 @@ export default function App() {
     [togglePlugin],
   );
 
+  const handleInstallVpkgPath = useCallback(
+    (vpkgPath: string) => {
+      setDroppedVpkgPath(vpkgPath);
+      setManagerOpen(true);
+    },
+    [setManagerOpen],
+  );
+
   const switchLanguageQuick = useCallback(
     async (target: "zh-CN" | "en") => {
       const activeManifests = usePluginManager
         .getState()
-        .records.filter((r) => r.enabled && usePluginManager.getState().statuses[r.manifest.id] === "active")
+        .records.filter(
+          (r) => r.enabled && usePluginManager.getState().statuses[r.manifest.id] === "active",
+        )
         .map((r) => r.manifest);
       await setLocalePreference(target, activeManifests);
     },
@@ -199,16 +139,7 @@ export default function App() {
     };
   }, [setManagerOpen]);
 
-  // Keep active view valid after startup plugins finish registering (and if its owning plugin is disabled at runtime)
-  useEffect(() => {
-    if (!pluginBootstrapped || activityRail.length === 0) return;
-    if (!activityRail.some((r) => r.item.id === activeViewId)) {
-      const firstVisible = activityRail.find((r) => !r.item.hiddenInRail) ?? activityRail[0];
-      setActiveViewId(firstVisible.item.id);
-    }
-  }, [pluginBootstrapped, activityRail, activeViewId, setActiveViewId]);
-
-  // Trigger lazy plugin activation events on view switch, workspace source change, and asset selection
+  // Trigger lazy plugin activation events on view focus, workspace source change, and asset selection
   useEffect(() => {
     if (!activeViewId) return;
     void activateByEvent(`onView:${activeViewId}`);
@@ -235,35 +166,7 @@ export default function App() {
     void activateByEvent(`onAssetKind:${selectedAsset.kind}`);
   }, [selectedAsset?.assetRef.relPath, selectedAsset?.kind, activateByEvent]);
 
-  const activeEntry =
-    activityRail.find((r) => r.item.id === activeViewId) ??
-    activityRail.find((r) => !r.item.hiddenInRail) ??
-    activityRail[0];
-
-  const primaryRail = useMemo(
-    () => activityRail.filter((r) => !r.item.hiddenInRail && (r.item.order ?? 100) < 80),
-    [activityRail],
-  );
-  const utilityRail = useMemo(
-    () => activityRail.filter((r) => !r.item.hiddenInRail && (r.item.order ?? 100) >= 80),
-    [activityRail],
-  );
-
-  // Keep visited views mounted (preserve gallery scroll/tree/filters & review selection across tab switches)
-  useEffect(() => {
-    if (!activeEntry) return;
-    setMountedViewIds((prev) =>
-      prev.includes(activeEntry.item.id) ? prev : [...prev, activeEntry.item.id],
-    );
-  }, [activeEntry?.item.id]);
-
-  const mountedEntries = useMemo(() => {
-    const wanted = new Set(mountedViewIds);
-    if (activeEntry) wanted.add(activeEntry.item.id);
-    return activityRail.filter((r) => wanted.has(r.item.id));
-  }, [activityRail, mountedViewIds, activeEntry]);
-
-  // Global Ctrl+K Command Palette, Ctrl+\ Inspector Toggle, & registered command shortcuts
+  // Global Ctrl+K Command Palette, Ctrl+\ Inspector Toggle, Shift+Space Panel Maximize, & plugin shortcuts
   useEffect(() => {
     const matchesShortcut = (e: KeyboardEvent, shortcut: string): boolean => {
       const tokens = shortcut
@@ -276,7 +179,7 @@ export default function App() {
       const needShift = tokens.includes("shift");
       const needAlt = tokens.includes("alt");
       const keyToken = tokens.find(
-        (t) => t !== "ctrl" && t !== "cmd" && t !== "meta" && t !== "shift" && t !== "alt",
+        (tk) => tk !== "ctrl" && tk !== "cmd" && tk !== "meta" && tk !== "shift" && tk !== "alt",
       );
       if (!keyToken) return false;
       return (
@@ -295,13 +198,28 @@ export default function App() {
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "\\") {
         e.preventDefault();
-        toggleInspector();
+        useDockLayoutStore.getState().toggleInspectorPanels();
         return;
       }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
+
       if (paletteOpen || managerOpen || storageModalOpen) return;
+      if (useContextMenuStore.getState().open) return;
+
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const isEditable =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean((e.target as HTMLElement | null)?.isContentEditable);
+      if (isEditable) return;
+
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === "Space") {
+        e.preventDefault();
+        useDockLayoutStore.getState().toggleMaximizePanel();
+        return;
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
       for (const reg of pluginCommands) {
         if (reg.item.shortcut && matchesShortcut(e, reg.item.shortcut)) {
           e.preventDefault();
@@ -312,18 +230,72 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pluginCommands, paletteOpen, managerOpen, storageModalOpen, toggleInspector, setPaletteOpen]);
+  }, [pluginCommands, paletteOpen, managerOpen, storageModalOpen, setPaletteOpen]);
 
-  const hostCommands = useMemo<CommandRegistration[]>(
-    () => [
+  const hostCommands = useMemo<CommandRegistration[]>(() => {
+    void activityRail;
+    void inspectorPanels;
+    void dockPanels;
+    void pluginRecords;
+    void pluginStatuses;
+    void locale;
+
+    const dockModules = collectDockModules();
+    const openSet = new Set(openPanelIds);
+    const hasOpenInspector = dockModules.some(
+      (m) => m.category === "inspector" && openSet.has(m.panelId),
+    );
+    const dockStore = useDockLayoutStore.getState();
+
+    return [
       {
         id: "host.toggleInspector",
-        title: inspectorOpen
+        title: hasOpenInspector
           ? t("commands.toggleInspectorCollapse")
           : t("commands.toggleInspectorExpand"),
         category: t("commands.catView"),
         shortcut: "Ctrl \\",
-        run: toggleInspector,
+        run: () => dockStore.toggleInspectorPanels(),
+      },
+      {
+        id: "host.toggleMaximizePanel",
+        title: t("commands.toggleMaximizePanel"),
+        category: t("commands.catLayout"),
+        shortcut: "Shift+Space",
+        run: () => dockStore.toggleMaximizePanel(),
+      },
+      {
+        id: "host.layoutPreset.default",
+        title: t("commands.applyLayoutPreset", { name: t("layout.preset.default") }),
+        category: t("commands.catLayout"),
+        run: () => dockStore.applyBuiltinPreset("default"),
+      },
+      {
+        id: "host.layoutPreset.dual",
+        title: t("commands.applyLayoutPreset", { name: t("layout.preset.dual") }),
+        category: t("commands.catLayout"),
+        run: () => dockStore.applyBuiltinPreset("dual"),
+      },
+      {
+        id: "host.layoutPreset.focus",
+        title: t("commands.applyLayoutPreset", { name: t("layout.preset.focus") }),
+        category: t("commands.catLayout"),
+        run: () => dockStore.applyBuiltinPreset("focus"),
+      },
+      {
+        id: "host.layoutReset",
+        title: t("commands.resetLayout"),
+        category: t("commands.catLayout"),
+        run: () => {
+          dockStore.resetToDefault();
+          pushToast("info", t("layout.toast.resetDone"));
+        },
+      },
+      {
+        id: "host.toggleLayoutLock",
+        title: dockLocked ? t("commands.unlockLayout") : t("commands.lockLayout"),
+        category: t("commands.catLayout"),
+        run: () => dockStore.setLocked(!dockLocked),
       },
       {
         id: "host.openGeneralSettings",
@@ -363,246 +335,49 @@ export default function App() {
         category: t("commands.catHost"),
         run: () => openUpdateSettingsAndCheck(true),
       },
-      ...activityRail.map((r) => ({
-        id: `host.focus.${r.item.id}`,
-        title: () => t("commands.focusView", { title: resolveText(r.item.title) }),
+      ...dockModules.map((mod) => ({
+        id: `host.panel.${mod.panelId}`,
+        title: t("commands.focusView", { title: mod.title }),
         category: t("commands.catView"),
-        run: () => setActiveViewId(r.item.id),
+        run: () => dockStore.openOrFocusPanel(mod.panelId, { activate: true }),
       })),
-      ...pluginRecords
-        .filter((rec) => rec.enabled && pluginStatuses[rec.manifest.id] !== "active")
-        .flatMap((rec) =>
-          (rec.manifest.contributes?.activityRail ?? [])
-            .filter((decl) => !activityRail.some((r) => r.item.id === decl.id))
-            .map((decl) => ({
-              id: `host.focus.${decl.id}`,
-              title: t("commands.focusView", {
-                title: resolveManifest(
-                  rec.manifest,
-                  `contributes.activityRail.${decl.id}.title`,
-                  decl.title,
-                ),
-              }),
-              category: t("commands.catView"),
-              run: async () => {
-                await activateByEvent(`onView:${decl.id}`);
-                setActiveViewId(decl.id);
-              },
-            })),
-        ),
-    ],
-    [
-      locale,
-      t,
-      resolveText,
-      resolveManifest,
-      activityRail,
-      pluginRecords,
-      pluginStatuses,
-      activateByEvent,
-      inspectorOpen,
-      toggleInspector,
-      openSettingsModal,
-      switchLanguageQuick,
-      setManagerOpen,
-      setActiveViewId,
-      appVersion,
-      openUpdateSettingsAndCheck,
-    ],
-  );
+    ];
+  }, [
+    locale,
+    t,
+    activityRail,
+    inspectorPanels,
+    dockPanels,
+    pluginRecords,
+    pluginStatuses,
+    openPanelIds,
+    dockLocked,
+    pushToast,
+    openSettingsModal,
+    switchLanguageQuick,
+    setManagerOpen,
+    appVersion,
+    openUpdateSettingsAndCheck,
+  ]);
 
   return (
     <UiKitLocaleProvider messages={uiKitMessages}>
       <div
         className="h-screen w-screen flex flex-col bg-vx-ground text-vx-ink overflow-hidden select-none"
         onContextMenu={(e) => {
-          const tag = (e.target as HTMLElement | null)?.tagName;
-          if (tag === "INPUT" || tag === "TEXTAREA") return;
+          const target = e.target as HTMLElement | null;
+          const tag = target?.tagName;
+          if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) return;
+          // Suppress native browser menu on generic chrome; contextual targets handle their own scoped menus.
           e.preventDefault();
-          showContextMenu(e.clientX, e.clientY, [
-            { type: "header", label: t("app.shellName") },
-            {
-              label: t("shell.openCommandPalette"),
-              shortcut: "Ctrl K",
-              onClick: () => setPaletteOpen(true),
-            },
-            {
-              label: inspectorOpen ? t("shell.collapseInspector") : t("shell.expandInspector"),
-              shortcut: "Ctrl \\",
-              onClick: toggleInspector,
-            },
-            { type: "separator" },
-            {
-              label: t("shell.settingsTitle"),
-              onClick: () => openSettingsModal("general"),
-            },
-            {
-              label: t("shell.storageSettingsTitle"),
-              onClick: () => openSettingsModal("storage"),
-            },
-            {
-              label: t("shell.openPluginManager"),
-              onClick: () => setManagerOpen(true),
-            },
-            {
-              label: appVersion
-                ? t("shell.checkUpdateWithVersion", { version: appVersion })
-                : t("shell.checkUpdate"),
-              onClick: () => openUpdateSettingsAndCheck(true),
-            },
-          ]);
         }}
       >
-        {/* Top Global Studio Context Bar (38px — Single Workspace Context + Command Palette + Inspector Toggle) */}
-        <header className="h-[38px] shrink-0 bg-vx-rail border-b border-vx-line-strong flex items-center justify-between pr-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-[56px] h-[38px] shrink-0 border-r border-vx-line-strong flex items-center justify-center vx-mono font-bold text-[12px] tracking-[0.06em] text-vx-studio">
-              VX
-            </div>
+        <TopMenuBar
+          onInstallVpkgPath={handleInstallVpkgPath}
+          onOpenUpdateCheck={openUpdateSettingsAndCheck}
+        />
 
-            <WorkspaceSwitcher />
-
-            {activeEntry && (
-              <>
-                <span className="text-vx-line-strong select-none hidden sm:inline">/</span>
-                <span className="text-[12px] font-medium text-vx-ink-soft truncate hidden sm:inline">
-                  {resolveText(activeEntry.item.title)}
-                </span>
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0 pl-2">
-            {hasVisibleUpdate && updateInfo && (
-              <button
-                type="button"
-                onClick={() => openSettingsModal("about")}
-                title={t("shell.newVersionTooltip", { version: updateInfo.latestVersion })}
-                className="h-[26px] px-2.5 rounded-[6px] border border-vx-studio/45 bg-vx-studio/16 text-[11px] font-medium text-[#7dd3fc] hover:bg-vx-studio/24 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors duration-120"
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <ArrowDownToLine className="w-3 h-3" />
-                <span>{t("shell.newVersionBadge", { version: updateInfo.latestVersion })}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              className="h-[26px] px-2.5 rounded-[6px] border border-vx-line bg-vx-surface text-[11px] text-vx-ink-muted hover:text-vx-ink-soft hover:border-white/[0.14] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)]"
-            >
-              <Search className="w-3 h-3" />
-              <span>{t("shell.searchCommands")}</span>
-              <Kbd>Ctrl K</Kbd>
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleInspector}
-              title={
-                inspectorOpen
-                  ? t("shell.collapseInspectorShortcut")
-                  : t("shell.expandInspectorShortcut")
-              }
-              aria-label={
-                inspectorOpen ? t("shell.collapseInspector") : t("shell.expandInspector")
-              }
-              className={`w-[26px] h-[26px] rounded-[6px] border inline-flex items-center justify-center cursor-pointer transition-colors duration-120 ease-[cubic-bezier(0.25,0.46,0.45,0.94)] ${
-                inspectorOpen
-                  ? "border-vx-studio/40 bg-vx-studio/16 text-[#67c2ff]"
-                  : "border-transparent text-vx-ink-muted hover:text-vx-ink hover:bg-white/[0.06]"
-              }`}
-            >
-              <PanelRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </header>
-
-        {/* Main 3-Pane Studio Shell — Single Left Navigation Rail (56px, Icon + Label) */}
-        <div className="flex-1 min-h-0 flex">
-          <nav className="w-[56px] shrink-0 bg-vx-rail border-r border-vx-line-strong py-2 flex flex-col items-center gap-1">
-            {primaryRail.map((entry) => {
-              const title = resolveText(entry.item.title);
-              const label = resolveText(entry.item.shortLabel) || title.slice(0, 2);
-              return (
-                <IconRailButton
-                  key={`${entry.pluginId}:${entry.item.id}`}
-                  active={entry.item.id === activeEntry?.item.id}
-                  title={title}
-                  label={label}
-                  onClick={() => setActiveViewId(entry.item.id)}
-                >
-                  {entry.item.icon}
-                </IconRailButton>
-              );
-            })}
-
-            <div className="mt-auto flex flex-col items-center gap-1 pt-2 border-t border-vx-line w-10">
-              {utilityRail.map((entry) => {
-                const title = resolveText(entry.item.title);
-                const label = resolveText(entry.item.shortLabel) || title.slice(0, 3);
-                return (
-                  <IconRailButton
-                    key={`${entry.pluginId}:${entry.item.id}`}
-                    active={entry.item.id === activeEntry?.item.id}
-                    title={title}
-                    label={label}
-                    onClick={() => setActiveViewId(entry.item.id)}
-                  >
-                    {entry.item.icon}
-                  </IconRailButton>
-                );
-              })}
-              <IconRailButton
-                title={t("shell.settingsTitle")}
-                label={t("shell.settingsShort")}
-                badgeDot={hasVisibleUpdate ? "ok" : undefined}
-                onClick={() => openSettingsModal("general")}
-              >
-                <Settings className="w-4 h-4" />
-              </IconRailButton>
-              <IconRailButton
-                title={t("shell.pluginsTitle", { active: activeCount, total: pluginCount })}
-                label={t("shell.pluginsShort")}
-                badgeDot={activeCount > 0 ? "ok" : undefined}
-                onClick={() => setManagerOpen(true)}
-              >
-                <Blocks className="w-4 h-4" />
-              </IconRailButton>
-            </div>
-          </nav>
-
-          <main className="flex-1 min-w-0 relative flex flex-col bg-vx-canvas vx-checkerboard overflow-auto">
-            {activeEntry ? (
-              mountedEntries.map((entry) => {
-                const isCurrent = entry.item.id === activeEntry.item.id;
-                return (
-                  <div
-                    key={`${entry.pluginId}:${entry.item.id}`}
-                    className={isCurrent ? "flex-1 min-h-0 flex flex-col" : "hidden"}
-                  >
-                    <PluginErrorBoundary
-                      pluginId={entry.pluginId}
-                      slotName={`activityRail:${entry.item.id}`}
-                      onDisablePlugin={handleDisablePlugin}
-                    >
-                      <entry.item.renderView workspace={activeWorkspace} />
-                    </PluginErrorBoundary>
-                  </div>
-                );
-              })
-            ) : (
-              <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-vx-ground text-vx-ink-soft text-[12.5px]">
-                <span>{t("shell.noActiveViews")}</span>
-                <Button variant="primary" size="sm" onClick={() => setManagerOpen(true)}>
-                  {t("shell.openPluginManagerEnable")}
-                </Button>
-              </div>
-            )}
-          </main>
-
-          {inspectorOpen && <InspectorSidebar onDisablePlugin={handleDisablePlugin} />}
-        </div>
+        <DockWorkbench />
 
         <CommandPalette
           open={paletteOpen}

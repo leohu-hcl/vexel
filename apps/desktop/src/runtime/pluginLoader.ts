@@ -21,6 +21,8 @@ import {
 import { initSharedPluginRuntime } from "./sharedModules";
 import { useWorkspaceStore } from "./workspaceStore";
 import { useContextMenuStore } from "../shell/contextMenuStore";
+import { useDockLayoutStore } from "../shell/dock/dockLayoutStore";
+import { findDockModule, viewPanelId } from "../shell/dock/dockRegistry";
 
 export type RuntimeStatus = "inactive" | "lazy" | "active" | "error";
 
@@ -103,11 +105,17 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
       goBack: () => useWorkspaceStore.getState().goBack(),
       getPreviousViewId: () => useWorkspaceStore.getState().previousViewId,
       showContextMenu: (x, y, entries) => useContextMenuStore.getState().show(x, y, entries),
+      showScopedContextMenu: (scope, target, x, y, localEntries) =>
+        useContextMenuStore.getState().showScoped(scope, target, x, y, localEntries),
       isOverlayOpen: () => {
         const ws = useWorkspaceStore.getState();
         if (ws.paletteOpen || ws.managerOpen || ws.storageModalOpen) return true;
         if (useContextMenuStore.getState().open) return true;
-        if (typeof document !== "undefined" && document.querySelector('[role="dialog"]')) {
+        if (
+          typeof document !== "undefined" &&
+          (document.querySelector('[role="dialog"]') ||
+            document.querySelector('[data-top-menu-dropdown="true"]'))
+        ) {
           return true;
         }
         return false;
@@ -215,6 +223,10 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
               roles: r.item.roles,
               handlesIntents: r.item.handlesIntents,
             })),
+        listDockPanels: () =>
+          useContributionRegistry
+            .getState()
+            .dockPanels.map((r) => ({ pluginId: r.pluginId, panel: r.item })),
         listViewers: () =>
           useContributionRegistry
             .getState()
@@ -261,11 +273,54 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
           useContributionRegistry
             .getState()
             .assetActions.map((r) => ({ pluginId: r.pluginId, action: r.item })),
+        listMenuItems: (menu) =>
+          useContributionRegistry
+            .getState()
+            .menuItems.filter((r) => (!menu ? true : r.item.menu === menu))
+            .map((r) => ({ pluginId: r.pluginId, item: r.item })),
+        listContextMenuItems: (scope) =>
+          useContributionRegistry
+            .getState()
+            .contextMenuItems.filter((r) => (!scope ? true : r.item.scope === scope))
+            .map((r) => ({ pluginId: r.pluginId, item: r.item })),
         getActiveCanvasToolId: () => useContributionRegistry.getState().activeCanvasToolId,
         setActiveCanvasToolId: (toolId) =>
           useContributionRegistry.getState().setActiveCanvasToolId(toolId),
         subscribe: (listener) => {
           const unsub = useContributionRegistry.subscribe(listener);
+          return { dispose: unsub };
+        },
+      },
+      layout: {
+        getActivePanelId: () => useDockLayoutStore.getState().activePanelId,
+        isPanelFocused: (panelId) => {
+          const active = useDockLayoutStore.getState().activePanelId;
+          if (!active) return false;
+          if (active === panelId || active === viewPanelId(panelId)) return true;
+          const mod = findDockModule(panelId);
+          return Boolean(mod && active === mod.panelId);
+        },
+        isPanelOpen: (panelId) => {
+          const open = useDockLayoutStore.getState().openPanelIds;
+          if (open.includes(panelId) || open.includes(viewPanelId(panelId))) return true;
+          const mod = findDockModule(panelId);
+          return Boolean(mod && open.includes(mod.panelId));
+        },
+        listOpenPanelIds: () => useDockLayoutStore.getState().openPanelIds,
+        openPanel: (panelId, opts) => {
+          void usePluginManager.getState().activateByEvent(`onPanel:${panelId}`);
+          useDockLayoutStore.getState().openOrFocusPanel(panelId, opts);
+        },
+        closePanel: (panelId) => {
+          const mod = findDockModule(panelId);
+          useDockLayoutStore.getState().closePanel(mod ? mod.panelId : panelId);
+        },
+        focusPanel: (panelId) => {
+          void usePluginManager.getState().activateByEvent(`onPanel:${panelId}`);
+          useDockLayoutStore.getState().openOrFocusPanel(panelId, { activate: true });
+        },
+        subscribe: (listener) => {
+          const unsub = useDockLayoutStore.subscribe(listener);
           return { dispose: unsub };
         },
       },
@@ -278,6 +333,7 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
           const st = useContributionRegistry.getState();
           if (st.intents.some((r) => r.item.intent === intent)) return true;
           if (st.activityRail.some((r) => r.item.handlesIntents?.includes(intent))) return true;
+          if (st.dockPanels.some((r) => r.item.handlesIntents?.includes(intent))) return true;
           const recs = usePluginManager.getState().records;
           return recs.some(
             (r) => r.enabled && (r.manifest.activationEvents ?? []).includes(`onIntent:${intent}`),
@@ -297,11 +353,22 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
             useWorkspaceStore.getState().focusView(viewHit.item.id);
             return true;
           }
+          const panelHit = st.dockPanels.find((r) => r.item.handlesIntents?.includes(intent));
+          if (panelHit) {
+            await usePluginManager.getState().activateByEvent(`onPanel:${panelHit.item.id}`);
+            useDockLayoutStore
+              .getState()
+              .openOrFocusPanel(`panel:${panelHit.pluginId}:${panelHit.item.id}`, {
+                activate: true,
+              });
+            return true;
+          }
           return false;
         },
       },
     },
     registerActivityRail: (item) => track(reg.addActivityRail(manifest.id, item)),
+    registerDockPanel: (panel) => track(reg.addDockPanel(manifest.id, panel)),
     registerViewer: (viewer) => track(reg.addViewer(manifest.id, viewer)),
     registerCanvasTool: (tool) => track(reg.addCanvasTool(manifest.id, tool)),
     registerInspectorPanel: (panel) => track(reg.addInspectorPanel(manifest.id, panel)),
@@ -312,6 +379,9 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
     registerWorkspaceBadge: (badge) => track(reg.addWorkspaceBadge(manifest.id, badge)),
     registerToolbarAction: (action) => track(reg.addToolbarAction(manifest.id, action)),
     registerAssetAction: (action) => track(reg.addAssetAction(manifest.id, action)),
+    registerMenuItem: (item) => track(reg.addMenuItem(manifest.id, item)),
+    registerContextMenuItem: (item) =>
+      track(reg.addContextMenuItem(manifest.id, item as never)),
     registerIntent: (intent, handler) => track(reg.addIntent(manifest.id, intent, handler)),
   };
 }

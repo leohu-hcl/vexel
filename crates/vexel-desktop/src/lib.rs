@@ -757,6 +757,11 @@ fn host_relaunch_app(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn host_quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
 fn host_get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
@@ -1034,6 +1039,7 @@ pub fn run() {
             host_clear_media_cache,
             host_reveal_path,
             host_relaunch_app,
+            host_quit_app,
             host_get_app_version,
             host_check_app_update,
             host_download_app_update,

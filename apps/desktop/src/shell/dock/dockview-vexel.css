@@ -1,0 +1,105 @@
+@import "dockview/dist/styles/dockview.css";
+
+/* Vexel Linear × Figma Dark Industrial Theme for Dockview */
+.dockview-theme-vexel {
+  --dv-paneview-active-outline-color: var(--vx-studio);
+  --dv-tabs-and-actions-container-font-size: 11.5px;
+  --dv-tabs-and-actions-container-height: 31px;
+  --dv-drag-over-background-color: rgba(13, 153, 255, 0.2);
+  --dv-drag-over-border-color: var(--vx-studio);
+  --dv-drag-over-border: 2px solid var(--vx-studio);
+  --dv-floating-titlebar-height: 22px;
+  --dv-floating-titlebar-background-color: var(--vx-ground);
+  --dv-floating-titlebar-border-bottom: 1px solid var(--vx-line);
+  --dv-tabs-container-scrollbar-color: rgba(255, 255, 255, 0.14);
+  --dv-icon-hover-background-color: rgba(255, 255, 255, 0.07);
+  --dv-floating-box-shadow:
+    0 22px 58px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
+  --dv-overlay-z-index: 70;
+
+  --dv-group-view-background-color: var(--vx-ground);
+  --dv-tabs-and-actions-container-background-color: var(--vx-rail);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--vx-surface);
+  --dv-activegroup-visiblepanel-tab-color: var(--vx-ink);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-activegroup-hiddenpanel-tab-color: var(--vx-ink-soft);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--vx-surface);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--vx-ink-soft);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--vx-ink-muted);
+
+  --dv-tab-divider-color: var(--vx-line-strong);
+  --dv-separator-border: var(--vx-line-strong);
+  --dv-active-sash-color: var(--vx-studio);
+  --dv-active-sash-transition-duration: 0.12s;
+  --dv-active-sash-transition-delay: 0.06s;
+  --dv-sash-color: transparent;
+}
+
+.dockview-theme-vexel .dv-tabs-and-actions-container {
+  border-bottom: 1px solid var(--vx-line-strong);
+  user-select: none;
+}
+
+.dockview-theme-vexel .dv-tab {
+  padding: 0 !important;
+  border-right: 1px solid var(--vx-line);
+  touch-action: none;
+  transition: background-color 120ms var(--vx-ease), color 120ms var(--vx-ease);
+}
+
+.dockview-theme-vexel .dv-tab:hover {
+  background-color: rgba(255, 255, 255, 0.035);
+}
+
+.dockview-theme-vexel .dv-groupview.dv-active-group > .dv-tabs-and-actions-container .dv-tab.dv-active-tab {
+  box-shadow: inset 0 2px 0 0 var(--vx-studio);
+}
+
+.dockview-theme-vexel .dv-groupview.dv-inactive-group > .dv-tabs-and-actions-container .dv-tab.dv-active-tab {
+  box-shadow: inset 0 2px 0 0 rgba(255, 255, 255, 0.16);
+}
+
+.dockview-theme-vexel .dv-content-container {
+  background-color: var(--vx-ground);
+}
+
+.dockview-theme-vexel .dv-content-container > .dv-react-part,
+.dockview-theme-vexel .dv-watermark-container .dv-react-part {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dockview-theme-vexel .dv-resize-container {
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: var(--vx-ground);
+}
+
+.dockview-theme-vexel .dv-resize-container.dv-resize-container-active {
+  border-color: rgba(13, 153, 255, 0.45);
+}
+
+.dockview-theme-vexel .dv-drop-target-selection {
+  border-radius: 4px;
+}
+
+/* Allow pointer-based DnD hit-testing to pass through `renderer: "always"` content overlays
+   so 5-way split/merge zones on `.dv-content-container` activate smoothly in Tauri WebView2. */
+.vx-dock-dragging .dv-render-overlay {
+  pointer-events: none !important;
+}
+
+.dockview-theme-vexel .dv-resize-container .dv-void-container {
+  cursor: grab;
+}
+
+.dockview-theme-vexel .dv-resize-container .dv-void-container:active {
+  cursor: grabbing;
+}
