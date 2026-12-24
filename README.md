@@ -27,8 +27,8 @@
 https://leohu-hcl.github.io/vexel-plugins/marketplace-index.json
 ```
 
-当前精选扩展插件（8 个）：
-- **工作流与交付（Tier 2 Sidecar）**：`vexel.workflow.review`（审核门禁、切图体检与 Unity 同步 · Rust Sidecar）、`vexel.workflow.agent`（AI 多 CLI 联合审图）、`com.leohu.nas-push`（本地→NAS 多规则安全推送）
+当前精选扩展插件（11 个）：
+- **工作流与交付（Tier 2 Sidecar）**：`vexel.workflow.review`（审核门禁与交付报告 · Rust Sidecar）、`vexel.tools.lint`（切图体检与资产治理 · Rust Sidecar）、`vexel.export.unity`（Unity 导出与 `.meta` 同步管线 · Rust Sidecar）、`vexel.tools.webhook`（群机器人通知中心 · Node Sidecar）、`vexel.workflow.agent`（AI 多 CLI 联合审图）、`com.leohu.nas-push`（本地→NAS 多规则安全推送）
 - **画布工具与 OCR**：`vexel.tools.canvas`（九宫格切图与批注 · Tier 1 ESM）、`vexel.tools.ocr`（PP-OCRv5 离线文字识别 · Rust Sidecar）、`vexel.tools.diagnostics`（沙箱自检面板 · Tier 1 ESM）
 - **垂类检视器（Tier 1 ESM）**：`vexel.viewer.rich-formats`（PSD 图层 / 字体 / 音视频 / 序列帧 / 文本预览）、`vexel.viewer.spine`（Spine 3.8–4.3 WebGL 播放器）
 
@@ -67,7 +67,10 @@ vexel-cli workspace add-local --path "D:\Art\UI" --name "UI 资源" --json
 vexel-cli snapshot list --workspace <ws_id> --json
 vexel-cli snapshot create --workspace <ws_id> --note "美术日常更新" --json
 
-# 已安装外部插件时，自动经由 Sidecar RPC 调用审核门禁或 AI 审图
+# 已安装外部插件时，自动经由各自 Sidecar RPC 调用审核门禁、切图体检、Unity 同步、群通知或 AI 审图
 vexel-cli review --help
+vexel-cli lint --help
+vexel-cli sync --help
+vexel-cli notify --help
 vexel-cli agent --help
 ```

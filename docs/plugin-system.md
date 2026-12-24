@@ -307,14 +307,17 @@ export interface AssetActionRegistration {
 | `vexel.versioning` | CAS 快照与版本时间轴 | `versioning` (`25`) | `file-history` (`60`) | — | — | SettingsSection: `cas-governance` (`storage`/`20`); ToolbarAction: `gallery-snapshot` (`20`); AssetAction: `hydrate` (`20`) |
 | `vexel.workspace.nas` | NAS 共享目录同步源 | `nas-sync` (`82`) | — | — | — | WorkspaceAction: `bind-source` (`20`) |
 
-**精选外部扩展插件（托管于 `leohu-hcl/vexel-plugins`，共 8 个 `.vpkg` 按需安装与热更新）：**
+**精选外部扩展插件（托管于 `leohu-hcl/vexel-plugins`，共 11 个 `.vpkg` 按需安装与热更新）：**
 
 | 插件 ID | 形态 | 名称 | 主要扩展点 |
 | --- | --- | --- | --- |
 | `vexel.viewer.rich-formats` | Tier 1 ESM | 多格式专业预览 | Viewer `rich-font`/`audio`/`video` (`90`), `rich-text` (`60`); Inspector `psd-layers` (`20`); CanvasTool `sequence-player` (`40`, `stage`) |
-| `vexel.tools.canvas` | Tier 1 ESM | 画布专业工具套件 | CanvasTool `nine-slice` (`10`), `annotation` (`20`); Inspector `nine-slice` (`30`), `annotation` (`40`) |
+| `vexel.tools.canvas` | Tier 1 ESM | 画布专业工具套件 | CanvasTool `nine-slice` (`10`), `annotation` (`20`); Inspector `nine-slice` (`30`), `annotation` (`40`); Intent `canvas.queryNineSlices` |
 | `vexel.tools.ocr` | Tier 2 Rust Sidecar | PP-OCRv5 离线文字识别 | CanvasTool `ocr` (`30`); Inspector `ocr` (`50`) |
-| `vexel.workflow.review` | Tier 2 Rust Sidecar | 审核门禁、切图体检与 Unity 同步 | ActivityRail `workflow-review` (`30`); Inspector `workflow-review.gate` (`25`); Intent `review.applyVerdict`; Storage Settings |
+| `vexel.workflow.review` | Tier 2 Rust Sidecar | 审核门禁与交付报告 | ActivityRail `workflow-review` (`30`); Inspector `workflow-review.gate` (`25`); Intent `review.applyVerdict` / `review.batchApplyVerdict` / `review.queryRecords`; Storage Settings |
+| `vexel.tools.lint` | Tier 2 Rust Sidecar | 切图体检与资产治理 | ActivityRail `tools-lint` (`32`); Inspector `tools-lint.asset` (`28`); Intent `lint.queryLastReport` |
+| `vexel.export.unity` | Tier 2 Rust Sidecar | Unity 资产导出与同步管线 | ActivityRail `export-unity` (`42`); AssetAction `export-unity.sync-single` (`35`); Storage Settings |
+| `vexel.tools.webhook` | Tier 2 Node Sidecar | 群机器人 Webhook 通知中心 | General Settings `tools-webhook.settings` (`40`); Intent `notify.send` / `notify.isConfigured`（零侧栏干扰） |
 | `com.leohu.nas-push` | Tier 2 Node Sidecar | 本地资产推送到 NAS | ActivityRail `nas-push` (`40`)、画廊工具栏 & 右键单文件推送 |
 | `vexel.workflow.agent` | Tier 2 Node Sidecar | AI Agent 多 CLI 联合审图 | ActivityRail `workflow-agent` (`35`)、InspectorPanel `workflow-agent.inspect` (`30`) |
 | `vexel.viewer.spine` | Tier 1 ESM | Spine 3.8–4.3 WebGL 播放器 | Viewer `spine-webgl` (`100`), `spine-webgl-json` (`70`) |
@@ -381,7 +384,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 - **`ctx.host.selection`**：`getAsset()`, `setAsset(asset)`, `getCompare()`, `setCompare(pair)`, `openInspect(asset, list?)`, `openCompare(pair)`, `getInspectList()`, `stepInspect(-1 | 1)`, `getPreviewOverride()`, `setPreviewOverride(override)`, `subscribe(listener)`
 - **`ctx.host.contributions`**：`hasView(viewId)`, `hasRole(role)`, `findViewByRole(role)`, `listViews()`, `listViewers()`, `matchViewers(asset)`, `listCanvasTools()`, `listWorkspaceActions()`, `listWorkspaceSources()`, `listWorkspaceBadges()`, `listToolbarActions(scope)`, `listAssetActions()`, `getActiveCanvasToolId()`, `setActiveCanvasToolId(toolId)`, `subscribe(listener)`
 - **`ctx.host.events`**：`emit(topic, payload)`, `on(topic, listener)` —— 前端插件事件总线（替代 `window.dispatchEvent(new CustomEvent(...))`，订阅自动纳入 `ctx.subscriptions`）
-- **`ctx.host.intents`**：`canHandle(intent)`, `invoke(intent, payload?)` —— 语义 Intent 路由器（自动触发 `onIntent:<intent>` 按需激活，再执行显式 Intent 处理器或聚焦声明了 `handlesIntents` 的视图）
+- **`ctx.host.intents`**：`canHandle(intent)`, `invoke(intent, payload?)`, `request<TRes>(intent, payload?)` —— 语义 Intent 路由器（自动触发 `onIntent:<intent>` 按需激活；`invoke` 执行单向触发，`request` 支持带返回值的只读跨插件查询，向下兼容 `apiVersion: "1.0"`）
 
 > **注意**：`workspaces.subscribe`、`selection.subscribe` 和 `contributions.subscribe` 返回的 `Disposable` 在 React 组件卸载时应在 `useEffect` 清理函数中调用 `dispose()`（或在模块级注册时推入 `ctx.subscriptions`）。
 
@@ -429,7 +432,7 @@ Vexel 遵循 **Linear × Figma 暗色工业级视觉语言**（定义于 [`packa
 | **`snapshot`** | `config`, `listRevisions`, `getBaseline`, `listEntries`, `diff`, `fileHistory`, `stats`, `verifyCas` | `assets:read`（需 `vexel.versioning` 已启用） | 读取快照版本、跨版本 Diff、单文件演变历史与 CAS 完整性校验 |
 | **`snapshot`** | `attach`, `preview`, `create`, `setBaseline`, `hydrate`, `gcCas` | `fs:workspace-read`（需 `vexel.versioning` 已启用） | 关联工作区快照、扫描变更、创建 CAS 去重快照、锁定基线、大文件按需补拉与孤立对象 GC |
 | **`nas`** | `checkHealth`, `addWorkspace`, `updateSettings`, `pollNow`, `pollAll` | `fs:workspace-read`（需 `vexel.workspace.nas` 已启用） | Windows UNC 路径规范化、断线延迟探活、配置保存与主动巡检 |
-| **`rpc`** | `<任意自定义方法名>` | `process:sidecar` | Tier 2 插件专属：将调用转发至插件自带的 JSON-RPC 2.0 Sidecar 进程（支持 Node/Python 脚本及原生 Rust/Go 二进制，如 `vexel.tools.ocr`、`vexel.workflow.review`、`com.leohu.nas-push`、`vexel.workflow.agent`） |
+| **`rpc`** | `<任意自定义方法名>` | `process:sidecar` | Tier 2 插件专属：将调用转发至插件自带的 JSON-RPC 2.0 Sidecar 进程（支持 Node/Python 脚本及原生 Rust/Go 二进制，如 `vexel.tools.ocr`、`vexel.workflow.review`、`vexel.tools.lint`、`vexel.export.unity`、`vexel.tools.webhook`、`com.leohu.nas-push`、`vexel.workflow.agent`） |
 
 ### 4.3 运行时崩溃隔离
 
@@ -632,7 +635,7 @@ npm run v2:pack:plugins
 ```
 
 分发与安装方式：
-- **默认插件索引（精选扩展源，桌面端已预填）**：`https://leohu-hcl.github.io/vexel-plugins/marketplace-index.json`（源码托管于 `leohu-hcl/vexel-plugins`，支持纯零构建 ESM、`esbuild` + Tailwind v4 共享运行时构建，以及多平台原生 Rust Sidecar 二进制经 GitHub Releases + `platformDownloads` 按系统/架构自动分包）。打开「插件管理器 → 插件市场索引」会自动拉取，并支持一键安装与保留 `.data/` 数据的原地热升级。
+- **默认插件索引（精选扩展源，桌面端已预填）**：`https://leohu-hcl.github.io/vexel-plugins/marketplace-index.json`（源码托管于 `leohu-hcl/vexel-plugins`，支持纯零构建 ESM、`esbuild` + Tailwind v4 共享运行时构建，以及多平台原生 Rust Sidecar 二进制经 GitHub Releases + `platformDownloads` 按系统/架构自动分包）。打开「插件管理器 → 插件市场索引」会自动拉取，并支持一键安装、保留 `.data/` 数据的原地热升级以及 **Pre-release 预发布通道**（在「设置 → 通用」或插件市场顶部勾选「显示预发布版本」即可接收 `prereleasePlugins[]` 中的预发布更新包与实验性插件，关闭开关后可按 SemVer 切回正式版）。
 - **拖拽安装**：将任意 `.vpkg` 文件直接拖入 Vexel 窗口即可唤起权限审阅并热安装。
 - **团队内网 / 自定义源**：可将任意 `marketplace-index.json` 与 `.vpkg` 托管于内网 HTTP 服务或本地目录，在市场索引输入框替换即可。
 

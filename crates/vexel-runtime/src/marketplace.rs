@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,8 @@ use uuid::Uuid;
 
 use vexel_kernel::{Capability, InstalledPluginRecord, PluginManifest, PluginRegistry};
 use vexel_rpc_bridge::{current_platform_key, SidecarManager};
+
+use crate::updater::compare_semver;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -59,6 +62,21 @@ pub struct MarketplacePluginItem {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub i18n: BTreeMap<String, MarketplacePluginI18n>,
+    /// True when this entry is a pre-release build (explicitly marked or SemVer `-pre` suffix).
+    #[serde(default)]
+    pub prerelease: bool,
+    /// When a pre-release build supersedes a stable entry for the same plugin ID, preserves the stable version string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_version: Option<String>,
+    /// When viewing stable channel only, indicates a newer pre-release version exists in the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_prerelease_version: Option<String>,
+    /// Optional short release notes / changelog summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
+    /// Optional ISO-8601 publication timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +88,63 @@ pub struct MarketplaceIndex {
     pub updated_at: String,
     #[serde(default)]
     pub plugins: Vec<MarketplacePluginItem>,
+    /// Optional pre-release plugin entries carried in the static index (ignored by legacy clients).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prerelease_plugins: Vec<MarketplacePluginItem>,
+    /// Echoes whether this resolved index included pre-release builds.
+    #[serde(default)]
+    pub include_prerelease: bool,
+    /// Number of distinct plugins in this index that have an active pre-release build (newer than stable or prerelease-only).
+    #[serde(default)]
+    pub prerelease_count: usize,
+}
+
+/// Returns true if a SemVer string contains a non-empty pre-release suffix (e.g. `3.0.0-beta.1`).
+pub fn is_semver_prerelease(version: &str) -> bool {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    let without_build = trimmed.split('+').next().unwrap_or("");
+    matches!(without_build.split_once('-'), Some((_, pre)) if !pre.trim().is_empty())
+}
+
+fn resolve_item_downloads(
+    item: &mut MarketplacePluginItem,
+    platform_key: &str,
+    base_dir: Option<&Path>,
+) {
+    if let Some(map) = &item.platform_downloads {
+        if let Some(plat) = map.get(platform_key).or_else(|| map.get("any")) {
+            item.download_url = plat.download_url.clone();
+            item.sha256 = plat.sha256.clone();
+        }
+    }
+
+    if let Some(dir) = base_dir {
+        let u = item.download_url.trim();
+        if !(u.starts_with("http://") || u.starts_with("https://") || u.starts_with("file://")) {
+            let p = PathBuf::from(u);
+            if p.is_relative() {
+                item.download_url = dir.join(p).to_string_lossy().to_string();
+            }
+        } else if u.starts_with("http://") || u.starts_with("https://") {
+            // When loading a local marketplace index (e.g. `dist/marketplace-index.json`),
+            // prefer a sibling `.vpkg` under `packages/<name>` or `<name>` if already built locally.
+            let without_query = u.split(['?', '#']).next().unwrap_or(u);
+            if let Some(file_name) = without_query.rsplit('/').next() {
+                if file_name.ends_with(".vpkg")
+                    && !file_name.contains("..")
+                    && !file_name.contains('\\')
+                {
+                    let in_packages = dir.join("packages").join(file_name);
+                    let in_root = dir.join(file_name);
+                    if in_packages.is_file() {
+                        item.download_url = in_packages.to_string_lossy().to_string();
+                    } else if in_root.is_file() {
+                        item.download_url = in_root.to_string_lossy().to_string();
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn default_index_name() -> String {
@@ -152,7 +227,17 @@ fn strip_file_uri(raw: &str) -> Option<PathBuf> {
 }
 
 /// Fetches a static marketplace index JSON from HTTP/HTTPS (GitHub/Intranet) or local disk path.
-pub fn fetch_marketplace_index(source: &str) -> Result<MarketplaceIndex, String> {
+///
+/// Supports dual-track stable + pre-release resolution:
+/// - `include_prerelease = false`: returns only stable plugins while populating `prerelease_count`
+///   and per-item `available_prerelease_version` so the UI can hint when pre-releases exist.
+/// - `include_prerelease = true`: merges `plugins` and `prereleasePlugins` by plugin ID, selecting
+///   the highest SemVer per ID (never downgrading a newer stable release to an older pre-release)
+///   and exposing pre-release-only experimental plugins.
+pub fn fetch_marketplace_index(
+    source: &str,
+    include_prerelease: bool,
+) -> Result<MarketplaceIndex, String> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err("插件市场索引地址不能为空".into());
@@ -171,45 +256,93 @@ pub fn fetch_marketplace_index(source: &str) -> Result<MarketplaceIndex, String>
         .map_err(|e| format!("解析插件市场 JSON 索引失败: {e}"))?;
 
     let platform_key = current_platform_key();
-    for item in &mut index.plugins {
-        if let Some(map) = &item.platform_downloads {
-            if let Some(plat) = map.get(platform_key).or_else(|| map.get("any")) {
-                item.download_url = plat.download_url.clone();
-                item.sha256 = plat.sha256.clone();
+    let mut order: Vec<String> = Vec::new();
+    let mut seen_order: HashSet<String> = HashSet::new();
+    let mut best_stable: HashMap<String, MarketplacePluginItem> = HashMap::new();
+    let mut best_pre: HashMap<String, MarketplacePluginItem> = HashMap::new();
+
+    let mut ingest = |mut item: MarketplacePluginItem, force_prerelease: bool| {
+        resolve_item_downloads(&mut item, platform_key, base_dir.as_deref());
+        item.prerelease = force_prerelease || item.prerelease || is_semver_prerelease(&item.version);
+        item.stable_version = None;
+        item.available_prerelease_version = None;
+
+        if seen_order.insert(item.id.clone()) {
+            order.push(item.id.clone());
+        }
+
+        let target_map = if item.prerelease {
+            &mut best_pre
+        } else {
+            &mut best_stable
+        };
+        let replace = match target_map.get(&item.id) {
+            None => true,
+            Some(existing) => compare_semver(&item.version, &existing.version) == Ordering::Greater,
+        };
+        if replace {
+            target_map.insert(item.id.clone(), item);
+        }
+    };
+
+    for item in std::mem::take(&mut index.plugins) {
+        ingest(item, false);
+    }
+    for item in std::mem::take(&mut index.prerelease_plugins) {
+        ingest(item, true);
+    }
+
+    let mut prerelease_count = 0usize;
+    let mut resolved_plugins = Vec::with_capacity(order.len());
+
+    for id in order {
+        let stable_opt = best_stable.remove(&id);
+        let pre_opt = best_pre.remove(&id);
+
+        let active_pre = match (&stable_opt, &pre_opt) {
+            (Some(st), Some(pr)) => {
+                if compare_semver(&pr.version, &st.version) == Ordering::Greater {
+                    Some(pr)
+                } else {
+                    None
+                }
             }
+            (None, Some(pr)) => Some(pr),
+            _ => None,
+        };
+
+        if active_pre.is_some() {
+            prerelease_count += 1;
+        }
+
+        if include_prerelease {
+            match (stable_opt, pre_opt) {
+                (Some(st), Some(mut pr))
+                    if compare_semver(&pr.version, &st.version) == Ordering::Greater =>
+                {
+                    pr.prerelease = true;
+                    pr.stable_version = Some(st.version);
+                    resolved_plugins.push(pr);
+                }
+                (Some(st), _) => resolved_plugins.push(st),
+                (None, Some(mut pr)) => {
+                    pr.prerelease = true;
+                    resolved_plugins.push(pr);
+                }
+                (None, None) => {}
+            }
+        } else if let Some(mut st) = stable_opt {
+            if let Some(pr) = active_pre {
+                st.available_prerelease_version = Some(pr.version.clone());
+            }
+            resolved_plugins.push(st);
         }
     }
 
-    if let Some(dir) = base_dir {
-        for item in &mut index.plugins {
-            let u = item.download_url.trim();
-            if !(u.starts_with("http://") || u.starts_with("https://") || u.starts_with("file://"))
-            {
-                let p = PathBuf::from(u);
-                if p.is_relative() {
-                    item.download_url = dir.join(p).to_string_lossy().to_string();
-                }
-            } else if u.starts_with("http://") || u.starts_with("https://") {
-                // When loading a local marketplace index (e.g. `dist/marketplace-index.json`),
-                // prefer a sibling `.vpkg` under `packages/<name>` or `<name>` if already built locally.
-                let without_query = u.split(['?', '#']).next().unwrap_or(u);
-                if let Some(file_name) = without_query.rsplit('/').next() {
-                    if file_name.ends_with(".vpkg")
-                        && !file_name.contains("..")
-                        && !file_name.contains('\\')
-                    {
-                        let in_packages = dir.join("packages").join(file_name);
-                        let in_root = dir.join(file_name);
-                        if in_packages.is_file() {
-                            item.download_url = in_packages.to_string_lossy().to_string();
-                        } else if in_root.is_file() {
-                            item.download_url = in_root.to_string_lossy().to_string();
-                        }
-                    }
-                }
-            }
-        }
-    }
+    index.plugins = resolved_plugins;
+    index.prerelease_plugins.clear();
+    index.include_prerelease = include_prerelease;
+    index.prerelease_count = prerelease_count;
     Ok(index)
 }
 
@@ -630,12 +763,101 @@ mod tests {
         });
         fs::write(&index_path, serde_json::to_vec_pretty(&payload).unwrap()).unwrap();
 
-        let idx = fetch_marketplace_index(index_path.to_str().unwrap()).unwrap();
+        let idx = fetch_marketplace_index(index_path.to_str().unwrap(), false).unwrap();
         assert_eq!(idx.plugins.len(), 2);
         assert_eq!(idx.plugins[0].download_url, "https://example.invalid/native.vpkg");
         assert_eq!(idx.plugins[0].sha256.as_deref(), Some("nativesha"));
         assert!(idx.plugins[1].download_url.ends_with("rich.vpkg"));
         assert!(idx.plugins[1].download_url.starts_with(dir.to_str().unwrap()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_marketplace_index_filters_and_merges_prerelease_channels() {
+        let dir = std::env::temp_dir().join(format!("vexel-mkt-pre-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let index_path = dir.join("marketplace-index.json");
+        let payload = serde_json::json!({
+            "name": "Dual Track Market",
+            "updatedAt": "2026-12-24T00:00:00Z",
+            "plugins": [
+                {
+                    "id": "vexel.workflow.review",
+                    "name": "Review Gate",
+                    "version": "3.0.0",
+                    "tier": "external_bridge",
+                    "downloadUrl": "packages/review-3.0.0.vpkg"
+                },
+                {
+                    "id": "vexel.tools.lint",
+                    "name": "Asset Lint",
+                    "version": "1.0.0",
+                    "tier": "external_bridge",
+                    "downloadUrl": "packages/lint-1.0.0.vpkg"
+                }
+            ],
+            "prereleasePlugins": [
+                {
+                    "id": "vexel.workflow.review",
+                    "name": "Review Gate",
+                    "version": "3.0.0-beta.1",
+                    "tier": "external_bridge",
+                    "downloadUrl": "packages/review-3.0.0-beta.1.vpkg"
+                },
+                {
+                    "id": "vexel.tools.lint",
+                    "name": "Asset Lint",
+                    "version": "1.1.0-rc.1",
+                    "tier": "external_bridge",
+                    "downloadUrl": "packages/lint-1.1.0-rc.1.vpkg",
+                    "releaseNotes": "New ASTC alignment checker"
+                },
+                {
+                    "id": "vexel.tools.experimental",
+                    "name": "Experimental Lab",
+                    "version": "0.1.0-alpha.1",
+                    "tier": "external_esm",
+                    "downloadUrl": "packages/exp-0.1.0-alpha.1.vpkg"
+                }
+            ]
+        });
+        fs::write(&index_path, serde_json::to_vec_pretty(&payload).unwrap()).unwrap();
+
+        // 1. Stable only: hides experimental, keeps lint 1.0.0 with available prerelease hint,
+        //    and ignores stale 3.0.0-beta.1 because stable 3.0.0 is already newer.
+        let stable = fetch_marketplace_index(index_path.to_str().unwrap(), false).unwrap();
+        assert!(!stable.include_prerelease);
+        assert_eq!(stable.prerelease_count, 2); // lint 1.1.0-rc.1 + experimental 0.1.0-alpha.1
+        assert_eq!(stable.plugins.len(), 2);
+        assert_eq!(stable.plugins[0].id, "vexel.workflow.review");
+        assert_eq!(stable.plugins[0].version, "3.0.0");
+        assert_eq!(stable.plugins[0].available_prerelease_version, None);
+        assert_eq!(stable.plugins[1].id, "vexel.tools.lint");
+        assert_eq!(stable.plugins[1].version, "1.0.0");
+        assert_eq!(
+            stable.plugins[1].available_prerelease_version.as_deref(),
+            Some("1.1.0-rc.1")
+        );
+
+        // 2. Include prerelease: keeps newer stable 3.0.0, promotes lint to 1.1.0-rc.1 (with stableVersion),
+        //    and exposes experimental 0.1.0-alpha.1.
+        let pre = fetch_marketplace_index(index_path.to_str().unwrap(), true).unwrap();
+        assert!(pre.include_prerelease);
+        assert_eq!(pre.prerelease_count, 2);
+        assert_eq!(pre.plugins.len(), 3);
+        assert_eq!(pre.plugins[0].version, "3.0.0");
+        assert!(!pre.plugins[0].prerelease);
+        assert_eq!(pre.plugins[1].version, "1.1.0-rc.1");
+        assert!(pre.plugins[1].prerelease);
+        assert_eq!(pre.plugins[1].stable_version.as_deref(), Some("1.0.0"));
+        assert_eq!(
+            pre.plugins[1].release_notes.as_deref(),
+            Some("New ASTC alignment checker")
+        );
+        assert_eq!(pre.plugins[2].id, "vexel.tools.experimental");
+        assert!(pre.plugins[2].prerelease);
+        assert_eq!(pre.plugins[2].stable_version, None);
 
         let _ = fs::remove_dir_all(&dir);
     }

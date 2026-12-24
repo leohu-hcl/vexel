@@ -9,6 +9,7 @@ import { formatHostError, i18nEngine } from "./i18nStore";
 
 const SKIPPED_VERSION_KEY = "vexel.ui.skippedUpdateVersion";
 const INCLUDE_PRERELEASE_KEY = "vexel.ui.includePrerelease";
+const INCLUDE_PLUGIN_PRERELEASE_KEY = "vexel.marketplace.includePrerelease";
 const AUTO_CHECK_UPDATES_KEY = "vexel.ui.autoCheckUpdates";
 const LAST_CHECKED_AT_KEY = "vexel.ui.updateLastCheckedAt";
 
@@ -40,6 +41,7 @@ interface UpdateState {
   modalOpen: boolean;
   skippedVersion: string | null;
   includePrerelease: boolean;
+  includePluginPrerelease: boolean;
   autoCheckUpdates: boolean;
   lastCheckedAt: string | null;
 
@@ -51,6 +53,7 @@ interface UpdateState {
   initVersion: () => Promise<void>;
   setModalOpen: (open: boolean) => void;
   setIncludePrerelease: (enabled: boolean) => void;
+  setIncludePluginPrerelease: (enabled: boolean) => void;
   setAutoCheckUpdates: (enabled: boolean) => void;
   checkForUpdates: (opts?: { silent?: boolean; openModal?: boolean }) => Promise<AppUpdateInfo | null>;
   skipVersion: (version: string) => void;
@@ -70,6 +73,12 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   modalOpen: false,
   skippedVersion: readString(SKIPPED_VERSION_KEY) || null,
   includePrerelease: readString(INCLUDE_PRERELEASE_KEY) === "1",
+  includePluginPrerelease: (() => {
+    const raw = readString(INCLUDE_PLUGIN_PRERELEASE_KEY);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+    return readString(INCLUDE_PRERELEASE_KEY) === "1";
+  })(),
   autoCheckUpdates: readString(AUTO_CHECK_UPDATES_KEY, "1") !== "0",
   lastCheckedAt: readString(LAST_CHECKED_AT_KEY) || null,
 
@@ -92,6 +101,11 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   setIncludePrerelease: (enabled) => {
     writeString(INCLUDE_PRERELEASE_KEY, enabled ? "1" : "0");
     set({ includePrerelease: enabled });
+  },
+
+  setIncludePluginPrerelease: (enabled) => {
+    writeString(INCLUDE_PLUGIN_PRERELEASE_KEY, enabled ? "1" : "0");
+    set({ includePluginPrerelease: enabled });
   },
 
   setAutoCheckUpdates: (enabled) => {

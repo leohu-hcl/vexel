@@ -522,8 +522,12 @@ fn host_stop_sidecar(state: State<'_, HostState>, plugin_id: String) -> bool {
 }
 
 #[tauri::command]
-async fn host_fetch_marketplace_index(index_url: String) -> Result<MarketplaceIndex, String> {
-    tauri::async_runtime::spawn_blocking(move || fetch_marketplace_index(&index_url))
+async fn host_fetch_marketplace_index(
+    index_url: String,
+    include_prerelease: Option<bool>,
+) -> Result<MarketplaceIndex, String> {
+    let include_pre = include_prerelease.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || fetch_marketplace_index(&index_url, include_pre))
         .await
         .map_err(|e| e.to_string())?
 }

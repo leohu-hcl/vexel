@@ -1,6 +1,13 @@
 import { create } from "zustand";
 import { resolveLocalizedText } from "@vexel/i18n";
-import type { Capability, Disposable, PluginContext, PluginManifest, VexelPlugin } from "@vexel/sdk";
+import type {
+  Capability,
+  Disposable,
+  IntentHandler,
+  PluginContext,
+  PluginManifest,
+  VexelPlugin,
+} from "@vexel/sdk";
 import type { BuiltinPluginEntry } from "../builtins/m1Plugins";
 import { useContributionRegistry } from "./contributionRegistry";
 import { hostEventBus } from "./eventBus";
@@ -365,6 +372,32 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
           }
           return false;
         },
+        request: async <TResult = unknown>(intent: string, payload?: unknown) => {
+          await usePluginManager.getState().activateByEvent(`onIntent:${intent}`);
+          const st = useContributionRegistry.getState();
+          const explicit = st.intents.find((r) => r.item.intent === intent);
+          if (explicit) {
+            const result = (await explicit.item.handler(payload)) as TResult;
+            return { handled: true, result };
+          }
+          const viewHit = st.activityRail.find((r) => r.item.handlesIntents?.includes(intent));
+          if (viewHit) {
+            await usePluginManager.getState().activateByEvent(`onView:${viewHit.item.id}`);
+            useWorkspaceStore.getState().focusView(viewHit.item.id);
+            return { handled: true };
+          }
+          const panelHit = st.dockPanels.find((r) => r.item.handlesIntents?.includes(intent));
+          if (panelHit) {
+            await usePluginManager.getState().activateByEvent(`onPanel:${panelHit.item.id}`);
+            useDockLayoutStore
+              .getState()
+              .openOrFocusPanel(`panel:${panelHit.pluginId}:${panelHit.item.id}`, {
+                activate: true,
+              });
+            return { handled: true };
+          }
+          return { handled: false };
+        },
       },
     },
     registerActivityRail: (item) => track(reg.addActivityRail(manifest.id, item)),
@@ -382,7 +415,8 @@ function createContext(manifest: PluginManifest, subscriptions: Disposable[]): P
     registerMenuItem: (item) => track(reg.addMenuItem(manifest.id, item)),
     registerContextMenuItem: (item) =>
       track(reg.addContextMenuItem(manifest.id, item as never)),
-    registerIntent: (intent, handler) => track(reg.addIntent(manifest.id, intent, handler)),
+    registerIntent: (intent, handler) =>
+      track(reg.addIntent(manifest.id, intent, handler as IntentHandler)),
   };
 }
 

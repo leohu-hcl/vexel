@@ -75,12 +75,19 @@ export interface MarketplacePluginItem {
   platformDownloads?: Record<string, MarketplacePlatformDownload> | null;
   tags: string[];
   i18n?: Record<string, MarketplacePluginI18n>;
+  prerelease?: boolean;
+  stableVersion?: string | null;
+  availablePrereleaseVersion?: string | null;
+  releaseNotes?: string | null;
+  publishedAt?: string | null;
 }
 
 export interface MarketplaceIndex {
   name: string;
   updatedAt: string;
   plugins: MarketplacePluginItem[];
+  includePrerelease?: boolean;
+  prereleaseCount?: number;
 }
 
 export interface PluginInstallProgressEvent {
@@ -371,9 +378,15 @@ export const hostApi = {
     return false;
   },
 
-  async fetchMarketplaceIndex(indexUrl: string): Promise<MarketplaceIndex> {
+  async fetchMarketplaceIndex(
+    indexUrl: string,
+    includePrerelease = false,
+  ): Promise<MarketplaceIndex> {
     if (isTauriEnv()) {
-      return invoke<MarketplaceIndex>("host_fetch_marketplace_index", { indexUrl });
+      return invoke<MarketplaceIndex>("host_fetch_marketplace_index", {
+        indexUrl,
+        includePrerelease,
+      });
     }
     throw new Error("拉取插件市场索引需在 Tauri 桌面端中运行");
   },

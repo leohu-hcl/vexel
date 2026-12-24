@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import {
   Button,
+  Checkbox,
   ConfirmDialog,
   Input,
   PermissionDialog,
@@ -32,6 +33,7 @@ import {
 } from "../runtime/hostApi";
 import { useHostI18n } from "../runtime/i18nStore";
 import { usePluginManager } from "../runtime/pluginLoader";
+import { useUpdateStore } from "../runtime/updateStore";
 import { useToastStore } from "./toastStore";
 
 const CAP_RISK: Record<Capability, PermissionItem["risk"]> = {
@@ -62,6 +64,57 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function isPrereleaseVersion(raw: string): boolean {
+  const clean = raw.trim().replace(/^[vV]/, "").split("+")[0] ?? "";
+  const idx = clean.indexOf("-");
+  return idx >= 0 && clean.slice(idx + 1).trim().length > 0;
+}
+
+function compareSemver(a: string, b: string): number {
+  const parse = (raw: string) => {
+    const clean = raw.trim().replace(/^[vV]/, "").split("+")[0] ?? "";
+    if (!clean) return null;
+    const dash = clean.indexOf("-");
+    const core = dash >= 0 ? clean.slice(0, dash) : clean;
+    const preRaw = dash >= 0 ? clean.slice(dash + 1) : "";
+    const parts = core.split(".");
+    const major = Number(parts[0]);
+    const minor = Number(parts[1] ?? "0");
+    const patch = Number(parts[2] ?? "0");
+    if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) {
+      return null;
+    }
+    const pre = preRaw ? preRaw.split(".").filter(Boolean) : [];
+    return { major, minor, patch, pre };
+  };
+  const va = parse(a);
+  const vb = parse(b);
+  if (!va || !vb) return a.localeCompare(b);
+  if (va.major !== vb.major) return va.major - vb.major;
+  if (va.minor !== vb.minor) return va.minor - vb.minor;
+  if (va.patch !== vb.patch) return va.patch - vb.patch;
+  if (va.pre.length === 0 && vb.pre.length === 0) return 0;
+  if (va.pre.length === 0) return 1;
+  if (vb.pre.length === 0) return -1;
+  const len = Math.min(va.pre.length, vb.pre.length);
+  for (let i = 0; i < len; i++) {
+    const ia = va.pre[i];
+    const ib = vb.pre[i];
+    const na = /^\d+$/.test(ia) ? Number(ia) : null;
+    const nb = /^\d+$/.test(ib) ? Number(ib) : null;
+    if (na !== null && nb !== null) {
+      if (na !== nb) return na - nb;
+    } else if (na !== null) {
+      return -1;
+    } else if (nb !== null) {
+      return 1;
+    } else if (ia !== ib) {
+      return ia < ib ? -1 : 1;
+    }
+  }
+  return va.pre.length - vb.pre.length;
+}
+
 export function PluginManagerModal({
   open,
   onClose,
@@ -86,6 +139,8 @@ export function PluginManagerModal({
     uninstallPlugin,
   } = usePluginManager();
   const pushToast = useToastStore((s) => s.push);
+  const includePluginPrerelease = useUpdateStore((s) => s.includePluginPrerelease);
+  const setIncludePluginPrerelease = useUpdateStore((s) => s.setIncludePluginPrerelease);
 
   const [tab, setTab] = useState<"installed" | "marketplace" | "dev">("installed");
   const [pendingInstall, setPendingInstall] = useState<PendingInstall | null>(null);
@@ -183,8 +238,9 @@ export function PluginManagerModal({
   }, [open, droppedVpkgPath, onConsumedDrop, pushToast, t, formatError]);
 
   const handleFetchMarketplace = useCallback(
-    async (overrideUrl?: string, quiet = false) => {
+    async (overrideUrl?: string, quiet = false, overrideIncludePre?: boolean) => {
       const target = (overrideUrl ?? indexUrl).trim();
+      const withPre = overrideIncludePre ?? includePluginPrerelease;
       if (!target) {
         if (!quiet) pushToast("error", t("plugins.indexUrlRequired"));
         return;
@@ -192,7 +248,7 @@ export function PluginManagerModal({
       setLoadingMarket(true);
       try {
         localStorage.setItem("vexel.marketplace.indexUrl", target);
-        const data = await hostApi.fetchMarketplaceIndex(target);
+        const data = await hostApi.fetchMarketplaceIndex(target, withPre);
         setMarketplace(data);
         if (!quiet) {
           pushToast(
@@ -206,7 +262,7 @@ export function PluginManagerModal({
         setLoadingMarket(false);
       }
     },
-    [indexUrl, pushToast, t, formatError],
+    [indexUrl, includePluginPrerelease, pushToast, t, formatError],
   );
 
   useEffect(() => {
@@ -214,12 +270,29 @@ export function PluginManagerModal({
       autoFetchedRef.current = false;
       return;
     }
-    if (tab !== "marketplace" || marketplace || loadingMarket || autoFetchedRef.current) return;
+    if (tab !== "marketplace" || loadingMarket) return;
+    if (
+      marketplace &&
+      marketplace.includePrerelease !== undefined &&
+      marketplace.includePrerelease !== includePluginPrerelease
+    ) {
+      void handleFetchMarketplace(undefined, true, includePluginPrerelease);
+      return;
+    }
+    if (marketplace || autoFetchedRef.current) return;
     if (indexUrl.trim()) {
       autoFetchedRef.current = true;
-      void handleFetchMarketplace(undefined, true);
+      void handleFetchMarketplace(undefined, true, includePluginPrerelease);
     }
-  }, [open, tab, marketplace, loadingMarket, indexUrl, handleFetchMarketplace]);
+  }, [
+    open,
+    tab,
+    marketplace,
+    loadingMarket,
+    indexUrl,
+    includePluginPrerelease,
+    handleFetchMarketplace,
+  ]);
 
   if (!open) return null;
 
@@ -509,6 +582,9 @@ export function PluginManagerModal({
                           <span className="vx-mono text-[10.5px] text-vx-ink-muted">
                             v{rec.manifest.version} · {id}
                           </span>
+                          {isPrereleaseVersion(rec.manifest.version) && (
+                            <StatusPill tone="pending">{t("updater.prereleaseBadge")}</StatusPill>
+                          )}
                         </div>
                         {pluginDesc && (
                           <p className="text-[11.5px] text-vx-ink-soft mt-1">{pluginDesc}</p>
@@ -666,6 +742,34 @@ export function PluginManagerModal({
                 </Button>
               </div>
 
+              <div className="flex items-center justify-between gap-3 flex-wrap shrink-0 rounded-[7px] border border-vx-line bg-vx-surface/65 px-3 py-2">
+                <Checkbox
+                  checked={includePluginPrerelease}
+                  disabled={loadingMarket}
+                  label={t("plugins.includePrerelease")}
+                  onChange={(checked) => {
+                    setIncludePluginPrerelease(checked);
+                    if (indexUrl.trim()) {
+                      void handleFetchMarketplace(indexUrl, true, checked);
+                    }
+                  }}
+                />
+                {marketplace && (marketplace.prereleaseCount ?? 0) > 0 ? (
+                  <StatusPill tone={includePluginPrerelease ? "pending" : "neutral"}>
+                    {t("plugins.prereleaseCountBadge", {
+                      count: marketplace.prereleaseCount ?? 0,
+                    })}
+                  </StatusPill>
+                ) : (
+                  marketplace &&
+                  includePluginPrerelease && (
+                    <span className="text-[11px] text-vx-ink-muted">
+                      {t("plugins.noPrereleasesInIndex")}
+                    </span>
+                  )
+                )}
+              </div>
+
               {!marketplace ? (
                 <div className="rounded-[8px] border border-dashed border-vx-line p-8 text-center text-[12px] text-vx-ink-muted">
                   {t("plugins.marketHintBefore")}
@@ -680,13 +784,14 @@ export function PluginManagerModal({
                   </div>
                   {marketplace.plugins.map((item) => {
                     const loc = resolveMarketItem(item);
+                    const isPre = Boolean(item.prerelease || isPrereleaseVersion(item.version));
                     const installedRec = records.find((r) => r.manifest.id === item.id);
-                    const hasUpdate = Boolean(
-                      installedRec && installedRec.manifest.version !== item.version,
-                    );
-                    const isUpToDate = Boolean(
-                      installedRec && installedRec.manifest.version === item.version,
-                    );
+                    const verCmp = installedRec
+                      ? compareSemver(item.version, installedRec.manifest.version)
+                      : 0;
+                    const hasUpdate = Boolean(installedRec && verCmp > 0);
+                    const isUpToDate = Boolean(installedRec && verCmp === 0);
+                    const isDowngrade = Boolean(installedRec && verCmp < 0);
                     const isInstallingThis = Boolean(
                       installProgress && installProgress.pluginId === item.id,
                     );
@@ -705,9 +810,31 @@ export function PluginManagerModal({
                               <span className="vx-mono text-[10.5px] text-vx-ink-muted">
                                 v{item.version} · {item.id}
                               </span>
+                              {isPre && (
+                                <StatusPill tone="pending">{t("updater.prereleaseBadge")}</StatusPill>
+                              )}
+                              {isPre && item.stableVersion && (
+                                <span className="vx-mono text-[10px] text-vx-ink-muted">
+                                  {t("plugins.stableVersionHint", { version: item.stableVersion })}
+                                </span>
+                              )}
+                              {!includePluginPrerelease && item.availablePrereleaseVersion && (
+                                <StatusPill tone="neutral">
+                                  {t("plugins.prereleaseAvailableHint", {
+                                    version: item.availablePrereleaseVersion,
+                                  })}
+                                </StatusPill>
+                              )}
                               {hasUpdate && installedRec && (
                                 <StatusPill tone="pending">
                                   {t("plugins.installedUpgradable", {
+                                    version: installedRec.manifest.version,
+                                  })}
+                                </StatusPill>
+                              )}
+                              {isDowngrade && installedRec && (
+                                <StatusPill tone="neutral">
+                                  {t("plugins.installedNewer", {
                                     version: installedRec.manifest.version,
                                   })}
                                 </StatusPill>
@@ -722,10 +849,21 @@ export function PluginManagerModal({
                               ))}
                             </div>
                             <p className="text-[11.5px] text-vx-ink-soft mt-1">{loc.description}</p>
+                            {item.releaseNotes && (
+                              <p className="text-[11px] text-vx-ink-muted mt-1 vx-mono">
+                                {item.releaseNotes}
+                              </p>
+                            )}
                           </div>
                           <Button
                             size="sm"
-                            variant={hasUpdate ? "studio" : isUpToDate ? "secondary" : "primary"}
+                            variant={
+                              hasUpdate
+                                ? "studio"
+                                : isUpToDate || isDowngrade
+                                  ? "secondary"
+                                  : "primary"
+                            }
                             disabled={isInstallingAny}
                             icon={
                               isInstallingThis ? (
@@ -745,9 +883,11 @@ export function PluginManagerModal({
                                   })
                               : hasUpdate
                                 ? t("plugins.upgradeTo", { version: item.version })
-                                : isUpToDate
-                                  ? t("plugins.reinstall")
-                                  : t("plugins.reviewAndInstall")}
+                                : isDowngrade
+                                  ? t("plugins.switchToVersion", { version: item.version })
+                                  : isUpToDate
+                                    ? t("plugins.reinstall")
+                                    : t("plugins.reviewAndInstall")}
                           </Button>
                         </div>
 

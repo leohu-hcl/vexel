@@ -96,6 +96,7 @@ export function StorageSettingsModal({
     checkError: updateCheckError,
     skippedVersion,
     includePrerelease,
+    includePluginPrerelease,
     autoCheckUpdates,
     lastCheckedAt,
     downloading: updateDownloading,
@@ -103,6 +104,7 @@ export function StorageSettingsModal({
     downloadedFile,
     downloadError: updateDownloadError,
     setIncludePrerelease,
+    setIncludePluginPrerelease,
     setAutoCheckUpdates,
     checkForUpdates,
     skipVersion,
@@ -645,6 +647,21 @@ export function StorageSettingsModal({
                         checked={includePrerelease}
                         disabled={updateChecking || updateDownloading}
                         onChange={setIncludePrerelease}
+                      />
+                    </div>
+
+                    <div className="px-4 py-3 flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-vx-ink">
+                          {t("settings.pluginPrereleaseToggleTitle")}
+                        </div>
+                        <p className="text-[11px] text-vx-ink-muted mt-0.5">
+                          {t("settings.pluginPrereleaseToggleDesc")}
+                        </p>
+                      </div>
+                      <Checkbox
+                        checked={includePluginPrerelease}
+                        onChange={setIncludePluginPrerelease}
                       />
                     </div>
                   </div>

@@ -433,7 +433,14 @@ export interface WorkspaceBadgeRegistration {
   when: (workspace: WorkspaceConfig) => boolean;
 }
 
-export type IntentHandler = (payload?: unknown) => void | Promise<void>;
+export type IntentHandler<TPayload = unknown, TResult = unknown> = (
+  payload?: TPayload,
+) => TResult | Promise<TResult>;
+
+export interface IntentRequestResult<TResult = unknown> {
+  handled: boolean;
+  result?: TResult;
+}
 
 export type WorkspaceToolbarScope = "gallery";
 
@@ -619,6 +626,14 @@ export interface HostEventBus {
 export interface HostIntentRouter {
   canHandle(intent: string): boolean;
   invoke(intent: string, payload?: unknown): Promise<boolean>;
+  /**
+   * Invokes an intent and returns the handler's resolved value (if handled by an
+   * explicit `registerIntent` handler) or `{ handled: true }` for view/panel intents.
+   */
+  request<TResult = unknown>(
+    intent: string,
+    payload?: unknown,
+  ): Promise<IntentRequestResult<TResult>>;
 }
 
 export interface WorkspaceServices {
@@ -734,7 +749,10 @@ export interface PluginContext {
   registerContextMenuItem<TTarget = unknown>(
     item: ContextMenuItemRegistration<TTarget>,
   ): Disposable;
-  registerIntent(intent: string, handler: IntentHandler): Disposable;
+  registerIntent<TPayload = unknown, TResult = unknown>(
+    intent: string,
+    handler: IntentHandler<TPayload, TResult>,
+  ): Disposable;
 }
 
 export interface VexelPlugin {
